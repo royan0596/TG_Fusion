@@ -1,41 +1,51 @@
 # TG Fusion
 
-TG Fusion is a Telegram growth and account operations dashboard focused on multi-account management, proxy routing, risk controls, task orchestration, and AI-assisted conversation workflows.
+TG Fusion 是一套面向 Telegram 私域增长、账号矩阵运营、群组线索触达和自动化任务管理的智能运营工作台。它将多账号管理、代理网络、风险控制、关键词监控、任务编排和 AI 辅助对话集中到一个统一界面中，帮助团队更高效地完成 Telegram 营销、客户开发、社群运营和跨境增长工作。
 
-This repository is published as a public frontend preview for product discovery, SEO, and UI reference. Backend services, desktop packaging code, private data, runtime binaries, and operational configuration are intentionally not included.
+官网入口：[https://xinghe.aihop.org/](https://xinghe.aihop.org/)
 
-Official website: [https://xinghe.aihop.org/](https://xinghe.aihop.org/)
+## 项目定位
 
-## What This Frontend Shows
+TG Fusion 适合需要在 Telegram 生态中进行规模化运营的团队，例如跨境业务、出海获客、社区增长、Web3 社群、代理渠道管理、私域转化和自动化营销场景。
 
-- Telegram account dashboard shell with health and module status surfaces.
-- Account, group, proxy, log, risk policy, and settings interface structure.
-- Task workflow UI for keyword monitoring, forwarding, nurturing, and AI reply configuration.
-- Fluent UI based React implementation for a desktop-style operations console.
+系统围绕“账号、代理、任务、风控、消息、AI”构建运营闭环，降低人工重复操作成本，提升线索发现、触达跟进和账号安全管理效率。
 
-## Tech Stack
+## 核心能力
+
+- 多账号集中管理：统一管理 Telegram 账号、分组、状态、会话路径和账号资料。
+- 代理与网络调度：支持代理资源管理、订阅节点、可用性检测和账号绑定策略。
+- 自动化任务编排：围绕关键词监控、群组任务、转发任务、养号任务和回复模板建立任务流。
+- AI 辅助对话：支持 AI 首轮回复、追问策略、意图识别和上下文增强，提升私信承接效率。
+- 风险控制策略：通过频率限制、行为策略、账号分组和任务约束降低异常风险。
+- 运营日志追踪：记录任务执行、账号状态、代理检测和关键操作，便于复盘和排查。
+- 桌面级管理体验：采用控制台式布局，适合长时间、多模块、高频运营使用。
+
+## 适用场景
+
+- Telegram 群组关键词监听与线索捕获。
+- 多账号矩阵的批量运营和状态管理。
+- 跨境获客、外贸营销、社群增长和用户触达。
+- Web3、SaaS、工具站、海外服务的 Telegram 私域运营。
+- 基于 AI 的半自动回复、意图判断和跟进辅助。
+- 代理网络、账号分组和风控策略的统一管理。
+
+## 界面模块
+
+- 任务中心：创建、编辑和管理 Telegram 自动化任务。
+- 账号管理：查看账号列表、分组、状态和绑定配置。
+- 代理管理：维护代理节点、订阅来源和检测状态。
+- 风控策略：配置账号行为频率、任务限制和风险参数。
+- 日志中心：查看系统事件、任务执行记录和异常信息。
+- 系统设置：管理路径、AI 参数、调试模式和运行配置。
+
+## 技术栈
 
 - React
 - TypeScript
 - Vite
 - Fluent UI React Components
 
-## Repository Scope
-
-The public repository is limited to:
-
-- `frontend/`: React + Vite frontend source.
-- `README.md`: public product and development introduction.
-- `docs/github-publish.md`: upload checklist and repository publishing notes.
-
-The following local-only parts are excluded from GitHub:
-
-- Backend source, databases, logs, and generated cache files.
-- Desktop/Tauri packaging files and native binaries.
-- Dependency folders such as `node_modules/`.
-- Build outputs such as `dist/`, `build/`, `.exe`, and `.zip` files.
-
-## Local Frontend Development
+## 本地预览
 
 ```bash
 cd frontend
@@ -43,17 +53,17 @@ npm install
 npm run dev
 ```
 
-The Vite dev server runs at `http://127.0.0.1:1420`.
+启动后访问：`http://127.0.0.1:1420`
 
-Build the frontend:
+构建前端：
 
 ```bash
 cd frontend
 npm run build
 ```
 
-## Notes
+## 了解更多
 
-The frontend expects a backend API during full local operation. In this public repository, API implementation and production deployment details are not distributed.
+如果你正在寻找 Telegram 多账号管理、Telegram 营销工具、Telegram 自动化运营、Telegram 群组监控、AI 私域回复、代理风控和出海获客相关解决方案，可以访问 TG Fusion 官网了解更多产品信息、演示和联系方式。
 
-For product information, demos, and contact details, visit the official website: [https://xinghe.aihop.org/](https://xinghe.aihop.org/).
+官网：[https://xinghe.aihop.org/](https://xinghe.aihop.org/)

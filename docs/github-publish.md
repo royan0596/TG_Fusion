@@ -1,16 +1,16 @@
-# GitHub Publishing Notes
+# GitHub 发布说明
 
-Repository: `https://github.com/royan0596/TG_Fusion.git`
+仓库地址：`https://github.com/royan0596/TG_Fusion.git`
 
-Official website: `https://xinghe.aihop.org/`
+官网地址：`https://xinghe.aihop.org/`
 
-## Publishing Goal
+## 发布目标
 
-Use GitHub as a public entry point for traffic, search visibility, and product credibility. The repository should expose only the frontend preview and public documentation.
+GitHub 页面应作为 TG Fusion 的公开产品介绍入口，重点展示项目定位、核心能力、适用场景、技术栈和官网链接。README 文案应优先面向搜索用户和潜在客户，避免把项目描述成“只为了引流的前端仓库”。
 
-## Upload Scope
+## 上传范围
 
-Include:
+包含：
 
 - `README.md`
 - `.gitignore`
@@ -22,7 +22,7 @@ Include:
 - `frontend/vite.config.ts`
 - `frontend/src/**`
 
-Exclude:
+排除：
 
 - `backend/`
 - `backend-dist/`
@@ -31,11 +31,11 @@ Exclude:
 - `website/website.zip`
 - `node_modules/`
 - `frontend/node_modules/`
-- runtime logs, databases, binaries, caches, and local scripts
+- 运行日志、数据库、二进制文件、缓存和本地脚本
 
-## Recommended Repository Topics
+## 推荐仓库 Topics
 
-Add GitHub topics that match the public-facing product:
+建议添加与产品关键词匹配的 GitHub topics：
 
 - `telegram`
 - `telegram-tools`
@@ -46,33 +46,30 @@ Add GitHub topics that match the public-facing product:
 - `typescript`
 - `vite`
 
-## GitHub About Section
+## GitHub About 区域
 
-Suggested description:
+建议描述：
 
 ```text
-TG Fusion frontend preview for Telegram account operations, proxy management, task orchestration, and AI-assisted growth workflows.
+Telegram 多账号运营、代理管理、任务编排、风控策略和 AI 辅助私域增长工作台。
 ```
 
-Website field:
+Website 字段：
 
 ```text
 https://xinghe.aihop.org/
 ```
 
-## Safe First Push
+## 安全推送
 
-Because this workspace is currently inside a larger Git working tree, use a clean project-level Git repository before pushing:
+当前项目已在 `C:\Users\yan\TG_Fusion_Tauri` 内建立独立 Git 仓库。后续更新文档或前端后，使用以下命令提交推送：
 
 ```bash
 cd C:\Users\yan\TG_Fusion_Tauri
-git init
-git add README.md .gitignore docs/github-publish.md frontend
+git add README.md docs/github-publish.md frontend
 git status --short
-git commit -m "Publish frontend preview"
-git branch -M main
-git remote add origin https://github.com/royan0596/TG_Fusion.git
-git push -u origin main
+git commit -m "Update project introduction"
+git push
 ```
 
-Before pushing, confirm that `git status --short` lists only the intended files from the upload scope.
+推送前确认 `git status --short` 只包含预期文件。
