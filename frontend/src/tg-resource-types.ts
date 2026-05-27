@@ -1,0 +1,49 @@
+export type TgResourceKind = "" | "group" | "supergroup" | "gigagroup" | "channel" | "other";
+
+export type TgResource = {
+  id: number;
+  kind: TgResourceKind;
+  link: string;
+  display_link: string;
+  title: string;
+  username: string;
+  is_private: boolean;
+  member_count: number;
+  language: string;
+  category_id: number | null;
+  category_name?: string;
+  category_color?: string;
+  availability: string;
+  can_send_messages: boolean;
+  slow_mode_seconds: number;
+  last_checked_at: string;
+  source: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type TgResourceCategory = {
+  id: number;
+  name: string;
+  color: string;
+  sort_order: number;
+  note: string;
+  is_system?: number | boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+export type TgResourceDraft = {
+  link: string;
+  title: string;
+  language: string;
+  kind: "" | "group" | "channel" | "other";
+  category_id: string;
+};
+
+export type TgResourceImportItem = TgResourceDraft & {
+  display_link: string;
+  source: string;
+  status: "new" | "duplicate_in_db" | "duplicate_in_file" | "invalid";
+  message?: string;
+};

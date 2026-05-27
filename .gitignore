@@ -19,11 +19,22 @@
 
 /frontend/src/*
 !/frontend/src/App.tsx
+!/frontend/src/tg-resource-types.ts
+!/frontend/src/tg-resources-view.tsx
+!/frontend/src/customers-view.tsx
 !/frontend/src/main.tsx
 !/frontend/src/styles.css
 !/frontend/src/task-dialog-shell.tsx
 !/frontend/src/vite-env.d.ts
 !/frontend/src/assets/
+
+!/backend/
+/backend/*
+!/backend/app/
+/backend/app/*
+!/backend/app/db.py
+!/backend/app/api.py
+!/backend/app/task_runtime.py
 
 /frontend/src/assets/*
 !/frontend/src/assets/star-core-logo.svg
