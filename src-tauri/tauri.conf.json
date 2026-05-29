@@ -1,0 +1,51 @@
+{
+  "productName": "星核引擎",
+  "version": "1.0.2",
+  "identifier": "com.starcore.engine",
+  "build": {
+    "beforeDevCommand": "npm --prefix frontend run dev",
+    "beforeBuildCommand": "npm --prefix frontend run build",
+    "devUrl": "http://127.0.0.1:1420",
+    "frontendDist": "../frontend/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "星核引擎",
+        "width": 1200,
+        "height": 800,
+        "resizable": true,
+        "center": true,
+        "visible": false,
+        "decorations": false
+      }
+    ]
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "createUpdaterArtifacts": true,
+    "resources": {
+      "../backend-dist/tg-fusion-backend.exe": "backend/tg-fusion-backend.exe",
+      "../bin/sing-box/windows-x64/sing-box.exe": "bin/sing-box/windows-x64/sing-box.exe"
+    },
+    "publisher": "星核工作室",
+    "category": "Productivity",
+    "shortDescription": "星核引擎",
+    "longDescription": "Telegram AI 自动获客系统是面向 Telegram 私域运营、线索捕捉和 AI 跟进的桌面端获客工具。",
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEEyOTIwODUyRUREN0JFNzAKUldSd3Z0ZnRVZ2lTb3RVQzhDdHJ0am5uWVpudHdvdlVBTDcyYW0xOU5UQTF6ZExuRFBwY2NoWjEK",
+      "endpoints": ["https://files.xinghe.aihop.org/latest.json"],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}

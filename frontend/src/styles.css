@@ -629,6 +629,7 @@ button {
   border-bottom: 1px solid #e0e0e0;
   background: rgba(255, 255, 255, 0.92);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+  -webkit-app-region: drag;
 }
 
 .drag-region {
@@ -638,12 +639,14 @@ button {
   min-width: 0;
   gap: 10px;
   height: 100%;
+  -webkit-app-region: drag;
 }
 
 .window-drag-surface {
   min-width: 12px;
   flex: 1 1 12px;
   align-self: stretch;
+  -webkit-app-region: drag;
 }
 
 .brand-mark {
@@ -3006,6 +3009,18 @@ button {
   background: #edf4ff;
 }
 
+.account-action-icon.copy {
+  color: #3f6fee;
+  background: #eef5ff;
+}
+
+.account-action-icon.default {
+  color: #0f6cbd;
+  background: #e8f4fd;
+  font-size: 12px;
+  font-weight: 800;
+}
+
 .account-action-icon.delete {
   color: #ff3b30;
   background: #fff1f1;
@@ -3152,6 +3167,108 @@ button {
   gap: 8px;
   min-width: 260px;
   white-space: nowrap;
+}
+
+.settings-ai-built-in-card {
+  display: grid;
+  grid-template-columns: minmax(320px, 1fr) auto;
+  align-items: center;
+  gap: 24px;
+  margin-top: 14px;
+  padding: 22px 24px;
+  border: 1px solid #d8e8ff;
+  border-radius: 16px;
+  background: linear-gradient(135deg, #f7fbff 0%, #eef7ff 100%);
+}
+
+.settings-ai-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 0 0 auto;
+  padding: 10px 12px;
+  border: 1px solid #dbe7f5;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.78);
+  box-shadow: 0 8px 24px rgba(15, 108, 189, 0.08);
+}
+
+.settings-ai-mode-switch {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  color: #405066;
+  font-size: 14px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.settings-ai-mode-switch span {
+  flex: 0 0 auto;
+}
+
+.settings-ai-mode-switch .fui-Select {
+  min-width: 180px;
+  height: 36px;
+}
+
+.settings-ai-custom-grid {
+  margin-top: 14px;
+}
+
+.settings-ai-test-row {
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+
+.settings-ai-card-actions .settings-test-button {
+  min-width: 128px;
+  height: 36px;
+}
+
+.settings-ai-built-in-card > div:first-child {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: #405066;
+  min-width: 0;
+}
+
+.settings-ai-built-in-card strong {
+  color: #12345a;
+  font-size: 18px;
+  line-height: 1.25;
+}
+
+.settings-ai-built-in-card span {
+  line-height: 1.55;
+}
+
+@media (max-width: 900px) {
+  .settings-ai-built-in-card {
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+
+  .settings-ai-card-actions {
+    justify-content: space-between;
+    width: 100%;
+    box-sizing: border-box;
+  }
+}
+
+@media (max-width: 560px) {
+  .settings-ai-card-actions,
+  .settings-ai-mode-switch {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .settings-ai-mode-switch .fui-Select,
+  .settings-ai-card-actions .settings-test-button {
+    width: 100%;
+  }
 }
 
 .settings-test-button {
@@ -5610,6 +5727,62 @@ button {
 .customers-action-btn { background: none; border: none; cursor: pointer; font-size: 14px; padding: 2px 6px; border-radius: 4px; }
 .customers-action-btn:hover { background: #f0f0f0; }
 .customers-action-btn.delete:hover { background: #fde7e7; color: #c50f1f; }
+.knowledge-table,
+.risk-template-table {
+  border-radius: 12px;
+}
+
+.knowledge-table-row {
+  grid-template-columns: minmax(150px, .9fr) minmax(360px, 2fr) 78px 160px 178px;
+  min-width: 980px;
+}
+
+.risk-template-table-row {
+  grid-template-columns: minmax(150px, .9fr) minmax(190px, 1.25fr) 110px minmax(150px, .95fr) 96px minmax(180px, 1.1fr) 138px;
+  min-width: 1040px;
+}
+
+.knowledge-table .customers-table-body,
+.risk-template-table .customers-table-body {
+  max-height: none;
+}
+
+.knowledge-table .customers-table-row,
+.risk-template-table .customers-table-row {
+  min-height: 56px;
+}
+
+.knowledge-table .customers-cell-actions,
+.risk-template-table .customers-cell-actions {
+  gap: 6px;
+}
+
+.knowledge-name-cell,
+.risk-template-name-cell {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  color: #17213a;
+  font-size: 15px;
+}
+
+.knowledge-name-cell strong,
+.risk-template-name-cell strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.risk-template-name-cell {
+  gap: 8px;
+}
+
+.risk-template-name-cell i {
+  width: 6px;
+  height: 26px;
+  border-radius: 999px;
+  flex: 0 0 auto;
+}
 .customers-pagination { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 8px 0; }
 .customers-dialog-fields { display: grid; gap: 10px; }
 .customers-dialog-fields label { display: grid; gap: 4px; font-size: 13px; }
@@ -5626,3 +5799,38 @@ button {
 .customer-status-following { background: #e8f5e9; color: #2e7d32; }
 .customer-status-converted { background: #ede7f6; color: #7c3aed; }
 .customer-status-invalid { background: #f5f5f5; color: #888; }
+
+/* ───── License Panel ───────────────────────────────────────────── */
+.license-panel { display: flex; flex-direction: column; gap: 16px; }
+.license-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+.license-summary-card { background: #f7faff; border: 1px solid #e3edff; border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; }
+.license-ai-usage-card { background: #f3fff8; border-color: #cdeedc; }
+.license-card-label { font-size: 12px; color: #666; }
+.license-summary-card strong { font-size: 16px; }
+.license-plan-badge { display: inline-block; padding: 4px 10px; border-radius: 999px; color: #fff; font-size: 13px; align-self: flex-start; }
+.license-plan-badge.license-plan-free { background: #5b6471; }
+.license-plan-badge.license-plan-pro { background: #0f6cbd; }
+.license-plan-badge.license-plan-team { background: #7c3aed; }
+.license-hint { font-size: 12px; color: #666; }
+.license-hint-warn { color: #c43e1c; }
+.license-quota-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+.license-quota-cell { background: #fafbfd; border: 1px solid #eef0f4; border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; }
+.license-quota-label { font-size: 12px; color: #666; }
+.license-quota-cell strong { font-size: 15px; color: #1f2533; }
+.license-actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
+.license-input-field { display: flex; flex-direction: column; gap: 4px; flex: 1 1 280px; min-width: 200px; }
+.license-input-field span { font-size: 12px; color: #444; }
+.license-action-buttons { display: flex; gap: 8px; flex-wrap: wrap; }
+.license-action-links { display: flex; gap: 12px; align-items: center; font-size: 13px; }
+.license-action-links a { color: #0f6cbd; text-decoration: none; }
+.license-action-links a:hover { text-decoration: underline; }
+.license-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; padding-top: 8px; border-top: 1px dashed #e3e6ec; }
+.license-meta div { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.license-meta-label { color: #666; }
+.license-meta code { background: #f4f6fa; padding: 4px 8px; border-radius: 4px; word-break: break-all; }
+
+/* status bar license chip */
+.status-license-chip { padding: 1px 8px; border-radius: 999px; font-size: 12px; color: #fff; background: #5b6471; }
+.status-license-chip.status-license-pro { background: #0f6cbd; }
+.status-license-chip.status-license-team { background: #7c3aed; }
+.status-license-chip.status-license-free { background: #5b6471; }

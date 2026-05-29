@@ -13,6 +13,8 @@ export type TgResource = {
   category_id: number | null;
   category_name?: string;
   category_color?: string;
+  tags?: string[];
+  note?: string;
   availability: string;
   can_send_messages: boolean;
   slow_mode_seconds: number;

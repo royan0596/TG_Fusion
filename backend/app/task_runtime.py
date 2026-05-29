@@ -22,13 +22,17 @@ from app.db import _append_event_log
 from app.db import _check_account_risk
 from app.db import _ensure_account_runtime_ready
 from app.db import auto_ingest_task_message_group_links
+from app.db import check_can_start_task
 from app.db import collect_customer
 from app.db import connect_account
 from app.db import extract_tg_group_links
 from app.db import fetch_group_message_config
 from app.db import fetch_active_user_collect_config
+from app.db import fetch_knowledge_bases
+from app.db import fetch_license_quota
 from app.db import inspect_group_send_permission
 from app.db import fetch_settings
+from app import license_state as _license_module
 from app.presence_runtime import get_presence_runtime
 
 
@@ -163,7 +167,7 @@ async def _load_task(task_id: int) -> dict | None:
         cursor = await db.execute(
             """
             SELECT id, name, category, behavior_mode, daily_user_trigger_limit, monitor_collect_group_links, skip_join_monitor, poll_interval_seconds, description, keywords,
-                   first_reply_templates, forward_as_original, ai_prompt_enabled, ai_followup_enabled, ai_intent_enabled, ai_intent_prompt, ai_intent_match_action, forward_append_context,
+                   first_reply_templates, forward_as_original, ai_prompt_enabled, ai_followup_enabled, ai_knowledge_base_source, ai_knowledge_base_id, ai_knowledge_base, ai_followup_auto_handoff_keywords, ai_followup_safety_mode, ai_intent_enabled, ai_intent_prompt, ai_intent_match_action, forward_append_context,
                    task_groups, group_links, account_ids, hit_count, status, started_at,
                    created_at, updated_at
             FROM tasks
@@ -183,6 +187,7 @@ async def _load_task(task_id: int) -> dict | None:
     item["poll_interval_seconds"] = max(3, min(60, int(item.get("poll_interval_seconds") or 5)))
     item["ai_prompt_enabled"] = bool(item.get("ai_prompt_enabled"))
     item["ai_followup_enabled"] = bool(item.get("ai_followup_enabled", 1))
+    item["ai_knowledge_base_id"] = int(item.get("ai_knowledge_base_id") or 0) or None
     item["ai_intent_enabled"] = bool(item.get("ai_intent_enabled", 0))
     item["forward_append_context"] = bool(item.get("forward_append_context", 0))
     for key in ("task_groups", "group_links", "account_ids"):
@@ -742,22 +747,10 @@ async def _claim_daily_user_trigger(task_id: int, target_user_id: str, group_lin
 
 
 async def _generate_ai_text(prompt: str) -> str:
-    from app.ai_preview import DEFAULT_BASE_URLS
-    from app.ai_preview import DEFAULT_MODELS
-    from app.ai_preview import _gemini_preview
-    from app.ai_preview import _openai_preview
+    from app.ai_preview import generate_ai_text
 
-    settings = await fetch_settings()
-    provider_name = (settings.get("ai_provider") or "openai").strip().lower()
-    api_key = str(settings.get("ai_api_key") or "").strip()
-    if not api_key:
-        return ""
-    model = (settings.get("ai_model_name") or DEFAULT_MODELS.get(provider_name) or DEFAULT_MODELS["openai"]).strip()
-    base_url = (settings.get("ai_base_url") or DEFAULT_BASE_URLS.get(provider_name) or DEFAULT_BASE_URLS["openai"]).strip()
     try:
-        if provider_name == "gemini":
-            return (await _gemini_preview(api_key=api_key, model=model, prompt=prompt)).strip()
-        return (await _openai_preview(api_key=api_key, base_url=base_url, model=model, prompt=prompt)).strip()
+        return (await generate_ai_text(prompt, scenario="task_runtime", max_tokens=500)).strip()
     except Exception:
         return ""
 
@@ -782,19 +775,63 @@ async def _generate_first_reply(task: dict, keyword: str, original_text: str) ->
     return random.choice(templates).strip() if templates else ""
 
 
+async def _resolve_ai_knowledge_base(config: dict) -> str:
+    source = str(config.get("ai_knowledge_base_source") or "default").strip()
+    if source == "custom":
+        return str(config.get("ai_knowledge_base") or "").strip()
+    knowledge_bases = await fetch_knowledge_bases()
+    if source == "select":
+        selected_id = int(config.get("ai_knowledge_base_id") or 0)
+        for item in knowledge_bases:
+            if int(item.get("id") or 0) == selected_id:
+                return str(item.get("content") or "").strip()
+    for item in knowledge_bases:
+        if item.get("is_default"):
+            return str(item.get("content") or "").strip()
+    return ""
+
+
+def _followup_handoff_keywords(config: dict) -> list[str]:
+    return [item.strip() for item in re.split(r"[,，\n]+", str(config.get("ai_followup_auto_handoff_keywords") or "")) if item.strip()]
+
+
+def _followup_safety_instruction(config: dict) -> str:
+    mode = str(config.get("ai_followup_safety_mode") or "balanced").strip()
+    if mode == "strict":
+        return "如果业务资料不足以准确回答，必须礼貌引导对方联系人工或客服，不要猜测。"
+    if mode == "creative":
+        return "基于业务资料自然回复，可以适当延伸，但不要编造具体价格、合同条款、官方承诺或案例。"
+    return "只能基于业务资料回答，不要编造价格、功能、承诺、案例。如果资料不足，礼貌引导对方联系人工。"
+
+
 async def _generate_followup_reply(conversation: dict, incoming_text: str) -> str:
     history = await _list_conversation_messages(int(conversation["id"]), limit=8)
     history_text = "\n".join(f"{item['role']}: {item['text']}" for item in history)
     task_name = str(conversation.get("task_name") or "")
-    prompt = "\n".join(
-        [
-            "你是 Telegram 私聊运营助手，请继续当前对话。",
-            f"任务：{task_name or '未关联任务'}",
-            f"最近对话：\n{history_text}",
-            f"对方最新消息：{incoming_text[:500]}",
-            "要求：输出一条简短自然回复，不要解释。",
-        ]
-    )
+    task_id = int(conversation.get("task_id") or 0)
+    task = await _load_task(task_id) if task_id else None
+    config: dict = task or {}
+    if task and str(task.get("category") or "") == "group_message":
+        group_config = await fetch_group_message_config(task_id)
+        config = {**task, **group_config}
+    for keyword in _followup_handoff_keywords(config):
+        if keyword and keyword in incoming_text:
+            return ""
+    knowledge_base = await _resolve_ai_knowledge_base(config)
+    parts = ["你是 Telegram 私聊运营助手，请根据业务资料继续当前对话。"]
+    if knowledge_base:
+        parts.append(f"业务资料：\n{knowledge_base[:4000]}")
+    parts.extend([
+        f"任务：{task_name or '未关联任务'}",
+        f"最近对话：\n{history_text}",
+        f"对方最新消息：{incoming_text[:500]}",
+        "回复要求：",
+        "1. 只输出一条可直接发送的 Telegram 私聊回复。",
+        "2. 简短、自然、像真人。",
+        f"3. {_followup_safety_instruction(config)}",
+        "4. 不要解释你的推理过程。",
+    ])
+    prompt = "\n\n".join(parts)
     text = await _generate_ai_text(prompt)
     return text.splitlines()[0].strip() if text else ""
 
@@ -892,6 +929,29 @@ class PmListener:
         with suppress(Exception):
             client.remove_event_handler(handler)
 
+    async def _find_group_message_reply_context(self, account_id: int) -> dict | None:
+        async with aiosqlite.connect(DB_PATH) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                """
+                SELECT t.id AS task_id, t.name AS task_name, g.enable_dm_reply, g.dm_reply_mode
+                FROM tasks t
+                JOIN group_message_task_configs g ON g.task_id = t.id
+                JOIN group_message_send_records r ON r.task_id = t.id
+                WHERE t.category = 'group_message'
+                  AND t.status IN ('running', 'paused', 'stopped')
+                  AND g.enable_dm_reply = 1
+                  AND r.account_id = ?
+                  AND r.status = 'sent'
+                ORDER BY r.sent_at DESC, r.id DESC
+                LIMIT 1
+                """,
+                (account_id,),
+            )
+            row = await cursor.fetchone()
+            await cursor.close()
+        return dict(row) if row else None
+
     async def _handle_incoming(self, event: Any, account_id: int) -> None:
         message = event.message
         text = await _message_text(message) if message else ""
@@ -916,11 +976,14 @@ class PmListener:
         conversation = await _find_active_conversation(account_id, target_user_id)
         account_notifications_enabled = bool(account_row["message_notifications_enabled"])
         conversation_notifications_enabled = bool(conversation.get("notifications_enabled", 0)) if conversation else False
-        if not account_notifications_enabled and not conversation_notifications_enabled:
+        group_message_context = None if conversation else await self._find_group_message_reply_context(account_id)
+        if not account_notifications_enabled and not conversation_notifications_enabled and not group_message_context:
             return
         if not conversation:
+            source_task_id = int(group_message_context.get("task_id") or 0) if group_message_context else 0
+            source_reply_mode = "ai" if group_message_context and str(group_message_context.get("dm_reply_mode") or "manual") == "ai" else "manual"
             conversation_id = await _create_conversation(
-                task_id=0,
+                task_id=source_task_id,
                 account_id=account_id,
                 source_group_link="",
                 target_user_id=target_user_id,
@@ -930,9 +993,9 @@ class PmListener:
                 hit_keyword="",
                 hit_message_id=str(getattr(message, "id", "")),
                 hit_message_text=text,
-                reply_mode="ai",
-                status="ai",
-                reason="收到私聊消息",
+                reply_mode=source_reply_mode,
+                status="ai" if source_reply_mode == "ai" else "waiting",
+                reason="发群任务收到私聊回复" if group_message_context else "收到私聊消息",
                 notifications_enabled=True,
             )
             conversation = await _load_conversation(conversation_id)
@@ -1793,6 +1856,8 @@ class GroupMessageTaskWorker:
             self._consecutive_failures[account_id] = 0
             await self._update_record(record_id, "sent", "", tg_message_id=str(getattr(sent_message, "id", "")), sent=True)
             await _update_binding(self.task_id, group["group_link"], account_id, status="sent", in_group=True)
+            if int(config.get("enable_dm_reply") or 0):
+                await self.manager.pm_listener.register_account(account_id)
             await _log_event("info", "group_message_send_success", f"群发任务 {task.get('name') or self.task_id} 发送成功：{group['group_name']}", {"task_id": self.task_id, "record_id": record_id, "account_id": account_id, "group_link": group["group_link"]})
         except Exception as exc:
             await self._handle_send_failure(config, record_id, account_id, str(exc).strip() or type(exc).__name__, group=group)
@@ -2422,13 +2487,18 @@ class TaskRuntimeManager:
         self._workers: dict[int, TaskWorker | GroupMessageTaskWorker] = {}
         self.pm_listener = PmListener(self)
         self._sender_task: asyncio.Task[None] | None = None
+        self._license_watchdog_task: asyncio.Task[None] | None = None
         self._shutdown = False
+        # 启动锁：防止双开前端同时点启动时穿透免费版并发限制
+        self._start_lock: asyncio.Lock = asyncio.Lock()
 
     async def startup(self) -> None:
         self._shutdown = False
         await _reset_running_tasks_to_paused()
         if self._sender_task is None or self._sender_task.done():
             self._sender_task = asyncio.create_task(self._dm_sender_loop())
+        if self._license_watchdog_task is None or self._license_watchdog_task.done():
+            self._license_watchdog_task = asyncio.create_task(self._license_watchdog_loop())
 
     async def shutdown(self) -> None:
         self._shutdown = True
@@ -2439,31 +2509,103 @@ class TaskRuntimeManager:
             with suppress(asyncio.CancelledError):
                 await self._sender_task
             self._sender_task = None
+        if self._license_watchdog_task:
+            self._license_watchdog_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._license_watchdog_task
+            self._license_watchdog_task = None
         for account_id in list(self.pm_listener._registered_accounts):
             await self.pm_listener.unregister_account(account_id)
 
+    async def _license_watchdog_loop(self) -> None:
+        """周期检查授权降级，超额运行任务自动暂停。
+
+        - 每 60 秒检查一次。
+        - 仅按 ``max_running_tasks`` 限额执行；其它配额由各创建/运行入口自身把关。
+        - 超额时按 ``id`` 顺序保留最早的 N 个任务，其余暂停。
+        """
+        while not self._shutdown:
+            try:
+                await asyncio.sleep(60)
+                if self._shutdown:
+                    return
+                quota = await fetch_license_quota()
+                limit = _license_module.quota_value(quota, "max_running_tasks", 0)
+                if limit <= 0:
+                    continue
+                running_ids = sorted(
+                    [
+                        task_id
+                        for task_id, worker in self._workers.items()
+                        if worker.status in {"running", "starting"}
+                    ]
+                )
+                if len(running_ids) <= limit:
+                    continue
+                surplus = running_ids[limit:]
+                for task_id in surplus:
+                    try:
+                        await self.stop_task(task_id, final_status="paused")
+                        await _log_event(
+                            "warning",
+                            "license_watchdog_paused_task",
+                            f"任务 {task_id} 已被 license watchdog 暂停（免费版只允许 {limit} 个并发任务）",
+                            {"task_id": task_id, "max_running_tasks": limit},
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        # 兜底循环不能因单个任务失败而中断
+                        await _log_event(
+                            "error",
+                            "license_watchdog_pause_failed",
+                            f"license watchdog 暂停任务 {task_id} 失败：{exc}",
+                            {"task_id": task_id, "error": str(exc)},
+                        )
+            except asyncio.CancelledError:
+                return
+            except Exception as exc:  # noqa: BLE001
+                await _log_event(
+                    "error",
+                    "license_watchdog_loop_error",
+                    f"license watchdog 循环异常：{exc}",
+                    {"error": str(exc)},
+                )
+
     async def start_task(self, task_id: int) -> dict[str, Any]:
-        worker = self._workers.get(task_id)
-        if worker and worker.status == "running":
+        # 全局启动锁：哪怕用户双开两个客户端同时点启动，这里也是串行处理，
+        # 配额检查不会被穿透。
+        async with self._start_lock:
+            worker = self._workers.get(task_id)
+            if worker and worker.status == "running":
+                return {"ok": True, "status": "running"}
+            license_block = await check_can_start_task(task_id)
+            if license_block:
+                # 把任务恢复为暂停状态，避免被前端误以为已启动
+                await _set_task_status_row(task_id, "paused")
+                return {
+                    "ok": False,
+                    "status": "paused",
+                    "license_blocked": True,
+                    "message": license_block.get("message")
+                    or "当前套餐运行任务已达上限，升级 PRO 版可并行运行更多任务。",
+                }
+            task = await _load_task(task_id)
+            if not task:
+                return {"ok": False, "status": "stopped", "message": "任务不存在"}
+
+            category = str(task.get("category") or "")
+            if category == "group_message":
+                worker = GroupMessageTaskWorker(task_id, self)
+            elif category == "active_user_collect":
+                worker = ActiveUserCollectWorker(task_id, self)
+            else:
+                worker = TaskWorker(task_id, self)
+
+            self._workers[task_id] = worker
+            started = await worker.start()
+            if not started:
+                self._workers.pop(task_id, None)
+                return {"ok": False, "status": worker.status}
             return {"ok": True, "status": "running"}
-        task = await _load_task(task_id)
-        if not task:
-            return {"ok": False, "status": "stopped", "message": "任务不存在"}
-        
-        category = str(task.get("category") or "")
-        if category == "group_message":
-            worker = GroupMessageTaskWorker(task_id, self)
-        elif category == "active_user_collect":
-            worker = ActiveUserCollectWorker(task_id, self)
-        else:
-            worker = TaskWorker(task_id, self)
-        
-        self._workers[task_id] = worker
-        started = await worker.start()
-        if not started:
-            self._workers.pop(task_id, None)
-            return {"ok": False, "status": worker.status}
-        return {"ok": True, "status": "running"}
 
     async def stop_task(self, task_id: int, *, final_status: str = "stopped") -> dict[str, Any]:
         worker = self._workers.pop(task_id, None)

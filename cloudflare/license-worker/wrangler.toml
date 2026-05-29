@@ -1,0 +1,17 @@
+name = "telegram-ai-license-worker"
+main = "src/index.ts"
+compatibility_date = "2025-05-01"
+workers_dev = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "telegram-ai-license"
+database_id = "667d167a-3a43-41bd-b943-b2d4d00a1704"
+
+[vars]
+APP_NAME = "Telegram AI 自动获客系统"
+
+# 管理员密钥和签名密钥使用 wrangler secret put 写入：
+#   wrangler secret put ADMIN_USER
+#   wrangler secret put ADMIN_PASS
+#   wrangler secret put LICENSE_SIGNING_KEY

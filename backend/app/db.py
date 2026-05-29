@@ -13,11 +13,13 @@ import platform
 import re
 import shutil
 import socket
+import ssl
 import time
 import uuid
 from urllib.error import HTTPError
 from urllib.error import URLError
 from urllib.request import build_opener
+from urllib.request import HTTPSHandler
 from urllib.request import ProxyHandler
 from urllib.request import Request
 from urllib.request import urlopen
@@ -27,6 +29,7 @@ from urllib.parse import urlparse
 import html
 
 import aiosqlite
+import certifi
 from Crypto.Cipher import AES
 from datetime import datetime
 from datetime import timedelta
@@ -38,6 +41,7 @@ from app.proxy_runtime import restart_proxy_runtime
 from app.proxy_runtime import stop_proxy_runtime
 from app.proxy_runtime import supports_subscription_node
 from app.presence_runtime import get_presence_runtime
+from app import license_state
 
 
 BASE_DIR = Path(__file__).resolve().parents[1]
@@ -68,6 +72,49 @@ SESSION_AUTO_API_SOURCE = "session_auto"
 SESSION_DETECT_OPTION = "__detect_from_session__"
 MAX_API_DETECT_ATTEMPTS = 3
 API_DETECT_COOLDOWN = timedelta(minutes=10)
+_URLLIB_HTTPS_CONTEXT: ssl.SSLContext | None = None
+
+
+def _trusted_https_context() -> ssl.SSLContext:
+    global _URLLIB_HTTPS_CONTEXT
+    if _URLLIB_HTTPS_CONTEXT is None:
+        _URLLIB_HTTPS_CONTEXT = ssl.create_default_context(cafile=certifi.where())
+    return _URLLIB_HTTPS_CONTEXT
+
+
+def _urlopen_with_trusted_certs(request: Request, *, timeout: int):
+    if urlparse(request.full_url).scheme.lower() == "https":
+        return urlopen(request, timeout=timeout, context=_trusted_https_context())
+    return urlopen(request, timeout=timeout)
+
+
+def _no_proxy_opener_with_trusted_certs():
+    return build_opener(ProxyHandler({}), HTTPSHandler(context=_trusted_https_context()))
+
+
+def _is_certificate_verify_error(exc: BaseException) -> bool:
+    seen: set[int] = set()
+    pending: list[BaseException] = [exc]
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, ssl.SSLCertVerificationError):
+            return True
+        message = str(current).lower()
+        if "certificate_verify_failed" in message or "self signed certificate" in message:
+            return True
+        for nested in (getattr(current, "reason", None), getattr(current, "__cause__", None), getattr(current, "__context__", None)):
+            if isinstance(nested, BaseException):
+                pending.append(nested)
+    return False
+
+
+def _is_telegram_web_url(url: str) -> bool:
+    parsed = urlparse(url)
+    host = parsed.hostname or ""
+    return parsed.scheme.lower() == "https" and host.lower() in {"t.me", "telegram.me"}
 
 
 SCHEMA = """
@@ -99,7 +146,7 @@ CREATE TABLE IF NOT EXISTS account_groups (
     description TEXT NOT NULL DEFAULT '',
     api_profile_id INTEGER,
     default_proxy_id INTEGER,
-    risk_policy TEXT NOT NULL DEFAULT 'warmup',
+    risk_policy TEXT NOT NULL DEFAULT 'trusted',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -181,6 +228,15 @@ CREATE TABLE IF NOT EXISTS risk_templates (
     color TEXT NOT NULL DEFAULT '#0F6CBD'
 );
 
+CREATE TABLE IF NOT EXISTS ai_knowledge_bases (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL DEFAULT '',
+    is_default INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS api_profiles (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL DEFAULT '',
@@ -255,6 +311,11 @@ CREATE TABLE IF NOT EXISTS tasks (
     forward_as_original INTEGER NOT NULL DEFAULT 0,
     ai_prompt_enabled INTEGER NOT NULL DEFAULT 0,
     ai_followup_enabled INTEGER NOT NULL DEFAULT 1,
+    ai_knowledge_base_source TEXT NOT NULL DEFAULT 'default',
+    ai_knowledge_base_id INTEGER,
+    ai_knowledge_base TEXT NOT NULL DEFAULT '',
+    ai_followup_auto_handoff_keywords TEXT NOT NULL DEFAULT '',
+    ai_followup_safety_mode TEXT NOT NULL DEFAULT 'balanced',
     ai_intent_enabled INTEGER NOT NULL DEFAULT 0,
     ai_intent_prompt TEXT NOT NULL DEFAULT '',
     ai_intent_match_action TEXT NOT NULL DEFAULT 'skip',
@@ -407,6 +468,13 @@ CREATE TABLE IF NOT EXISTS group_message_task_configs (
     assign_strategy TEXT NOT NULL DEFAULT 'even',
     allow_multi_account INTEGER NOT NULL DEFAULT 0,
     offline_strategy TEXT NOT NULL DEFAULT 'pause_group',
+    enable_dm_reply INTEGER NOT NULL DEFAULT 0,
+    dm_reply_mode TEXT NOT NULL DEFAULT 'manual',
+    ai_knowledge_base_source TEXT NOT NULL DEFAULT 'default',
+    ai_knowledge_base_id INTEGER,
+    ai_knowledge_base TEXT NOT NULL DEFAULT '',
+    ai_followup_auto_handoff_keywords TEXT NOT NULL DEFAULT '',
+    ai_followup_safety_mode TEXT NOT NULL DEFAULT 'balanced',
     note TEXT NOT NULL DEFAULT '',
     attachment_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -517,12 +585,10 @@ CREATE TABLE IF NOT EXISTS active_user_collect_task_configs (
 """
 
 DEFAULT_RISK_TEMPLATES = [
-    ("warmup", "新号冷启动", 0, 0, 0, 0, 0, 0, 0, "全天只读", "#D97706"),
-    ("observe", "观察期低频", 1, 2, 180, 1, 1, 3, 0, "02:00-07:00", "#0F6CBD"),
-    ("normal", "正常私聊", 2, 8, 90, 2, 3, 10, 0, "02:00-07:00", "#0E700E"),
     ("trusted", "稳定账号", 3, 15, 60, 3, 5, 20, 0, "02:00-07:00", "#7C3AED"),
-    ("quarantine", "高风险隔离", 0, 0, 0, 0, 0, 0, 0, "禁止写操作", "#C50F1F"),
+    ("unlimited", "不受限", 0, 0, 0, 0, 0, 0, 1, "不做频率限制", "#107C10"),
 ]
+LEGACY_DEFAULT_RISK_KEYS = ("warmup", "observe", "normal", "quarantine")
 
 TG_RESOURCE_SYSTEM_CATEGORY_FROM_TASK = "来自任务"
 TG_GROUP_LINK_RE = re.compile(
@@ -610,6 +676,16 @@ async def initialize_database() -> None:
             await db.execute("ALTER TABLE tasks ADD COLUMN ai_prompt_enabled INTEGER NOT NULL DEFAULT 0")
         if "ai_followup_enabled" not in task_columns:
             await db.execute("ALTER TABLE tasks ADD COLUMN ai_followup_enabled INTEGER NOT NULL DEFAULT 1")
+        if "ai_knowledge_base_source" not in task_columns:
+            await db.execute("ALTER TABLE tasks ADD COLUMN ai_knowledge_base_source TEXT NOT NULL DEFAULT 'default'")
+        if "ai_knowledge_base_id" not in task_columns:
+            await db.execute("ALTER TABLE tasks ADD COLUMN ai_knowledge_base_id INTEGER")
+        if "ai_knowledge_base" not in task_columns:
+            await db.execute("ALTER TABLE tasks ADD COLUMN ai_knowledge_base TEXT NOT NULL DEFAULT ''")
+        if "ai_followup_auto_handoff_keywords" not in task_columns:
+            await db.execute("ALTER TABLE tasks ADD COLUMN ai_followup_auto_handoff_keywords TEXT NOT NULL DEFAULT ''")
+        if "ai_followup_safety_mode" not in task_columns:
+            await db.execute("ALTER TABLE tasks ADD COLUMN ai_followup_safety_mode TEXT NOT NULL DEFAULT 'balanced'")
         if "ai_intent_enabled" not in task_columns:
             await db.execute("ALTER TABLE tasks ADD COLUMN ai_intent_enabled INTEGER NOT NULL DEFAULT 0")
         if "ai_intent_prompt" not in task_columns:
@@ -663,6 +739,13 @@ async def initialize_database() -> None:
             "assign_strategy": "TEXT NOT NULL DEFAULT 'even'",
             "allow_multi_account": "INTEGER NOT NULL DEFAULT 0",
             "offline_strategy": "TEXT NOT NULL DEFAULT 'pause_group'",
+            "enable_dm_reply": "INTEGER NOT NULL DEFAULT 0",
+            "dm_reply_mode": "TEXT NOT NULL DEFAULT 'manual'",
+            "ai_knowledge_base_source": "TEXT NOT NULL DEFAULT 'default'",
+            "ai_knowledge_base_id": "INTEGER",
+            "ai_knowledge_base": "TEXT NOT NULL DEFAULT ''",
+            "ai_followup_auto_handoff_keywords": "TEXT NOT NULL DEFAULT ''",
+            "ai_followup_safety_mode": "TEXT NOT NULL DEFAULT 'balanced'",
             "note": "TEXT NOT NULL DEFAULT ''",
             "attachment_json": "TEXT NOT NULL DEFAULT '{}'",
             "created_at": "TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP",
@@ -791,11 +874,18 @@ async def initialize_database() -> None:
         risk_columns = await _get_columns(db, "risk_templates")
         if "dm_interval_seconds" not in risk_columns:
             await db.execute("ALTER TABLE risk_templates ADD COLUMN dm_interval_seconds INTEGER NOT NULL DEFAULT 0")
-            await db.execute("UPDATE risk_templates SET dm_interval_seconds = 180 WHERE key = 'observe' AND dm_interval_seconds = 0")
-            await db.execute("UPDATE risk_templates SET dm_interval_seconds = 90 WHERE key = 'normal' AND dm_interval_seconds = 0")
             await db.execute("UPDATE risk_templates SET dm_interval_seconds = 60 WHERE key = 'trusted' AND dm_interval_seconds = 0")
         if "passive_reply_unlimited" not in risk_columns:
             await db.execute("ALTER TABLE risk_templates ADD COLUMN passive_reply_unlimited INTEGER NOT NULL DEFAULT 0")
+        legacy_risk_placeholders = ",".join("?" for _ in LEGACY_DEFAULT_RISK_KEYS)
+        await db.execute(
+            f"UPDATE account_groups SET risk_policy = 'trusted' WHERE risk_policy IN ({legacy_risk_placeholders})",
+            LEGACY_DEFAULT_RISK_KEYS,
+        )
+        await db.execute(
+            f"DELETE FROM risk_templates WHERE key IN ({legacy_risk_placeholders})",
+            LEGACY_DEFAULT_RISK_KEYS,
+        )
         api_profile_columns = await _get_columns(db, "api_profiles")
         if "is_default" not in api_profile_columns:
             await db.execute("ALTER TABLE api_profiles ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0")
@@ -935,6 +1025,9 @@ async def create_account_group(payload: dict) -> dict:
     name = str(payload.get("name") or "").strip()
     if not name:
         return {"ok": False, "message": "Group name is required"}
+    license_block = await check_can_create_account_group()
+    if license_block:
+        return license_block
     description = str(payload.get("description") or "").strip()
     api_profile_id = payload.get("api_profile_id")
     default_proxy_id = payload.get("default_proxy_id")
@@ -1019,6 +1112,7 @@ def _normalize_tg_resource_payload(payload: dict, *, source: str = "manual") -> 
         "language": str(payload.get("language") or "").strip(),
         "kind": _normalize_tg_resource_kind(payload.get("kind") or payload.get("type")),
         "category_id": int(payload.get("category_id")) if payload.get("category_id") else None,
+        "category_name": str(payload.get("category_name") or payload.get("category") or "").strip(),
         "tags": _json_tags(payload.get("tags")),
         "note": str(payload.get("note") or "").strip(),
         "source": str(payload.get("source") or source or "manual").strip() or "manual",
@@ -1185,6 +1279,9 @@ async def create_tg_resource(payload: dict) -> dict:
     item = _normalize_tg_resource_payload(payload, source="manual")
     if not item["link"]:
         return {"ok": False, "message": "链接为必填项"}
+    license_block = await check_can_create_tg_resource()
+    if license_block:
+        return license_block
     async with aiosqlite.connect(DB_PATH) as db:
         try:
             cursor = await db.execute(
@@ -1256,8 +1353,33 @@ def _parse_tg_resource_import_payload(payload: dict) -> list[dict]:
     text = str(payload.get("payload") or payload.get("text") or "").strip()
     if not text:
         return []
-    if format_name == "json" or text.startswith("["):
+    if format_name == "json" or text.startswith("[") or text.startswith("{"):
         loaded = json.loads(text)
+        if isinstance(loaded, dict):
+            raw_categories = loaded.get("categories") if isinstance(loaded.get("categories"), list) else []
+            category_names_by_id: dict[str, str] = {}
+            for category in raw_categories:
+                if not isinstance(category, dict):
+                    continue
+                name = str(category.get("name") or "").strip()
+                if not name:
+                    continue
+                for key in (category.get("original_id"), category.get("id")):
+                    if key not in (None, ""):
+                        category_names_by_id[str(key)] = name
+            raw_resources = loaded.get("resources") or loaded.get("items") or []
+            resources = raw_resources if isinstance(raw_resources, list) else []
+            normalized_resources: list[dict] = []
+            for item in resources:
+                if not isinstance(item, dict):
+                    continue
+                next_item = dict(item)
+                if not str(next_item.get("category_name") or "").strip() and next_item.get("category_id") not in (None, ""):
+                    category_name = category_names_by_id.get(str(next_item.get("category_id")))
+                    if category_name:
+                        next_item["category_name"] = category_name
+                normalized_resources.append(next_item)
+            return normalized_resources
         return loaded if isinstance(loaded, list) else []
     if format_name in {"csv", "tsv"} or ("," in text.splitlines()[0] if text.splitlines() else False):
         delimiter = "\t" if format_name == "tsv" else ","
@@ -1308,10 +1430,38 @@ async def bulk_import_tg_resources(payload: dict) -> dict:
         except (TypeError, ValueError):
             default_category_id = None
     items = [_normalize_tg_resource_payload(item, source=str(item.get("source") or payload.get("source") or "imported")) for item in raw_items if isinstance(item, dict)]
-    if default_category_id:
-        for item in items:
-            if not item.get("category_id"):
-                item["category_id"] = default_category_id
+    async with aiosqlite.connect(DB_PATH) as category_db:
+        category_cursor = await category_db.execute("SELECT id, name FROM tg_resource_categories")
+        category_rows = await category_cursor.fetchall()
+        await category_cursor.close()
+        category_ids_by_name = {str(row[1]).strip(): int(row[0]) for row in category_rows if str(row[1]).strip()}
+        if payload.get("commit"):
+            missing_category_names = []
+            for item in items:
+                category_name = str(item.get("category_name") or "").strip()
+                if category_name and category_name not in category_ids_by_name and category_name not in missing_category_names:
+                    missing_category_names.append(category_name)
+            for index, category_name in enumerate(missing_category_names):
+                try:
+                    cursor = await category_db.execute(
+                        "INSERT INTO tg_resource_categories(name, color, sort_order, note) VALUES (?, ?, ?, ?)",
+                        (category_name, "#0F6CBD", 1000 + index, "迁移导入自动创建"),
+                    )
+                    category_ids_by_name[category_name] = int(cursor.lastrowid)
+                    await cursor.close()
+                except aiosqlite.IntegrityError:
+                    cursor = await category_db.execute("SELECT id FROM tg_resource_categories WHERE name = ?", (category_name,))
+                    row = await cursor.fetchone()
+                    await cursor.close()
+                    if row:
+                        category_ids_by_name[category_name] = int(row[0])
+            await category_db.commit()
+    for item in items:
+        category_name = str(item.get("category_name") or "").strip()
+        if category_name and category_name in category_ids_by_name:
+            item["category_id"] = category_ids_by_name[category_name]
+        elif default_category_id and not item.get("category_id"):
+            item["category_id"] = default_category_id
     links = [item["link"] for item in items if item["link"]]
     existing: set[str] = set()
     if links:
@@ -1337,15 +1487,30 @@ async def bulk_import_tg_resources(payload: dict) -> dict:
     inserted = 0
     updated = 0
     skipped = 0
+    license_block_message = ""
+    quota = await fetch_license_quota()
+    resource_limit = license_state.quota_value(quota, "max_tg_resources", 0)
     async with aiosqlite.connect(DB_PATH) as db:
+        if resource_limit > 0:
+            current_total = await _count_table_rows(db, "tg_resources")
+        else:
+            current_total = 0
         for item in preview:
             if item["status"] in {"invalid", "duplicate_in_file"}:
                 skipped += 1
                 continue
             params = (item["kind"], item["link"], item["display_link"], item["title"], item["language"], item["category_id"], json.dumps(item["tags"], ensure_ascii=True), item["note"], item["source"], 1 if _extract_group_invite_hash(item["display_link"]) else 0)
             if item["status"] == "new":
+                if resource_limit > 0 and current_total >= resource_limit:
+                    skipped += 1
+                    license_block_message = (
+                        f"当前套餐群/频道资源库容量上限 {resource_limit} 条，"
+                        "升级后可继续导入。"
+                    )
+                    continue
                 await db.execute("INSERT INTO tg_resources(kind, link, display_link, title, language, category_id, tags, note, source, is_private) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", params)
                 inserted += 1
+                current_total += 1
             elif on_conflict == "overwrite":
                 await db.execute("UPDATE tg_resources SET kind = ?, display_link = ?, title = ?, language = ?, category_id = ?, tags = ?, note = ?, source = ?, is_private = ?, updated_at = CURRENT_TIMESTAMP WHERE link = ?", (item["kind"], item["display_link"], item["title"], item["language"], item["category_id"], json.dumps(item["tags"], ensure_ascii=True), item["note"], item["source"], 1 if _extract_group_invite_hash(item["display_link"]) else 0, item["link"]))
                 updated += 1
@@ -1355,7 +1520,11 @@ async def bulk_import_tg_resources(payload: dict) -> dict:
             else:
                 skipped += 1
         await db.commit()
-    return {"ok": True, "inserted": inserted, "updated": updated, "skipped": skipped, "summary": summary, "items": preview}
+    result: dict = {"ok": True, "inserted": inserted, "updated": updated, "skipped": skipped, "summary": summary, "items": preview}
+    if license_block_message:
+        result["license_blocked"] = True
+        result["message"] = license_block_message
+    return result
 
 
 async def refresh_tg_resource(resource_id: int, account_ids: list[int]) -> dict:
@@ -1436,6 +1605,9 @@ async def create_account(payload: dict) -> dict:
     phone = str(payload.get("phone") or "").strip()
     if not phone:
         return {"ok": False, "message": "Phone is required"}
+    license_block = await check_can_create_account()
+    if license_block:
+        return license_block
     group_id = payload.get("group_id")
     api_profile_id = payload.get("api_profile_id")
     api_source = ""
@@ -2374,13 +2546,10 @@ async def _resolve_account_risk_template(db: aiosqlite.Connection, account_id: i
         item["passive_reply_unlimited"] = bool(item.get("passive_reply_unlimited"))
         return item
     builtin = {
-        "warmup": {"hour": 0, "day": 0, "dm_interval_seconds": 0, "join_day": 0, "gmsg_hour": 0, "gmsg_day": 0, "passive_reply_unlimited": False},
-        "observe": {"hour": 1, "day": 2, "dm_interval_seconds": 180, "join_day": 1, "gmsg_hour": 1, "gmsg_day": 3, "passive_reply_unlimited": False},
-        "normal": {"hour": 2, "day": 8, "dm_interval_seconds": 90, "join_day": 2, "gmsg_hour": 3, "gmsg_day": 10, "passive_reply_unlimited": False},
         "trusted": {"hour": 3, "day": 15, "dm_interval_seconds": 60, "join_day": 3, "gmsg_hour": 5, "gmsg_day": 20, "passive_reply_unlimited": False},
-        "quarantine": {"hour": 0, "day": 0, "dm_interval_seconds": 0, "join_day": 0, "gmsg_hour": 0, "gmsg_day": 0, "passive_reply_unlimited": False},
+        "unlimited": {"hour": 0, "day": 0, "dm_interval_seconds": 0, "join_day": 0, "gmsg_hour": 0, "gmsg_day": 0, "passive_reply_unlimited": True},
     }
-    return builtin.get(policy_key, builtin["warmup"])
+    return builtin.get(policy_key, builtin["trusted"])
 
 
 async def _check_action_interval(db: aiosqlite.Connection, account_id: int, kind: str, min_interval_seconds: int) -> dict:
@@ -3903,7 +4072,7 @@ def _download_subscription_content(url: str) -> str:
         raise ValueError("订阅地址必须是有效的 http:// 或 https:// 链接")
     request = _subscription_request(url)
     try:
-        with urlopen(request, timeout=20) as response:
+        with _urlopen_with_trusted_certs(request, timeout=20) as response:
             return _read_subscription_response(response)
     except HTTPError as exc:
         raise RuntimeError(_subscription_download_error_message(exc)) from exc
@@ -3911,7 +4080,7 @@ def _download_subscription_content(url: str) -> str:
         if not _is_missing_file_url_error(exc):
             raise RuntimeError(_subscription_download_error_message(exc)) from exc
 
-    no_proxy_opener = build_opener(ProxyHandler({}))
+    no_proxy_opener = _no_proxy_opener_with_trusted_certs()
     try:
         with no_proxy_opener.open(_subscription_request(url), timeout=20) as response:
             return _read_subscription_response(response)
@@ -4836,6 +5005,7 @@ async def fetch_settings() -> dict:
         "socks5_port_start": int(values.get("socks5_port_start", "11001") or 11001),
         "socks5_port_end": int(values.get("socks5_port_end", "11999") or 11999),
         "debug_mode": values.get("debug_mode", "true") == "true",
+        "ai_mode": values.get("ai_mode", "builtin"),
         "ai_provider": values.get("ai_provider", "openai"),
         "ai_api_key": values.get("ai_api_key", ""),
         "ai_model_name": values.get("ai_model_name", ""),
@@ -4858,6 +5028,7 @@ async def save_settings(payload: dict) -> dict:
         "socks5_port_start",
         "socks5_port_end",
         "debug_mode",
+        "ai_mode",
         "ai_provider",
         "ai_api_key",
         "ai_model_name",
@@ -4934,6 +5105,113 @@ async def copy_risk_template(template_key: str) -> dict:
 async def delete_risk_template(template_key: str) -> dict:
     async with aiosqlite.connect(DB_PATH) as db:
         cursor = await db.execute("DELETE FROM risk_templates WHERE key = ?", (template_key,))
+        deleted = cursor.rowcount
+        await cursor.close()
+        await db.commit()
+    return {"ok": deleted > 0, "deleted": deleted}
+
+
+async def fetch_knowledge_bases() -> list[dict]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            """
+            SELECT id, name, content, is_default, created_at, updated_at
+            FROM ai_knowledge_bases
+            ORDER BY is_default DESC, id DESC
+            """
+        )
+        rows = await cursor.fetchall()
+        await cursor.close()
+    return [dict(row) for row in rows]
+
+
+def _knowledge_base_payload(payload: dict) -> tuple[str, str, int]:
+    return (
+        str(payload.get("name") or "").strip(),
+        str(payload.get("content") or "").strip(),
+        1 if payload.get("is_default") else 0,
+    )
+
+
+async def create_knowledge_base(payload: dict) -> dict:
+    name, content, is_default = _knowledge_base_payload(payload)
+    if not name:
+        return {"ok": False, "message": "Knowledge base name is required"}
+    async with aiosqlite.connect(DB_PATH) as db:
+        if is_default:
+            await db.execute("UPDATE ai_knowledge_bases SET is_default = 0")
+        cursor = await db.execute(
+            """
+            INSERT INTO ai_knowledge_bases(name, content, is_default)
+            VALUES (?, ?, ?)
+            """,
+            (name, content, is_default),
+        )
+        knowledge_base_id = int(cursor.lastrowid)
+        await cursor.close()
+        await db.commit()
+    return {"ok": True, "id": knowledge_base_id}
+
+
+async def update_knowledge_base(knowledge_base_id: int, payload: dict) -> dict:
+    name, content, is_default = _knowledge_base_payload(payload)
+    if not name:
+        return {"ok": False, "message": "Knowledge base name is required"}
+    async with aiosqlite.connect(DB_PATH) as db:
+        if is_default:
+            await db.execute("UPDATE ai_knowledge_bases SET is_default = 0 WHERE id != ?", (knowledge_base_id,))
+        cursor = await db.execute(
+            """
+            UPDATE ai_knowledge_bases
+            SET name = ?, content = ?, is_default = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (name, content, is_default, knowledge_base_id),
+        )
+        updated = cursor.rowcount
+        await cursor.close()
+        await db.commit()
+    return {"ok": updated > 0, "updated": updated}
+
+
+async def set_default_knowledge_base(knowledge_base_id: int) -> dict:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute("SELECT id FROM ai_knowledge_bases WHERE id = ?", (knowledge_base_id,))
+        row = await cursor.fetchone()
+        await cursor.close()
+        if not row:
+            return {"ok": False, "message": "Knowledge base not found"}
+        await db.execute("UPDATE ai_knowledge_bases SET is_default = 0")
+        await db.execute("UPDATE ai_knowledge_bases SET is_default = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (knowledge_base_id,))
+        await db.commit()
+    return {"ok": True}
+
+
+async def copy_knowledge_base(knowledge_base_id: int) -> dict:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute("SELECT name, content FROM ai_knowledge_bases WHERE id = ?", (knowledge_base_id,))
+        row = await cursor.fetchone()
+        await cursor.close()
+        if not row:
+            return {"ok": False, "message": "Knowledge base not found"}
+        cursor = await db.execute(
+            """
+            INSERT INTO ai_knowledge_bases(name, content, is_default)
+            VALUES (?, ?, 0)
+            """,
+            (f"{row['name']} 副本", row["content"]),
+        )
+        new_id = int(cursor.lastrowid)
+        await cursor.close()
+        await db.commit()
+    return {"ok": True, "id": new_id}
+
+
+async def delete_knowledge_base(knowledge_base_id: int) -> dict:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute("DELETE FROM ai_knowledge_bases WHERE id = ?", (knowledge_base_id,))
         deleted = cursor.rowcount
         await cursor.close()
         await db.commit()
@@ -5093,7 +5371,7 @@ async def fetch_tasks() -> list[dict]:
             """
             SELECT id, name, category, behavior_mode, description, keywords,
                    daily_user_trigger_limit, monitor_collect_group_links, skip_join_monitor, poll_interval_seconds,
-                   first_reply_templates, forward_as_original, ai_prompt_enabled, ai_followup_enabled, ai_intent_enabled, ai_intent_prompt, ai_intent_match_action, forward_append_context, task_groups, group_links, account_ids,
+                   first_reply_templates, forward_as_original, ai_prompt_enabled, ai_followup_enabled, ai_knowledge_base_source, ai_knowledge_base_id, ai_knowledge_base, ai_followup_auto_handoff_keywords, ai_followup_safety_mode, ai_intent_enabled, ai_intent_prompt, ai_intent_match_action, forward_append_context, task_groups, group_links, account_ids,
                    hit_count, status, started_at, created_at, updated_at
             FROM tasks
             ORDER BY id DESC
@@ -5103,14 +5381,33 @@ async def fetch_tasks() -> list[dict]:
         await cursor.close()
         binding_cursor = await db.execute(
             """
-            SELECT task_id,
-                   COUNT(DISTINCT group_link) AS group_total,
-                   COUNT(DISTINCT CASE WHEN status = 'monitoring' THEN group_link END) AS monitoring_group_count,
-                   COUNT(DISTINCT account_id) AS account_total,
-                   COUNT(DISTINCT CASE WHEN status IN ('in_group', 'monitoring') THEN account_id END) AS account_normal_count,
-                   COUNT(DISTINCT CASE WHEN status = 'exception' THEN account_id END) AS account_exception_count
-            FROM task_runtime_bindings
-            GROUP BY task_id
+            WITH account_status AS (
+                SELECT task_id,
+                       account_id,
+                       MAX(CASE WHEN status IN ('in_group', 'monitoring') THEN 1 ELSE 0 END) AS has_normal,
+                       MAX(CASE WHEN status = 'exception' THEN 1 ELSE 0 END) AS has_exception
+                FROM task_runtime_bindings
+                GROUP BY task_id, account_id
+            ), account_stats AS (
+                SELECT task_id,
+                       SUM(CASE WHEN has_normal = 1 THEN 1 ELSE 0 END) AS account_normal_count,
+                       SUM(CASE WHEN has_normal = 0 AND has_exception = 1 THEN 1 ELSE 0 END) AS account_exception_count
+                FROM account_status
+                GROUP BY task_id
+            ), group_stats AS (
+                SELECT task_id,
+                       COUNT(DISTINCT group_link) AS group_total,
+                       COUNT(DISTINCT CASE WHEN status = 'monitoring' THEN group_link END) AS monitoring_group_count
+                FROM task_runtime_bindings
+                GROUP BY task_id
+            )
+            SELECT g.task_id,
+                   g.group_total,
+                   g.monitoring_group_count,
+                   COALESCE(a.account_normal_count, 0) AS account_normal_count,
+                   COALESCE(a.account_exception_count, 0) AS account_exception_count
+            FROM group_stats g
+            LEFT JOIN account_stats a ON a.task_id = g.task_id
             """
         )
         binding_rows = await binding_cursor.fetchall()
@@ -5130,6 +5427,7 @@ async def fetch_tasks() -> list[dict]:
         item["poll_interval_seconds"] = max(3, min(60, int(item.get("poll_interval_seconds") or 5)))
         item["ai_prompt_enabled"] = bool(item.get("ai_prompt_enabled"))
         item["ai_followup_enabled"] = bool(item.get("ai_followup_enabled", 1))
+        item["ai_knowledge_base_id"] = int(item.get("ai_knowledge_base_id") or 0) or None
         item["ai_intent_enabled"] = bool(item.get("ai_intent_enabled", 0))
         item["forward_append_context"] = bool(item.get("forward_append_context", 0))
         try:
@@ -5148,9 +5446,12 @@ async def fetch_tasks() -> list[dict]:
         stats = binding_stats.get(int(item["id"]), {})
         item["group_total"] = int(stats.get("group_total") or len(item.get("task_groups") or []))
         item["monitoring_group_count"] = int(stats.get("monitoring_group_count") or 0)
-        item["account_total"] = int(stats.get("account_total") or len(account_ids))
         item["account_normal_count"] = int(stats.get("account_normal_count") or 0)
         item["account_exception_count"] = int(stats.get("account_exception_count") or 0)
+        if str(item.get("category") or "") in {"monitor", "nurture"}:
+            item["account_total"] = item["account_normal_count"] + item["account_exception_count"]
+        else:
+            item["account_total"] = len(account_ids)
         if str(item.get("category") or "") == "group_message":
             config = group_message_configs.get(int(item["id"])) or _decode_group_message_config_row(None)
             send_stats = group_message_stats.get(int(item["id"])) or {}
@@ -5300,6 +5601,13 @@ def _normalize_group_message_config_payload(payload: dict) -> dict:
         "template_mode": _enum_text(raw.get("template_mode"), {"rotation", "ai"}, "rotation"),
         "templates": json.dumps(templates, ensure_ascii=True),
         "ai_prompt": str(raw.get("ai_prompt") or "").strip(),
+        "enable_dm_reply": _bool_int(raw.get("enable_dm_reply"), False),
+        "dm_reply_mode": _enum_text(raw.get("dm_reply_mode"), {"manual", "ai"}, "manual"),
+        "ai_knowledge_base_source": _enum_text(raw.get("ai_knowledge_base_source"), {"default", "select", "custom"}, "default"),
+        "ai_knowledge_base_id": _bounded_int(raw.get("ai_knowledge_base_id"), 0, 0) or None,
+        "ai_knowledge_base": str(raw.get("ai_knowledge_base") or "").strip(),
+        "ai_followup_auto_handoff_keywords": str(raw.get("ai_followup_auto_handoff_keywords") or "").strip(),
+        "ai_followup_safety_mode": _enum_text(raw.get("ai_followup_safety_mode"), {"strict", "balanced", "creative"}, "balanced"),
         "schedule_mode": _enum_text(raw.get("schedule_mode"), {"immediate", "scheduled", "recurring"}, "immediate"),
         "scheduled_at": str(raw.get("scheduled_at") or "").strip(),
         "recurring_type": _enum_text(raw.get("recurring_type"), {"daily", "weekly"}, "daily"),
@@ -5333,6 +5641,8 @@ def _decode_group_message_config_row(row: dict | None) -> dict:
     item["attachment"] = _json_load_dict(item.get("attachment_json"))
     item["dedupe_per_group"] = bool(item.get("dedupe_per_group"))
     item["allow_multi_account"] = bool(item.get("allow_multi_account"))
+    item["enable_dm_reply"] = bool(item.get("enable_dm_reply"))
+    item["ai_knowledge_base_id"] = int(item.get("ai_knowledge_base_id") or 0) or None
     return item
 
 
@@ -5386,8 +5696,10 @@ async def _upsert_group_message_config(db: aiosqlite.Connection, task_id: int, p
             task_id, template_mode, templates, ai_prompt, schedule_mode, scheduled_at, recurring_type, recurring_minutes,
             active_window_start, active_window_end, end_condition, end_until, end_rounds, messages_per_group,
             intra_group_interval, dedupe_per_group, retry_max, retry_interval, floodwait_strategy, not_in_group_strategy,
-            consecutive_fail_threshold, assign_strategy, allow_multi_account, offline_strategy, note, attachment_json, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            consecutive_fail_threshold, assign_strategy, allow_multi_account, offline_strategy, enable_dm_reply, dm_reply_mode,
+            ai_knowledge_base_source, ai_knowledge_base_id, ai_knowledge_base, ai_followup_auto_handoff_keywords, ai_followup_safety_mode,
+            note, attachment_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
         ON CONFLICT(task_id) DO UPDATE SET
             template_mode = excluded.template_mode,
             templates = excluded.templates,
@@ -5412,6 +5724,13 @@ async def _upsert_group_message_config(db: aiosqlite.Connection, task_id: int, p
             assign_strategy = excluded.assign_strategy,
             allow_multi_account = excluded.allow_multi_account,
             offline_strategy = excluded.offline_strategy,
+            enable_dm_reply = excluded.enable_dm_reply,
+            dm_reply_mode = excluded.dm_reply_mode,
+            ai_knowledge_base_source = excluded.ai_knowledge_base_source,
+            ai_knowledge_base_id = excluded.ai_knowledge_base_id,
+            ai_knowledge_base = excluded.ai_knowledge_base,
+            ai_followup_auto_handoff_keywords = excluded.ai_followup_auto_handoff_keywords,
+            ai_followup_safety_mode = excluded.ai_followup_safety_mode,
             note = excluded.note,
             attachment_json = excluded.attachment_json,
             updated_at = CURRENT_TIMESTAMP
@@ -5441,13 +5760,20 @@ async def _upsert_group_message_config(db: aiosqlite.Connection, task_id: int, p
             config["assign_strategy"],
             config["allow_multi_account"],
             config["offline_strategy"],
+            config["enable_dm_reply"],
+            config["dm_reply_mode"],
+            config["ai_knowledge_base_source"],
+            config["ai_knowledge_base_id"],
+            config["ai_knowledge_base"],
+            config["ai_followup_auto_handoff_keywords"],
+            config["ai_followup_safety_mode"],
             config["note"],
             config["attachment_json"],
         ),
     )
 
 
-def _task_payload(payload: dict) -> tuple[str, str, str, int, int, int, int, str, str, str, int, int, int, int, str, int, str, str, str, str, str]:
+def _task_payload(payload: dict) -> tuple[str, str, str, int, int, int, int, str, str, str, int, int, int, str, int | None, str, str, str, int, str, int, str, str, str, str, str]:
     raw_task_groups = payload.get("task_groups") or []
     task_groups: list[dict] = []
     for item in raw_task_groups:
@@ -5513,6 +5839,11 @@ def _task_payload(payload: dict) -> tuple[str, str, str, int, int, int, int, str
         1 if payload.get("forward_as_original") else 0,
         1 if payload.get("ai_prompt_enabled") else 0,
         1 if payload.get("ai_followup_enabled", True) else 0,
+        _enum_text(payload.get("ai_knowledge_base_source"), {"default", "select", "custom"}, "default"),
+        _bounded_int(payload.get("ai_knowledge_base_id"), 0, 0) or None,
+        str(payload.get("ai_knowledge_base") or "").strip(),
+        str(payload.get("ai_followup_auto_handoff_keywords") or "").strip(),
+        _enum_text(payload.get("ai_followup_safety_mode"), {"strict", "balanced", "creative"}, "balanced"),
         1 if payload.get("ai_intent_enabled") else 0,
         str(payload.get("ai_intent_prompt") or "").strip(),
         str(payload.get("ai_intent_match_action") or "skip").strip() or "skip",
@@ -5625,12 +5956,18 @@ async def create_task(payload: dict) -> dict:
     values = _task_payload(payload)
     if not values[0]:
         return {"ok": False, "message": "Task name is required"}
+    license_block = await check_can_create_task()
+    if license_block:
+        return license_block
+    license_block = await check_task_payload(payload)
+    if license_block:
+        return license_block
     async with aiosqlite.connect(DB_PATH) as db:
         cursor = await db.execute(
             """
             INSERT INTO tasks(name, category, behavior_mode, daily_user_trigger_limit, monitor_collect_group_links, skip_join_monitor, poll_interval_seconds, description, keywords, first_reply_templates,
-                               forward_as_original, ai_prompt_enabled, ai_followup_enabled, ai_intent_enabled, ai_intent_prompt, ai_intent_match_action, forward_append_context, task_groups, group_links, account_ids, status)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                               forward_as_original, ai_prompt_enabled, ai_followup_enabled, ai_knowledge_base_source, ai_knowledge_base_id, ai_knowledge_base, ai_followup_auto_handoff_keywords, ai_followup_safety_mode, ai_intent_enabled, ai_intent_prompt, ai_intent_match_action, forward_append_context, task_groups, group_links, account_ids, status)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             values,
         )
@@ -5657,6 +5994,9 @@ async def update_task(task_id: int, payload: dict) -> dict:
     values = _task_payload(payload)
     if not values[0]:
         return {"ok": False, "message": "Task name is required"}
+    license_block = await check_task_payload(payload)
+    if license_block:
+        return license_block
     async with aiosqlite.connect(DB_PATH) as db:
         status_cursor = await db.execute("SELECT status FROM tasks WHERE id = ?", (task_id,))
         status_row = await status_cursor.fetchone()
@@ -5668,7 +6008,7 @@ async def update_task(task_id: int, payload: dict) -> dict:
             """
             UPDATE tasks
             SET name = ?, category = ?, behavior_mode = ?, daily_user_trigger_limit = ?, monitor_collect_group_links = ?, skip_join_monitor = ?, poll_interval_seconds = ?, description = ?, keywords = ?, first_reply_templates = ?,
-                forward_as_original = ?, ai_prompt_enabled = ?, ai_followup_enabled = ?, ai_intent_enabled = ?, ai_intent_prompt = ?, ai_intent_match_action = ?, forward_append_context = ?, task_groups = ?, group_links = ?, account_ids = ?, updated_at = CURRENT_TIMESTAMP
+                forward_as_original = ?, ai_prompt_enabled = ?, ai_followup_enabled = ?, ai_knowledge_base_source = ?, ai_knowledge_base_id = ?, ai_knowledge_base = ?, ai_followup_auto_handoff_keywords = ?, ai_followup_safety_mode = ?, ai_intent_enabled = ?, ai_intent_prompt = ?, ai_intent_match_action = ?, forward_append_context = ?, task_groups = ?, group_links = ?, account_ids = ?, updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
             """,
             (*values[:-1], task_id),
@@ -6129,7 +6469,14 @@ def _download_public_preview_html(url: str) -> str:
             "Accept-Language": "en-US,en;q=0.9,zh-CN;q=0.8",
         },
     )
-    with urlopen(req, timeout=12) as response:
+    try:
+        response_context = _urlopen_with_trusted_certs(req, timeout=12)
+    except URLError as exc:
+        if not _is_certificate_verify_error(exc) or not _is_telegram_web_url(url):
+            raise
+        insecure_context = ssl._create_unverified_context()
+        response_context = urlopen(req, timeout=12, context=insecure_context)
+    with response_context as response:
         raw = response.read()
         charset = ""
         content_type = ""
@@ -6362,6 +6709,10 @@ async def refresh_task_group_snapshot(group_link: str, account_ids: list[int]) -
 
 async def set_task_status(task_id: int, status: str) -> dict:
     normalized = status.strip() or "draft"
+    if normalized == "running":
+        license_block = await check_can_start_task(task_id)
+        if license_block:
+            return {**license_block, "status": "paused"}
     async with aiosqlite.connect(DB_PATH) as db:
         cursor = await db.execute("SELECT name FROM tasks WHERE id = ?", (task_id,))
         task = await cursor.fetchone()
@@ -6661,6 +7012,10 @@ async def collect_customer(
         await cursor.close()
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
         if row is None:
+            # 新客户写入前做一次配额校验，避免免费版被任务运行长期填满
+            block = await check_can_create_customer()
+            if block:
+                return
             records = [hit_record] if hit_record else []
             await db.execute(
                 """INSERT INTO customers(telegram_user_id, access_hash, username, display_name, tags, source, hit_records, created_at, updated_at)
@@ -6732,6 +7087,9 @@ async def fetch_customers(
 
 
 async def create_customer(data: dict) -> dict:
+    license_block = await check_can_create_customer()
+    if license_block:
+        return license_block
     async with aiosqlite.connect(DB_PATH) as db:
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
         await db.execute(
@@ -6918,6 +7276,9 @@ async def upsert_contact(
         
         if row is None:
             # New contact
+            block = await check_can_create_contact()
+            if block:
+                return
             groups_seen = [{"group_link": group_link, "group_name": group_name, "count": message_delta, "last_at": now}] if group_link else []
             sampled_messages = [{"group_link": group_link, "msg_id": message_id, "time": now, "text": message_text[:200]}] if message_text else []
             source_task_ids = [source_task_id] if source_task_id else []
@@ -7234,3 +7595,189 @@ async def upsert_active_user_collect_config(task_id: int, config: dict) -> dict:
         await _upsert_active_user_collect_config(db, task_id, config)
         await db.commit()
         return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# License & Quota helpers
+# ---------------------------------------------------------------------------
+#
+# 这些函数把 backend/app/license_state.py 的能力以 db.py 风格暴露给上层调用，
+# 便于 api.py / task_runtime.py 统一使用。
+
+
+async def fetch_license_state() -> dict:
+    """读取当前授权状态，包含 plan、到期时间、剩余天数和当前生效配额。"""
+    return await license_state.get_license_state(DB_PATH)
+
+
+async def fetch_license_quota() -> dict:
+    """读取当前生效配额。免费版默认配额来自 license_state.DEFAULT_QUOTAS。"""
+    return await license_state.get_quota(DB_PATH)
+
+
+async def activate_license_key(license_key: str) -> dict:
+    return await license_state.activate_license(DB_PATH, license_key)
+
+
+async def refresh_license_state() -> dict:
+    return await license_state.refresh_license(DB_PATH)
+
+
+async def deactivate_license_state() -> dict:
+    return await license_state.deactivate_license(DB_PATH)
+
+
+async def fetch_license_identity() -> dict:
+    return await license_state.get_license_identity(DB_PATH)
+
+
+async def post_license_service_json(path: str, payload: dict, *, timeout: int = 30) -> dict:
+    return await license_state.post_license_service_json(path, payload, timeout=timeout)
+
+
+async def _count_table_rows(db: aiosqlite.Connection, table: str, where: str = "", params: tuple = ()) -> int:
+    sql = f"SELECT COUNT(*) FROM {table}"
+    if where:
+        sql += f" WHERE {where}"
+    cursor = await db.execute(sql, params)
+    row = await cursor.fetchone()
+    await cursor.close()
+    return int(row[0] or 0) if row else 0
+
+
+async def _quota_violation(message: str) -> dict:
+    """统一的限制提示返回结构。前端可以判断 license_blocked 标志。"""
+    return {"ok": False, "license_blocked": True, "message": message}
+
+
+async def check_can_create_task() -> dict | None:
+    """创建任务前的配额校验。返回 None 表示通过，否则返回错误结构体。"""
+    quota = await fetch_license_quota()
+    limit = license_state.quota_value(quota, "max_tasks", 0)
+    if limit <= 0:
+        return None
+    async with aiosqlite.connect(DB_PATH) as db:
+        total = await _count_table_rows(db, "tasks")
+    if total >= limit:
+        return await _quota_violation(
+            f"当前套餐最多创建 {limit} 个任务，升级 PRO 版可创建更多任务。"
+        )
+    return None
+
+
+async def check_can_start_task(task_id: int | None = None) -> dict | None:
+    """启动任务前的并发校验，避免双开/连点穿透免费版限制。"""
+    quota = await fetch_license_quota()
+    limit = license_state.quota_value(quota, "max_running_tasks", 0)
+    if limit <= 0:
+        return None
+    async with aiosqlite.connect(DB_PATH) as db:
+        running_states = ("running", "starting")
+        placeholders = ",".join("?" for _ in running_states)
+        if task_id is not None:
+            sql = f"SELECT COUNT(*) FROM tasks WHERE status IN ({placeholders}) AND id != ?"
+            params = (*running_states, int(task_id))
+        else:
+            sql = f"SELECT COUNT(*) FROM tasks WHERE status IN ({placeholders})"
+            params = running_states
+        cursor = await db.execute(sql, params)
+        row = await cursor.fetchone()
+        await cursor.close()
+    running = int(row[0] or 0) if row else 0
+    if running >= limit:
+        return await _quota_violation(
+            f"当前套餐最多同时运行 {limit} 个任务，升级 PRO 版可并行运行更多任务。"
+        )
+    return None
+
+
+async def check_task_payload(payload: dict) -> dict | None:
+    """校验任务保存时的群数 / 关键词数。"""
+    quota = await fetch_license_quota()
+    group_links = payload.get("group_links") or []
+    task_groups = payload.get("task_groups") or []
+    group_count = max(len(group_links), len(task_groups))
+    keywords_text = str(payload.get("keywords") or "")
+    keyword_count = len([k for k in re.split(r"[\n,，]+", keywords_text) if k.strip()])
+
+    max_groups = license_state.quota_value(quota, "max_groups_per_task", 0)
+    if max_groups > 0 and group_count > max_groups:
+        return await _quota_violation(
+            f"当前套餐每个任务最多 {max_groups} 个目标群，升级后可扩展。"
+        )
+    max_keywords = license_state.quota_value(quota, "max_keywords_per_task", 0)
+    if max_keywords > 0 and keyword_count > max_keywords:
+        return await _quota_violation(
+            f"当前套餐每个任务最多 {max_keywords} 个关键词，升级后可扩展。"
+        )
+    return None
+
+
+async def check_can_create_account() -> dict | None:
+    quota = await fetch_license_quota()
+    limit = license_state.quota_value(quota, "max_accounts", 0)
+    if limit <= 0:
+        return None
+    async with aiosqlite.connect(DB_PATH) as db:
+        total = await _count_table_rows(db, "accounts")
+    if total >= limit:
+        return await _quota_violation(
+            f"当前套餐最多管理 {limit} 个 Telegram 账号，升级 PRO 版可管理更多账号。"
+        )
+    return None
+
+
+async def check_can_create_account_group() -> dict | None:
+    quota = await fetch_license_quota()
+    limit = license_state.quota_value(quota, "max_account_groups", 0)
+    if limit <= 0:
+        return None
+    async with aiosqlite.connect(DB_PATH) as db:
+        total = await _count_table_rows(db, "account_groups")
+    if total >= limit:
+        return await _quota_violation(
+            f"当前套餐最多创建 {limit} 个账号分组，升级后可创建更多。"
+        )
+    return None
+
+
+async def check_can_create_customer() -> dict | None:
+    quota = await fetch_license_quota()
+    limit = license_state.quota_value(quota, "max_customers", 0)
+    if limit <= 0:
+        return None
+    async with aiosqlite.connect(DB_PATH) as db:
+        total = await _count_table_rows(db, "customers")
+    if total >= limit:
+        return await _quota_violation(
+            f"当前套餐客户库容量上限 {limit} 条，升级后可继续沉淀客户。"
+        )
+    return None
+
+
+async def check_can_create_contact() -> dict | None:
+    quota = await fetch_license_quota()
+    limit = license_state.quota_value(quota, "max_contacts", 0)
+    if limit <= 0:
+        return None
+    async with aiosqlite.connect(DB_PATH) as db:
+        total = await _count_table_rows(db, "contacts")
+    if total >= limit:
+        return await _quota_violation(
+            f"当前套餐联系人库容量上限 {limit} 条，升级后可继续采集。"
+        )
+    return None
+
+
+async def check_can_create_tg_resource() -> dict | None:
+    quota = await fetch_license_quota()
+    limit = license_state.quota_value(quota, "max_tg_resources", 0)
+    if limit <= 0:
+        return None
+    async with aiosqlite.connect(DB_PATH) as db:
+        total = await _count_table_rows(db, "tg_resources")
+    if total >= limit:
+        return await _quota_violation(
+            f"当前套餐群/频道资源库容量上限 {limit} 条，升级后可继续添加。"
+        )
+    return None

@@ -21,6 +21,7 @@ import {
   MenuList,
   MenuPopover,
   MenuTrigger,
+  Select,
   Tab,
   TabList,
   TableColumnDefinition,
@@ -34,9 +35,10 @@ import { GroupMessageTaskDialog, type GroupMessageRecord, type GroupMessageTaskP
 import { TaskDialogShell } from "./task-dialog-shell";
 import { TgResourcesView } from "./tg-resources-view";
 import { CustomersView } from "./customers-view";
+import { LicensePanel, type LicenseState } from "./license-view";
 
 type Health = { ok: boolean; app: string; version: string; time: string };
-type Summary = { mode: string; data_dir: string; online_account_count?: number; modules: Array<{ name: string; status: string }> };
+type Summary = { mode: string; data_dir: string; online_account_count?: number; license?: LicenseState | null; modules: Array<{ name: string; status: string }> };
 type Account = { id: number; group_id: number | null; api_profile_id: number | null; api_source?: string; proxy_id: number | null; proxy_timeout_seconds?: number | null; phone: string; display_name: string; group_name: string; status: string; message_notifications_enabled?: boolean; session_path: string; created_at: string; updated_at: string; api_profile_name?: string; proxy_name?: string; group_proxy_name?: string };
 type AccountLoginDevice = { current: boolean; device_model: string; platform: string; system_version: string; app_name: string; app_version: string; api_id: number; ip: string; country: string; region: string; date_created: string; date_active: string };
 type AccountProfile = { full_name: string; username: string; bio: string; avatar_url: string };
@@ -45,19 +47,21 @@ type AccountGroup = { id: number; name: string; description: string; api_profile
 type GroupDraft = { name: string; description: string; api_profile_id: string; default_proxy_source: "inherit" | "manual" | "subscription"; default_proxy_id: string; risk_policy: string };
 type AccountsResponse = { items: Account[]; total: number };
 type LegacyImportResponse = { ok: boolean; imported: number; updated: number; skipped: number; message: string };
-type PageKey = "tasks" | "customers" | "accounts" | "groups" | "proxies" | "logs" | "risk" | "settings";
+type PageKey = "tasks" | "customers" | "accounts" | "groups" | "proxies" | "knowledge" | "logs" | "settings";
 type ProxyRow = { id: number; name: string; proxy_type: string; proxy_host: string; proxy_port: number; username: string; password: string; secret: string; enabled: number; account_usage_count: number; group_usage_count: number; is_valid: number; last_test_result: string; last_tested_at: string; source_type?: string; source_subscription_id?: number | null; source_node_key?: string; updated_at: string };
 type ProxySubscriptionNodePreview = { name: string; type: string; server: string; port: number; latency_ms?: number | null; test_status?: string; assigned_port?: number | null };
 type ProxySubscriptionRow = { id: number; name: string; subscription_url: string; enabled: number | boolean; listen_start_port: number; port_count: number; nodes_per_group: number; strategy: string; region_filter: string; node_count: number; node_summary: string; nodes: ProxySubscriptionNodePreview[]; preview_nodes: ProxySubscriptionNodePreview[]; last_refresh_at: string; last_error: string; created_at: string; updated_at: string };
 type ProxyRuntimeStatus = { ok: boolean; running: boolean; pid: number | null; message: string; enabled_node_count: number; supported_node_count: number; listen_ports: number[]; config_path: string; binary_path: string; missing_binary: boolean; last_error: string; updated_at: string };
 type LogRow = { id: number; created_at: string; level: string; event_type: string; message: string; details: string };
 type RiskRow = { key: string; name: string; hour: number; day: number; dm_interval_seconds: number; join_day: number; gmsg_hour: number; gmsg_day: number; passive_reply_unlimited: boolean | number; note: string; color: string };
-type Settings = { session_dir: string; tdata_dir: string; log_dir: string; socks5_port_start: number; socks5_port_end: number; debug_mode: boolean; ai_provider: string; ai_api_key: string; ai_model_name: string; ai_base_url: string };
+type KnowledgeBase = { id: number; name: string; content: string; is_default: boolean | number; created_at: string; updated_at: string };
+type Settings = { session_dir: string; tdata_dir: string; log_dir: string; socks5_port_start: number; socks5_port_end: number; debug_mode: boolean; ai_mode: string; ai_provider: string; ai_api_key: string; ai_model_name: string; ai_base_url: string };
 type ProxyDraft = { name: string; proxy_type: "socks5" | "mtproto"; proxy_host: string; proxy_port: string; username: string; password: string; secret: string };
 type ProxySubscriptionDraft = { name: string; subscription_url: string };
 type AccountDraft = { phone: string; display_name: string; group_id: string; api_profile_id: string; proxy_source: "inherit" | "manual" | "subscription"; proxy_id: string; session_path: string };
 type LoginAccountDraft = AccountDraft & { code: string; password: string; login_id: string; authorized: boolean; password_required: boolean; loading: boolean; message: string };
 type RiskDraft = { name: string; hour: string; day: string; dm_interval_seconds: string; join_day: string; gmsg_hour: string; gmsg_day: string; passive_reply_unlimited: boolean; note: string; color: string };
+type KnowledgeBaseDraft = { name: string; content: string; is_default: boolean };
 type ApiProfile = { id: number; name: string; api_id: string; api_hash: string; device_model: string; system_version: string; app_version: string; lang_code: string; system_lang_code: string; lang_pack: string; description: string; is_default: boolean | number };
 type ApiProfileDraft = Omit<ApiProfile, "id">;
 type TaskGroupDraft = {
@@ -81,6 +85,11 @@ type TaskDraft = {
   forward_as_original: boolean;
   ai_prompt_enabled: boolean;
   ai_followup_enabled: boolean;
+  ai_knowledge_base_source: string;
+  ai_knowledge_base_id: number | null;
+  ai_knowledge_base: string;
+  ai_followup_auto_handoff_keywords: string;
+  ai_followup_safety_mode: string;
   ai_intent_enabled: boolean;
   ai_intent_prompt: string;
   ai_intent_match_action: string;
@@ -129,7 +138,7 @@ const AI_PROVIDER_DEFAULTS: Record<string, { label: string; baseUrl: string; mod
 declare global {
   interface Window {
     __TAURI_INTERNALS__?: unknown;
-    pywebview?: { api?: { minimize?: () => void; toggle_maximize?: () => void; close?: () => void; choose_session?: () => Promise<string | null> } };
+    pywebview?: { api?: { minimize?: () => void; toggle_maximize?: () => void; close?: () => void; choose_session?: () => Promise<string | null>; save_json_file?: (filename: string, content: string) => Promise<boolean> } };
   }
 }
 
@@ -204,31 +213,36 @@ async function closeWindow() {
 }
 
 const PAGES: Array<{ key: PageKey; label: string; description: string }> = [
-  { key: "tasks", label: "多任务控制台", description: "批量监听、引流与执行状态总览" },
+  { key: "tasks", label: "控制台", description: "批量监听、引流与执行状态总览" },
   { key: "customers", label: "客户库", description: "潜在客户资产池、标签与跟进状态" },
   { key: "accounts", label: "账号库", description: "Telegram 账号资产与会话状态" },
   { key: "groups", label: "群/频道库", description: "群与频道资源池、分类与可用性" },
   { key: "proxies", label: "代理", description: "代理池、连通性与绑定关系" },
+  { key: "knowledge", label: "知识库", description: "AI续聊产品资料与营销话术库" },
   { key: "logs", label: "日志", description: "运行日志与系统事件追踪" },
-  { key: "risk", label: "风控", description: "频率限制、异常账号与安全策略" },
-  { key: "settings", label: "设置", description: "系统参数与迁移配置" },
+  { key: "settings", label: "系统配置", description: "授权、系统参数、AI配置与风控模板" },
 ];
 
 const EMPTY_TASK_DRAFT: TaskDraft = {
   name: "",
   category: "monitor",
   behavior_mode: "dm",
-  daily_user_trigger_limit: 0,
-  monitor_collect_group_links: false,
-  skip_join_monitor: false,
-  poll_interval_seconds: 5,
+  daily_user_trigger_limit: 1,
+  monitor_collect_group_links: true,
+  skip_join_monitor: true,
+  poll_interval_seconds: 15,
   auto_collect_customers: true,
   keywords: "",
   first_reply_templates: "",
   forward_as_original: false,
-  ai_prompt_enabled: false,
+  ai_prompt_enabled: true,
   ai_followup_enabled: true,
-  ai_intent_enabled: false,
+  ai_knowledge_base_source: "default",
+  ai_knowledge_base_id: null,
+  ai_knowledge_base: "",
+  ai_followup_auto_handoff_keywords: "",
+  ai_followup_safety_mode: "balanced",
+  ai_intent_enabled: true,
   ai_intent_prompt: "",
   ai_intent_match_action: "skip",
   forward_append_context: false,
@@ -278,12 +292,14 @@ const EMPTY_ACCOUNT_PROFILE_DRAFT: AccountProfileDraft = { full_name: "", userna
 const EMPTY_LOGIN_ACCOUNT_DRAFT: LoginAccountDraft = { ...EMPTY_ACCOUNT_DRAFT, code: "", password: "", login_id: "", authorized: false, password_required: false, loading: false, message: "" };
 const EMPTY_PROXY_DRAFT: ProxyDraft = { name: "", proxy_type: "socks5", proxy_host: "", proxy_port: "", username: "", password: "", secret: "" };
 const EMPTY_PROXY_SUBSCRIPTION_DRAFT: ProxySubscriptionDraft = { name: "", subscription_url: "" };
+const EMPTY_KNOWLEDGE_BASE_DRAFT: KnowledgeBaseDraft = { name: "", content: "", is_default: false };
 
 export function App() {
   type FeedbackState = { tone: "success" | "error"; text: string; sticky?: boolean };
   const [activePage, setActivePage] = useState<PageKey>("tasks");
   const [health, setHealth] = useState<Health | null>(null);
   const [summary, setSummary] = useState<Summary | null>(null);
+  const [license, setLicense] = useState<LicenseState | null>(null);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [accountGroups, setAccountGroups] = useState<AccountGroup[]>([]);
   const [selectedGroupId, setSelectedGroupId] = useState<number | null>(null);
@@ -307,22 +323,27 @@ export function App() {
   const [riskDeleteDialogOpen, setRiskDeleteDialogOpen] = useState(false);
   const [apiDialogOpen, setApiDialogOpen] = useState(false);
   const [apiDeleteDialogOpen, setApiDeleteDialogOpen] = useState(false);
+  const [knowledgeDialogOpen, setKnowledgeDialogOpen] = useState(false);
+  const [knowledgeDeleteDialogOpen, setKnowledgeDeleteDialogOpen] = useState(false);
   const [editingProxyId, setEditingProxyId] = useState<number | null>(null);
   const [editingProxySubscriptionId, setEditingProxySubscriptionId] = useState<number | null>(null);
   const [editingTaskId, setEditingTaskId] = useState<number | null>(null);
   const [editingRiskKey, setEditingRiskKey] = useState<string | null>(null);
   const [editingApiProfileId, setEditingApiProfileId] = useState<number | null>(null);
+  const [editingKnowledgeBaseId, setEditingKnowledgeBaseId] = useState<number | null>(null);
   const [deletingProxyId, setDeletingProxyId] = useState<number | null>(null);
   const [deletingProxySubscriptionId, setDeletingProxySubscriptionId] = useState<number | null>(null);
   const [deletingRiskKey, setDeletingRiskKey] = useState<string | null>(null);
   const [deletingApiProfileId, setDeletingApiProfileId] = useState<number | null>(null);
-  const [groupDraft, setGroupDraft] = useState<GroupDraft>({ name: "", description: "", api_profile_id: "", default_proxy_source: "inherit", default_proxy_id: "", risk_policy: "warmup" });
+  const [deletingKnowledgeBaseId, setDeletingKnowledgeBaseId] = useState<number | null>(null);
+  const [groupDraft, setGroupDraft] = useState<GroupDraft>({ name: "", description: "", api_profile_id: "", default_proxy_source: "inherit", default_proxy_id: "", risk_policy: "trusted" });
   const [accountDraft, setAccountDraft] = useState<AccountDraft>(EMPTY_ACCOUNT_DRAFT);
   const [loginAccountDraft, setLoginAccountDraft] = useState<LoginAccountDraft>(EMPTY_LOGIN_ACCOUNT_DRAFT);
   const [proxyDraft, setProxyDraft] = useState<ProxyDraft>(EMPTY_PROXY_DRAFT);
   const [proxySubscriptionDraft, setProxySubscriptionDraft] = useState<ProxySubscriptionDraft>(EMPTY_PROXY_SUBSCRIPTION_DRAFT);
   const [proxyBulkText, setProxyBulkText] = useState("");
   const [riskDraft, setRiskDraft] = useState<RiskDraft>({ name: "", hour: "0", day: "0", dm_interval_seconds: "0", join_day: "0", gmsg_hour: "0", gmsg_day: "0", passive_reply_unlimited: false, note: "", color: "#0F6CBD" });
+  const [knowledgeDraft, setKnowledgeDraft] = useState<KnowledgeBaseDraft>(EMPTY_KNOWLEDGE_BASE_DRAFT);
   const [apiDraft, setApiDraft] = useState<ApiProfileDraft>({ name: "", api_id: "", api_hash: "", device_model: "", system_version: "", app_version: "", lang_code: "", system_lang_code: "", lang_pack: "", description: "", is_default: false });
   const [accountTotal, setAccountTotal] = useState(0);
   const [selectedAccountIds, setSelectedAccountIds] = useState<Set<number>>(new Set());
@@ -339,6 +360,7 @@ export function App() {
   const [forwardRecords, setForwardRecords] = useState<ForwardRecord[]>([]);
   const [logs, setLogs] = useState<LogRow[]>([]);
   const [riskTemplates, setRiskTemplates] = useState<RiskRow[]>([]);
+  const [knowledgeBases, setKnowledgeBases] = useState<KnowledgeBase[]>([]);
   const [apiProfiles, setApiProfiles] = useState<ApiProfile[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [settingsDraft, setSettingsDraft] = useState<Settings | null>(null);
@@ -446,6 +468,7 @@ export function App() {
         if (!cancelled) {
           setHealth(nextHealth);
           setSummary(nextSummary);
+          if (nextSummary?.license) setLicense(nextSummary.license);
           setProxyRuntimeStatus(nextRuntime);
           setError("");
         }
@@ -499,10 +522,11 @@ export function App() {
     if (activePage === "proxies") loadJson<{ items: ProxyRow[] }>("/api/proxies").then((data) => !cancelled && setProxies(data.items)).catch(() => !cancelled && setProxies([]));
     if (activePage === "proxies") loadJson<{ items: ProxySubscriptionRow[] }>("/api/proxy-subscriptions").then((data) => !cancelled && setProxySubscriptions(data.items)).catch(() => !cancelled && setProxySubscriptions([]));
     if (activePage === "proxies") loadJson<ProxyRuntimeStatus>("/api/proxy-runtime/status").then((data) => !cancelled && setProxyRuntimeStatus(data)).catch(() => !cancelled && setProxyRuntimeStatus(null));
+    if (activePage === "knowledge") loadJson<{ items: KnowledgeBase[] }>("/api/knowledge-bases").then((data) => !cancelled && setKnowledgeBases(data.items)).catch(() => !cancelled && setKnowledgeBases([]));
     if (activePage === "logs") loadJson<{ items: LogRow[] }>("/api/logs").then((data) => !cancelled && setLogs(data.items)).catch(() => !cancelled && setLogs([]));
-    if (activePage === "risk") loadJson<{ items: RiskRow[] }>("/api/risk/templates").then((data) => !cancelled && setRiskTemplates(data.items)).catch(() => !cancelled && setRiskTemplates([]));
     if (activePage === "settings") loadJson<Settings>("/api/settings").then((data) => { if (!cancelled) { setSettings(data); setSettingsDraft(data); } }).catch(() => { if (!cancelled) { setSettings(null); setSettingsDraft(null); } });
     if (activePage === "settings") loadJson<{ items: ApiProfile[] }>("/api/api-profiles").then((data) => !cancelled && setApiProfiles(data.items)).catch(() => !cancelled && setApiProfiles([]));
+    if (activePage === "settings") loadJson<{ items: RiskRow[] }>("/api/risk/templates").then((data) => !cancelled && setRiskTemplates(data.items)).catch(() => !cancelled && setRiskTemplates([]));
     return () => {
       cancelled = true;
     };
@@ -589,13 +613,15 @@ export function App() {
   }
 
   async function ensureTaskDependenciesLoaded() {
-    const [accountsResponse, groupsResponse] = await Promise.all([
+    const [accountsResponse, groupsResponse, knowledgeResponse] = await Promise.all([
       loadJson<AccountsResponse>("/api/accounts"),
       loadJson<{ items: AccountGroup[] }>("/api/account-groups"),
+      loadJson<{ items: KnowledgeBase[] }>("/api/knowledge-bases"),
     ]);
     setAccounts(accountsResponse.items);
     setAccountTotal(accountsResponse.total);
     setAccountGroups(groupsResponse.items);
+    setKnowledgeBases(knowledgeResponse.items);
   }
 
   async function openNewGroupMessageTask() {
@@ -635,13 +661,26 @@ export function App() {
       const payload = { ...draft, status: isEditing ? (editingActiveUserCollectTask?.status || draft.status || "draft") : (nextStatus === "running" ? "draft" : nextStatus) };
       let savedTaskId = taskId;
       if (taskId) {
-        await requestJson(`/api/tasks/${taskId}`, { method: "PUT", body: JSON.stringify(payload) });
+        const updated = await requestJson<{ ok?: boolean; license_blocked?: boolean; message?: string }>(`/api/tasks/${taskId}`, { method: "PUT", body: JSON.stringify(payload) });
+        if (updated?.license_blocked) {
+          setFeedback({ tone: "error", text: updated.message || "当前套餐限制了任务规模，升级后可继续使用。" });
+          return { ok: false };
+        }
       } else {
-        const created = await requestJson<{ ok: boolean; id: number }>("/api/tasks", { method: "POST", body: JSON.stringify(payload) });
-        savedTaskId = created.id;
+        const created = await requestJson<{ ok?: boolean; id?: number; license_blocked?: boolean; message?: string }>("/api/tasks", { method: "POST", body: JSON.stringify(payload) });
+        if (created?.license_blocked) {
+          setFeedback({ tone: "error", text: created.message || "当前套餐任务数量已达上限，升级 PRO 版可创建更多任务。" });
+          return { ok: false };
+        }
+        savedTaskId = created.id ?? null;
       }
       if (nextStatus === "running" && savedTaskId) {
-        await requestJson(`/api/tasks/${savedTaskId}/status`, { method: "POST", body: JSON.stringify({ status: "running" }) });
+        const startResult = await requestJson<{ ok?: boolean; license_blocked?: boolean; message?: string }>(`/api/tasks/${savedTaskId}/status`, { method: "POST", body: JSON.stringify({ status: "running" }) });
+        if (startResult?.license_blocked) {
+          setFeedback({ tone: "error", text: startResult.message || "当前套餐运行任务已达上限，升级 PRO 版可并行运行更多任务。" });
+          await refreshTasks();
+          return { ok: false };
+        }
       }
       setActiveUserCollectTaskDialogOpen(false);
       setEditingActiveUserCollectTask(null);
@@ -668,13 +707,26 @@ export function App() {
       const payload = { ...draft, status: isEditing ? (editingGroupMessageTask?.status || draft.status || "draft") : (nextStatus === "running" ? "draft" : nextStatus) };
       let savedTaskId = taskId;
       if (taskId) {
-        await requestJson(`/api/tasks/${taskId}`, { method: "PUT", body: JSON.stringify(payload) });
+        const updated = await requestJson<{ ok?: boolean; license_blocked?: boolean; message?: string }>(`/api/tasks/${taskId}`, { method: "PUT", body: JSON.stringify(payload) });
+        if (updated?.license_blocked) {
+          setFeedback({ tone: "error", text: updated.message || "当前套餐限制了任务规模，升级后可继续使用。" });
+          return;
+        }
       } else {
-        const created = await requestJson<{ ok: boolean; id: number }>("/api/tasks", { method: "POST", body: JSON.stringify(payload) });
-        savedTaskId = created.id;
+        const created = await requestJson<{ ok?: boolean; id?: number; license_blocked?: boolean; message?: string }>("/api/tasks", { method: "POST", body: JSON.stringify(payload) });
+        if (created?.license_blocked) {
+          setFeedback({ tone: "error", text: created.message || "当前套餐任务数量已达上限，升级 PRO 版可创建更多任务。" });
+          return;
+        }
+        savedTaskId = created.id ?? null;
       }
       if (nextStatus === "running" && savedTaskId) {
-        await requestJson(`/api/tasks/${savedTaskId}/status`, { method: "POST", body: JSON.stringify({ status: "running" }) });
+        const startResult = await requestJson<{ ok?: boolean; license_blocked?: boolean; message?: string }>(`/api/tasks/${savedTaskId}/status`, { method: "POST", body: JSON.stringify({ status: "running" }) });
+        if (startResult?.license_blocked) {
+          setFeedback({ tone: "error", text: startResult.message || "当前套餐运行任务已达上限，升级 PRO 版可并行运行更多任务。" });
+          await refreshTasks();
+          return;
+        }
       }
       setGroupMessageTaskDialogOpen(false);
       setEditingGroupMessageTask(null);
@@ -790,13 +842,26 @@ export function App() {
       };
       let savedTaskId = editingTaskId;
       if (editingTaskId) {
-        await requestJson(`/api/tasks/${editingTaskId}`, { method: "PUT", body: JSON.stringify(payload) });
+        const updated = await requestJson<{ ok?: boolean; license_blocked?: boolean; message?: string }>(`/api/tasks/${editingTaskId}`, { method: "PUT", body: JSON.stringify(payload) });
+        if (updated?.license_blocked) {
+          setFeedback({ tone: "error", text: updated.message || "当前套餐限制了任务规模，升级后可继续使用。" });
+          return;
+        }
       } else {
-        const created = await requestJson<{ ok: boolean; id: number }>("/api/tasks", { method: "POST", body: JSON.stringify(payload) });
-        savedTaskId = created.id;
+        const created = await requestJson<{ ok?: boolean; id?: number; license_blocked?: boolean; message?: string }>("/api/tasks", { method: "POST", body: JSON.stringify(payload) });
+        if (created?.license_blocked) {
+          setFeedback({ tone: "error", text: created.message || "当前套餐任务数量已达上限，升级 PRO 版可创建更多任务。" });
+          return;
+        }
+        savedTaskId = created.id ?? null;
       }
       if (nextStatus === "running" && savedTaskId && (!isEditing || taskDraft.status !== "running")) {
-        await requestJson(`/api/tasks/${savedTaskId}/status`, { method: "POST", body: JSON.stringify({ status: "running" }) });
+        const startResult = await requestJson<{ ok?: boolean; license_blocked?: boolean; message?: string }>(`/api/tasks/${savedTaskId}/status`, { method: "POST", body: JSON.stringify({ status: "running" }) });
+        if (startResult?.license_blocked) {
+          setFeedback({ tone: "error", text: startResult.message || "当前套餐运行任务已达上限，升级 PRO 版可并行运行更多任务。" });
+          await refreshTasks();
+          return;
+        }
       }
       setTaskDraft(EMPTY_TASK_DRAFT);
       setEditingTaskId(null);
@@ -887,6 +952,11 @@ export function App() {
       forward_as_original: Boolean(task.forward_as_original),
       ai_prompt_enabled: Boolean(task.ai_prompt_enabled),
       ai_followup_enabled: Boolean(task.ai_followup_enabled),
+      ai_knowledge_base_source: task.ai_knowledge_base_source || "default",
+      ai_knowledge_base_id: task.ai_knowledge_base_id ? Number(task.ai_knowledge_base_id) : null,
+      ai_knowledge_base: task.ai_knowledge_base || "",
+      ai_followup_auto_handoff_keywords: task.ai_followup_auto_handoff_keywords || "",
+      ai_followup_safety_mode: task.ai_followup_safety_mode || "balanced",
       ai_intent_enabled: Boolean(task.ai_intent_enabled),
       ai_intent_prompt: task.ai_intent_prompt || "",
       ai_intent_match_action: task.ai_intent_match_action || "skip",
@@ -906,7 +976,12 @@ export function App() {
   }
 
   async function changeTaskStatus(id: number, status: string) {
-    await requestJson(`/api/tasks/${id}/status`, { method: "POST", body: JSON.stringify({ status }) });
+    const result = await requestJson<{ ok?: boolean; status?: string; license_blocked?: boolean; message?: string }>(`/api/tasks/${id}/status`, { method: "POST", body: JSON.stringify({ status }) });
+    if (result?.license_blocked) {
+      setFeedback({ tone: "error", text: result.message || "当前套餐运行任务已达上限，升级 PRO 版可并行运行更多任务。" });
+      await refreshTasks();
+      return;
+    }
     setFeedback({ tone: "success", text: `任务状态已切换为 ${status}` });
     await refreshTasks();
   }
@@ -924,7 +999,7 @@ export function App() {
       }
       const groups = await loadJson<{ items: AccountGroup[] }>("/api/account-groups");
       setAccountGroups(groups.items);
-      setGroupDraft({ name: "", description: "", api_profile_id: "", default_proxy_source: "inherit", default_proxy_id: "", risk_policy: "warmup" });
+      setGroupDraft({ name: "", description: "", api_profile_id: "", default_proxy_source: "inherit", default_proxy_id: "", risk_policy: "trusted" });
       setEditingGroupId(null);
       setGroupDialogOpen(false);
       setFeedback({ tone: "success", text: "分组已保存" });
@@ -957,9 +1032,17 @@ export function App() {
         proxy_id: accountDraft.proxy_source === "inherit" ? null : accountDraft.proxy_id ? Number(accountDraft.proxy_id) : null,
       };
       if (editingAccountId) {
-        await requestJson(`/api/accounts/${editingAccountId}`, { method: "PUT", body: JSON.stringify(payload) });
+        const updated = await requestJson<{ ok?: boolean; license_blocked?: boolean; message?: string }>(`/api/accounts/${editingAccountId}`, { method: "PUT", body: JSON.stringify(payload) });
+        if (updated?.license_blocked) {
+          setFeedback({ tone: "error", text: updated.message || "当前套餐限制了账号规模，升级后可继续使用。" });
+          return;
+        }
       } else {
-        await requestJson("/api/accounts", { method: "POST", body: JSON.stringify(payload) });
+        const created = await requestJson<{ ok?: boolean; license_blocked?: boolean; message?: string }>("/api/accounts", { method: "POST", body: JSON.stringify(payload) });
+        if (created?.license_blocked) {
+          setFeedback({ tone: "error", text: created.message || "当前套餐账号数量已达上限，升级 PRO 版可管理更多账号。" });
+          return;
+        }
       }
       await loadAccounts({ setAccounts, setAccountTotal, setAccountsError, setAccountsLoading, cancelled: () => false });
       const groups = await loadJson<{ items: AccountGroup[] }>("/api/account-groups");
@@ -1661,6 +1744,60 @@ export function App() {
     setRiskDeleteDialogOpen(true);
   }
 
+  async function refreshKnowledgeBases() {
+    const data = await loadJson<{ items: KnowledgeBase[] }>("/api/knowledge-bases");
+    setKnowledgeBases(data.items);
+  }
+
+  function openKnowledgeBaseEditor(item: KnowledgeBase) {
+    setEditingKnowledgeBaseId(item.id);
+    setKnowledgeDraft({ name: item.name, content: item.content, is_default: Boolean(item.is_default) });
+    setKnowledgeDialogOpen(true);
+  }
+
+  async function saveKnowledgeBase() {
+    if (!knowledgeDraft.name.trim()) {
+      setFeedback({ tone: "error", text: "知识库名称为必填项" });
+      return;
+    }
+    try {
+      if (editingKnowledgeBaseId) {
+        await requestJson(`/api/knowledge-bases/${editingKnowledgeBaseId}`, { method: "PUT", body: JSON.stringify(knowledgeDraft) });
+      } else {
+        await requestJson("/api/knowledge-bases", { method: "POST", body: JSON.stringify(knowledgeDraft) });
+      }
+      setKnowledgeDraft(EMPTY_KNOWLEDGE_BASE_DRAFT);
+      setEditingKnowledgeBaseId(null);
+      setKnowledgeDialogOpen(false);
+      await refreshKnowledgeBases();
+      setFeedback({ tone: "success", text: "知识库已保存" });
+    } catch (exc) {
+      setFeedback({ tone: "error", text: exc instanceof Error ? exc.message : "知识库保存失败" });
+    }
+  }
+
+  async function copyKnowledgeBase(id: number) {
+    await requestJson(`/api/knowledge-bases/${id}/copy`, { method: "POST" });
+    await refreshKnowledgeBases();
+  }
+
+  async function setDefaultKnowledgeBase(id: number) {
+    await requestJson(`/api/knowledge-bases/${id}/set-default`, { method: "POST" });
+    await refreshKnowledgeBases();
+  }
+
+  function confirmDeleteKnowledgeBase(id: number) {
+    setDeletingKnowledgeBaseId(id);
+    setKnowledgeDeleteDialogOpen(true);
+  }
+
+  async function deleteKnowledgeBase(id: number) {
+    await requestJson(`/api/knowledge-bases/${id}`, { method: "DELETE" });
+    setDeletingKnowledgeBaseId(null);
+    setKnowledgeDeleteDialogOpen(false);
+    await refreshKnowledgeBases();
+  }
+
   const activeIndex = PAGES.findIndex((page) => page.key === activePage) + 1;
   const activeMeta = PAGES.find((page) => page.key === activePage) ?? PAGES[0];
   const online = Boolean(health?.ok);
@@ -1671,14 +1808,14 @@ export function App() {
   return (
     <FluentProvider theme={webLightTheme}>
       <main className="app-shell">
-        <header className="title-bar" onMouseDown={handleTitleBarMouseDown}>
-          <div className="drag-region">
+        <header className="title-bar" data-tauri-drag-region onMouseDown={handleTitleBarMouseDown}>
+          <div className="drag-region" data-tauri-drag-region>
             <img className="brand-mark" src={starCoreLogo} alt="星核引擎" />
-            <div className="brand-copy"><div className="brand-title-row"><strong>星核引擎</strong><small className="brand-version">v{APP_VERSION}</small></div><span>星核工作室 · TG 智能营销系统</span></div>
+            <div className="brand-copy" data-tauri-drag-region><div className="brand-title-row" data-tauri-drag-region><strong data-tauri-drag-region>星核引擎</strong><small className="brand-version" data-tauri-drag-region>v{APP_VERSION}</small></div><span data-tauri-drag-region>Telegram AI 自动获客系统</span></div>
             <nav className="top-nav" aria-label="主导航">
               {PAGES.map((page) => <Button appearance={page.key === activePage ? "primary" : "subtle"} className="nav-chip" key={page.key} shape="rounded" onClick={() => setActivePage(page.key)}>{page.label}</Button>)}
             </nav>
-            <div className="window-drag-surface" />
+            <div className="window-drag-surface" data-tauri-drag-region />
           </div>
           <div className="title-meta">
             {updateNotice.status !== "hidden" && <button className="update-notice" disabled={updateNotice.status !== "available"} onClick={() => void installAppUpdate()} type="button">{renderUpdateNoticeText(updateNotice)}</button>}
@@ -1692,25 +1829,26 @@ export function App() {
         <section className="content-shell">
           {activePage === "tasks" && <TasksConsole conversations={taskConversations} forwardRecords={forwardRecords} tasks={tasks} summary={summary} online={online} onAddActiveUserCollect={openNewActiveUserCollectTask} onAddGroupMessage={openNewGroupMessageTask} onAddMonitor={async () => { await ensureTaskDependenciesLoaded(); setEditingTaskId(null); setTaskDraft({ ...EMPTY_TASK_DRAFT, category: "monitor", behavior_mode: "dm" }); setTaskDialogOpen(true); }} onEdit={(task) => task.category === "group_message" ? openGroupMessageTaskEditor(task) : task.category === "active_user_collect" ? openActiveUserCollectTaskEditor(task) : openTaskEditor(task)} onDelete={deleteTaskRow} onRefresh={refreshTasks} onSetStatus={changeTaskStatus} onShowFeedback={showFeedback} />}
           {activePage === "customers" && <CustomersView apiBase={API_BASE} onShowFeedback={showFeedback} />}
-          {activePage === "accounts" && <AccountsView accounts={accounts} apiProfiles={apiProfiles} groups={accountGroups} proxies={proxies} selectedAccountIds={selectedAccountIds} selectedGroupId={selectedGroupId} total={accountTotal} loading={accountsLoading} error={accountsError} message={accountsMessage} onRefreshAccounts={async () => { await loadAccounts({ setAccounts, setAccountTotal, setAccountsError, setAccountsLoading, cancelled: () => false }); }} onSelectAccounts={setSelectedAccountIds} onSelectGroup={setSelectedGroupId} onAddGroup={() => { setEditingGroupId(null); setGroupDraft({ name: "", description: "", api_profile_id: "", default_proxy_source: "inherit", default_proxy_id: "", risk_policy: "warmup" }); setGroupDialogOpen(true); }} onEditGroup={openGroupEditor} onDeleteGroup={confirmDeleteGroup} onAddAccount={() => { setEditingAccountId(null); setAccountDraft({ ...EMPTY_ACCOUNT_DRAFT, group_id: selectedGroupId ? String(selectedGroupId) : "" }); setAccountDialogOpen(true); }} onLoginAddAccount={() => { setLoginAccountDraft({ ...EMPTY_LOGIN_ACCOUNT_DRAFT, group_id: selectedGroupId ? String(selectedGroupId) : "" }); setLoginAccountDialogOpen(true); }} onBulkAssignProxy={bulkAssignSelectedAccountProxies} onBulkDelete={bulkDeleteSelectedAccounts} onBulkMoveToGroup={bulkMoveSelectedAccountsToGroup} onBulkOnline={bulkOnlineSelectedAccounts} onEditAccount={openAccountEditor} onDeleteAccount={confirmDeleteAccount} onImportSessions={() => { setSessionImportDraft({ directory: "", group_id: "", api_profile_id: "", proxy_source: "inherit", proxy_id: "" }); setSessionImportDialogOpen(true); }} onToggleOnline={toggleAccountOnline} onToggleMessageNotifications={toggleAccountMessageNotifications} onValidate={validateAccountRow} onShowFeedback={showFeedback} />}
+          {activePage === "accounts" && <AccountsView accounts={accounts} apiProfiles={apiProfiles} groups={accountGroups} proxies={proxies} selectedAccountIds={selectedAccountIds} selectedGroupId={selectedGroupId} total={accountTotal} loading={accountsLoading} error={accountsError} message={accountsMessage} onRefreshAccounts={async () => { await loadAccounts({ setAccounts, setAccountTotal, setAccountsError, setAccountsLoading, cancelled: () => false }); }} onSelectAccounts={setSelectedAccountIds} onSelectGroup={setSelectedGroupId} onAddGroup={() => { setEditingGroupId(null); setGroupDraft({ name: "", description: "", api_profile_id: "", default_proxy_source: "inherit", default_proxy_id: "", risk_policy: "trusted" }); setGroupDialogOpen(true); }} onEditGroup={openGroupEditor} onDeleteGroup={confirmDeleteGroup} onAddAccount={() => { setEditingAccountId(null); setAccountDraft({ ...EMPTY_ACCOUNT_DRAFT, group_id: selectedGroupId ? String(selectedGroupId) : "" }); setAccountDialogOpen(true); }} onLoginAddAccount={() => { setLoginAccountDraft({ ...EMPTY_LOGIN_ACCOUNT_DRAFT, group_id: selectedGroupId ? String(selectedGroupId) : "" }); setLoginAccountDialogOpen(true); }} onBulkAssignProxy={bulkAssignSelectedAccountProxies} onBulkDelete={bulkDeleteSelectedAccounts} onBulkMoveToGroup={bulkMoveSelectedAccountsToGroup} onBulkOnline={bulkOnlineSelectedAccounts} onEditAccount={openAccountEditor} onDeleteAccount={confirmDeleteAccount} onImportSessions={() => { setSessionImportDraft({ directory: "", group_id: "", api_profile_id: "", proxy_source: "inherit", proxy_id: "" }); setSessionImportDialogOpen(true); }} onToggleOnline={toggleAccountOnline} onToggleMessageNotifications={toggleAccountMessageNotifications} onValidate={validateAccountRow} onShowFeedback={showFeedback} />}
           {activePage === "groups" && <TgResourcesView accounts={accounts} apiBase={API_BASE} onShowFeedback={showFeedback} />}
           {activePage === "proxies" && <ProxiesView proxies={proxies} proxySubscriptions={proxySubscriptions} selectedProxyIds={selectedProxyIds} onSelectProxies={setSelectedProxyIds} onAdd={() => { setEditingProxyId(null); setProxyDraft(EMPTY_PROXY_DRAFT); setProxyDialogOpen(true); }} onBulkDelete={bulkDeleteSelectedProxies} onBulkImport={() => setProxyBulkDialogOpen(true)} onBulkTest={bulkTestSelectedProxies} onRefresh={refreshProxies} onRestartProxyRuntime={restartProxyRuntimeNow} onStopProxyRuntime={stopProxyRuntimeNow} onToggleEnabled={toggleProxyEnabled} onTest={testProxyRow} onDelete={confirmDeleteProxy} onEdit={openProxyEditor} onProxySubscriptionAdd={() => { setEditingProxySubscriptionId(null); setProxySubscriptionDraft(EMPTY_PROXY_SUBSCRIPTION_DRAFT); setProxySubscriptionDialogOpen(true); }} onProxySubscriptionDelete={confirmDeleteProxySubscription} onProxySubscriptionRefresh={refreshProxySubscriptionRow} onProxySubscriptionSpeedTest={speedTestProxySubscriptionRow} onProxySubscriptionToggleEnabled={toggleProxySubscriptionEnabled} />}
+          {activePage === "knowledge" && <KnowledgeView items={knowledgeBases} onAdd={() => { setEditingKnowledgeBaseId(null); setKnowledgeDraft(EMPTY_KNOWLEDGE_BASE_DRAFT); setKnowledgeDialogOpen(true); }} onCopy={copyKnowledgeBase} onDelete={confirmDeleteKnowledgeBase} onEdit={openKnowledgeBaseEditor} onSetDefault={setDefaultKnowledgeBase} />}
           {activePage === "logs" && <LogsView logs={logs} onClear={clearLogRows} onRefresh={refreshLogs} />}
-          {activePage === "risk" && <RiskView templates={riskTemplates} onAdd={() => { setEditingRiskKey(null); setRiskDraft({ name: "", hour: "0", day: "0", dm_interval_seconds: "0", join_day: "0", gmsg_hour: "0", gmsg_day: "0", passive_reply_unlimited: false, note: "", color: "#0F6CBD" }); setRiskDialogOpen(true); }} onCopy={copyRiskTemplate} onDelete={confirmDeleteRiskTemplate} onEdit={openRiskEditor} />}
-          {activePage === "settings" && <SettingsViewClean aiTesting={aiTesting} apiProfiles={apiProfiles} draft={settingsDraft} onAddApi={() => { setEditingApiProfileId(null); setApiDraft({ name: "", api_id: "", api_hash: "", device_model: "", system_version: "", app_version: "", lang_code: "", system_lang_code: "", lang_pack: "", description: "", is_default: false }); setApiDialogOpen(true); }} onChange={setSettingsDraft} onDeleteApi={confirmDeleteApiProfile} onEditApi={openApiProfileEditor} onSave={saveSettingsDraft} onTestAi={testAiSettingsDraft} onToggleApiDefault={toggleApiProfileDefault} />}
+          {activePage === "settings" && <SettingsViewClean aiTesting={aiTesting} apiBase={API_BASE} apiProfiles={apiProfiles} draft={settingsDraft} riskTemplates={riskTemplates} onAddApi={() => { setEditingApiProfileId(null); setApiDraft({ name: "", api_id: "", api_hash: "", device_model: "", system_version: "", app_version: "", lang_code: "", system_lang_code: "", lang_pack: "", description: "", is_default: false }); setApiDialogOpen(true); }} onAddRisk={() => { setEditingRiskKey(null); setRiskDraft({ name: "", hour: "0", day: "0", dm_interval_seconds: "0", join_day: "0", gmsg_hour: "0", gmsg_day: "0", passive_reply_unlimited: false, note: "", color: "#0F6CBD" }); setRiskDialogOpen(true); }} onChange={setSettingsDraft} onCopyRisk={copyRiskTemplate} onDeleteApi={confirmDeleteApiProfile} onDeleteRisk={confirmDeleteRiskTemplate} onEditApi={openApiProfileEditor} onEditRisk={openRiskEditor} onSave={saveSettingsDraft} onShowFeedback={showFeedback} onTestAi={testAiSettingsDraft} onLicenseChanged={setLicense} onToggleApiDefault={toggleApiProfileDefault} />}
         </section>
-        <footer className="status-bar"><div className="status-summary"><span className={online ? "status-dot online" : "status-dot offline"} />后端{online ? "在线" : "离线"}<span className="status-separator" />在线账号 {summary?.online_account_count ?? 0} 个<span className="status-separator" />{taskRuntimeStatus}<span className="status-separator" />{renderProxyRuntimeSummary(proxyRuntimeStatus)}</div><div className={feedback?.tone === "error" ? "status-feedback error" : "status-feedback"}>{feedback?.text || "等待操作"}</div></footer>
+        <footer className="status-bar"><div className="status-summary"><span className={online ? "status-dot online" : "status-dot offline"} />后端{online ? "在线" : "离线"}<span className="status-separator" />在线账号 {summary?.online_account_count ?? 0} 个<span className="status-separator" />{taskRuntimeStatus}<span className="status-separator" />{renderProxyRuntimeSummary(proxyRuntimeStatus)}<span className="status-separator" /><span className={`status-license-chip status-license-${license?.plan || "free"}`} title={license?.expires_at ? `到期：${license.expires_at}` : ""}>{license?.plan_label || "免费版"}{license?.days_remaining !== null && license?.days_remaining !== undefined && license.plan !== "free" ? ` · ${license.days_remaining}天` : ""}</span></div><div className={feedback?.tone === "error" ? "status-feedback error" : "status-feedback"}>{feedback?.text || "等待操作"}</div></footer>
       </main>
       <AccountDialogsV2 accountDraft={accountDraft} accountDeleteOpen={accountDeleteDialogOpen} accountEditing={Boolean(editingAccountId)} accountGroups={accountGroups} accountOpen={accountDialogOpen} apiProfiles={apiProfiles} feedback={feedback} groupDeleteOpen={groupDeleteDialogOpen} groupDraft={groupDraft} groupEditing={Boolean(editingGroupId)} groupOpen={groupDialogOpen} onAccountChange={setAccountDraft} onAccountSave={addAccount} onCloseAccount={() => setAccountDialogOpen(false)} onCloseAccountDelete={() => setAccountDeleteDialogOpen(false)} onCloseGroup={() => setGroupDialogOpen(false)} onCloseGroupDelete={() => setGroupDeleteDialogOpen(false)} onConfirmAccountDelete={() => deletingAccountId && deleteAccountRow(deletingAccountId)} onConfirmGroupDelete={() => deletingGroupId && deleteAccountGroupRow(deletingGroupId)} onGroupChange={setGroupDraft} onGroupSave={addAccountGroup} proxies={proxies} proxySubscriptions={proxySubscriptions} riskTemplates={riskTemplates} />
       <LoginAccountDialog accountGroups={accountGroups} apiProfiles={apiProfiles} onChange={setLoginAccountDraft} onClose={() => void closeLoginAccountDialog()} onConfirmCode={() => void confirmLoginAccountCode()} onConfirmPassword={() => void confirmLoginAccountPassword()} onSave={() => void saveLoginAccount()} onStart={() => void startLoginAccount()} open={loginAccountDialogOpen} proxies={proxies} proxySubscriptions={proxySubscriptions} value={loginAccountDraft} />
-      <TaskDialogShell accounts={accounts} accountGroups={accountGroups} apiBase={API_BASE} draft={taskDraft} editing={Boolean(editingTaskId)} taskId={editingTaskId} taskConversations={taskConversations} forwardRecords={forwardRecords} onChange={setTaskDraft} onClose={() => { if (!taskSaving) setTaskDialogOpen(false); }} onClosePreview={closeTaskPreview} onPreviewFirstReplies={previewTaskFirstReplies} previewError={taskPreviewError} previewItems={taskPreviewItems} previewLoading={taskPreviewLoading} previewOpen={taskPreviewOpen} refreshingGroupIndex={refreshingTaskGroupIndex} onRefreshTaskGroupSnapshot={refreshTaskGroupSnapshot} onSave={saveTask} open={taskDialogOpen} saving={taskSaving} starting={taskStarting} />
+      <TaskDialogShell accounts={accounts} accountGroups={accountGroups} apiBase={API_BASE} draft={taskDraft} editing={Boolean(editingTaskId)} knowledgeBases={knowledgeBases} taskId={editingTaskId} taskConversations={taskConversations} forwardRecords={forwardRecords} onChange={setTaskDraft} onClose={() => { if (!taskSaving) setTaskDialogOpen(false); }} onClosePreview={closeTaskPreview} onPreviewFirstReplies={previewTaskFirstReplies} previewError={taskPreviewError} previewItems={taskPreviewItems} previewLoading={taskPreviewLoading} previewOpen={taskPreviewOpen} refreshingGroupIndex={refreshingTaskGroupIndex} onRefreshTaskGroupSnapshot={refreshTaskGroupSnapshot} onSave={saveTask} open={taskDialogOpen} saving={taskSaving} starting={taskStarting} />
       <ActiveUserCollectTaskDialog apiBase={API_BASE} accounts={accounts} accountGroups={accountGroups} editingTask={editingActiveUserCollectTask} saving={activeUserCollectTaskSaving} starting={activeUserCollectTaskStarting} open={activeUserCollectTaskDialogOpen} onClose={() => { if (!activeUserCollectTaskSaving) { setActiveUserCollectTaskDialogOpen(false); setEditingActiveUserCollectTask(null); } }} onRefreshTaskGroupSnapshot={refreshGroupMessageSnapshot} onSave={(draft) => saveActiveUserCollectTask(draft, "draft")} onSaveAndStart={(draft) => saveActiveUserCollectTask(draft, "running").then(() => undefined)} />
-      <GroupMessageTaskDialog apiBase={API_BASE} accounts={accounts} accountGroups={accountGroups} editingTask={editingGroupMessageTask} records={groupMessageRecords} saving={groupMessageTaskSaving} starting={groupMessageTaskStarting} open={groupMessageTaskDialogOpen} onClose={() => { if (!groupMessageTaskSaving) { setGroupMessageTaskDialogOpen(false); setEditingGroupMessageTask(null); setGroupMessageRecords([]); } }} onRefreshTaskGroupSnapshot={refreshGroupMessageSnapshot} onRetryFailedRecords={retryGroupMessageFailedRecords} onRetryRecord={retryGroupMessageRecord} onPreviewAi={previewGroupMessageAi} onSave={saveGroupMessageTask} />
+      <GroupMessageTaskDialog apiBase={API_BASE} accounts={accounts} accountGroups={accountGroups} editingTask={editingGroupMessageTask} knowledgeBases={knowledgeBases} records={groupMessageRecords} saving={groupMessageTaskSaving} starting={groupMessageTaskStarting} open={groupMessageTaskDialogOpen} onClose={() => { if (!groupMessageTaskSaving) { setGroupMessageTaskDialogOpen(false); setEditingGroupMessageTask(null); setGroupMessageRecords([]); } }} onRefreshTaskGroupSnapshot={refreshGroupMessageSnapshot} onRetryFailedRecords={retryGroupMessageFailedRecords} onRetryRecord={retryGroupMessageRecord} onPreviewAi={previewGroupMessageAi} onSave={saveGroupMessageTask} />
       <SessionImportDialogs accountGroups={accountGroups} apiProfiles={apiProfiles} open={sessionImportDialogOpen} onChange={setSessionImportDraft} onClose={() => setSessionImportDialogOpen(false)} onSave={importSessionFiles} proxies={proxies} proxySubscriptions={proxySubscriptions} value={sessionImportDraft} />
       <ProxyDialogs bulkOpen={proxyBulkDialogOpen} bulkText={proxyBulkText} deleteOpen={proxyDeleteDialogOpen} draft={proxyDraft} editing={Boolean(editingProxyId)} feedback={feedback} onBulkChange={setProxyBulkText} onBulkSave={bulkImportProxies} onChange={setProxyDraft} onCloseBulk={() => setProxyBulkDialogOpen(false)} onCloseDelete={() => setProxyDeleteDialogOpen(false)} onCloseProxy={() => setProxyDialogOpen(false)} onConfirmDelete={() => deletingProxyId && deleteProxyRow(deletingProxyId)} onSave={addProxy} proxyOpen={proxyDialogOpen} />
       <ProxySubscriptionDialogs draft={proxySubscriptionDraft} editing={Boolean(editingProxySubscriptionId)} onChange={setProxySubscriptionDraft} onClose={() => { setProxySubscriptionDialogOpen(false); setEditingProxySubscriptionId(null); }} onSave={saveProxySubscription} open={proxySubscriptionDialogOpen} />
       <Dialog open={Boolean(deletingProxySubscriptionId)}><DialogSurface><DialogBody><DialogTitle>删除机场订阅</DialogTitle><DialogContent>确认删除这条机场订阅记录吗？当前只会删除本地保存的订阅配置，不会影响已存在的手动代理。</DialogContent><DialogActions><Button onClick={() => setDeletingProxySubscriptionId(null)}>取消</Button><Button appearance="primary" onClick={() => deletingProxySubscriptionId && deleteProxySubscription(deletingProxySubscriptionId)}>删除</Button></DialogActions></DialogBody></DialogSurface></Dialog>
       <RiskDialogs deleteOpen={riskDeleteDialogOpen} draft={riskDraft} editing={Boolean(editingRiskKey)} onChange={setRiskDraft} onCloseDelete={() => setRiskDeleteDialogOpen(false)} onCloseTemplate={() => setRiskDialogOpen(false)} onConfirmDelete={() => deletingRiskKey && deleteRiskTemplate(deletingRiskKey)} onSave={saveRiskTemplate} templateOpen={riskDialogOpen} />
+      <KnowledgeBaseDialogs deleteOpen={knowledgeDeleteDialogOpen} draft={knowledgeDraft} editing={Boolean(editingKnowledgeBaseId)} onChange={setKnowledgeDraft} onCloseDelete={() => setKnowledgeDeleteDialogOpen(false)} onCloseEditor={() => setKnowledgeDialogOpen(false)} onConfirmDelete={() => deletingKnowledgeBaseId && deleteKnowledgeBase(deletingKnowledgeBaseId)} onSave={saveKnowledgeBase} open={knowledgeDialogOpen} />
       <ApiProfileDialogs deleteOpen={apiDeleteDialogOpen} draft={apiDraft} editing={Boolean(editingApiProfileId)} onChange={setApiDraft} onCloseDelete={() => setApiDeleteDialogOpen(false)} onCloseProfile={() => setApiDialogOpen(false)} onConfirmDelete={() => deletingApiProfileId && deleteApiProfile(deletingApiProfileId)} onSave={saveApiProfile} profileOpen={apiDialogOpen} />
     </FluentProvider>
   );
@@ -1836,6 +1974,10 @@ function EditTaskIcon() {
 
 function DeleteTaskIcon() {
   return <svg aria-hidden="true" fill="none" height="22" viewBox="0 0 24 24" width="22"><path d="M7 8h10" stroke="currentColor" strokeLinecap="round" strokeWidth="2" /><path d="M9 8V6.5h6V8" stroke="currentColor" strokeLinecap="round" strokeWidth="2" /><path d="M8.5 8.5v9a1 1 0 0 0 1 1h5a1 1 0 0 0 1-1v-9" stroke="currentColor" strokeWidth="2" /><path d="M10.5 11v5M13.5 11v5" stroke="currentColor" strokeLinecap="round" strokeWidth="2" /></svg>;
+}
+
+function CopyTaskIcon() {
+  return <svg aria-hidden="true" fill="none" height="18" viewBox="0 0 24 24" width="18"><rect height="12" rx="2" stroke="currentColor" strokeWidth="1.8" width="10" x="8" y="8" /><path d="M6 16H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v1" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" /></svg>;
 }
 
 function ChatAiIcon() {
@@ -2211,7 +2353,10 @@ function formatTaskRuntime(seconds: number) {
 }
 
 function formatTaskAccountSummary(task: Pick<TaskRow, "account_total" | "account_normal_count" | "account_exception_count">) {
-  return `账号[总:${task.account_total ?? 0}|正常:${task.account_normal_count ?? 0}|异常:${task.account_exception_count ?? 0}]`;
+  const normalCount = task.account_normal_count ?? 0;
+  const exceptionCount = task.account_exception_count ?? 0;
+  const total = normalCount + exceptionCount;
+  return `账号[总:${total}|正常:${normalCount}|异常:${exceptionCount}]`;
 }
 
 function formatTaskMeta(task: TaskRow) {
@@ -2915,7 +3060,7 @@ function ProxySubscriptionDialogs({ draft, editing, onChange, onClose, onSave, o
 
 function SettingsView({ apiProfiles, draft, onAddApi, onChange, onDeleteApi, onEditApi, onSave, onToggleApiDefault }: { apiProfiles: ApiProfile[]; draft: Settings | null; onAddApi: () => void; onChange: (settings: Settings) => void; onDeleteApi: (id: number) => void; onEditApi: (profile: ApiProfile) => void; onSave: () => void; onToggleApiDefault: (profile: ApiProfile, isDefault: boolean) => void }) {
   return <SettingsViewV2 apiProfiles={apiProfiles} draft={draft} onAddApi={onAddApi} onChange={onChange} onDeleteApi={onDeleteApi} onEditApi={onEditApi} onSave={onSave} onToggleApiDefault={onToggleApiDefault} />;
-  const value = draft ?? { session_dir: "backend/data/sessions", tdata_dir: "backend/data/tdata", log_dir: "backend/data/logs", socks5_port_start: 11001, socks5_port_end: 11999, debug_mode: true, ai_provider: "openai", ai_api_key: "", ai_model_name: "", ai_base_url: "" };
+  const value = draft ?? { session_dir: "backend/data/sessions", tdata_dir: "backend/data/tdata", log_dir: "backend/data/logs", socks5_port_start: 11001, socks5_port_end: 11999, debug_mode: true, ai_mode: "builtin", ai_provider: "openai", ai_api_key: "", ai_model_name: "", ai_base_url: "" };
   const providerOptions = [...Object.entries(AI_PROVIDER_DEFAULTS).map(([key, item]) => ({ value: key, label: item.label })), { value: "custom", label: "自定义" }];
   const selectedProviderDefault = AI_PROVIDER_DEFAULTS[value.ai_provider];
   const isCustomAiProvider = value.ai_provider === "custom";
@@ -2942,7 +3087,7 @@ function SettingsView({ apiProfiles, draft, onAddApi, onChange, onDeleteApi, onE
 }
 
 function SettingsViewV2({ apiProfiles, draft, onAddApi, onChange, onDeleteApi, onEditApi, onSave, onToggleApiDefault }: { apiProfiles: ApiProfile[]; draft: Settings | null; onAddApi: () => void; onChange: (settings: Settings) => void; onDeleteApi: (id: number) => void; onEditApi: (profile: ApiProfile) => void; onSave: () => void; onToggleApiDefault: (profile: ApiProfile, isDefault: boolean) => void }) {
-  const value = draft ?? { session_dir: "backend/data/sessions", tdata_dir: "backend/data/tdata", log_dir: "backend/data/logs", socks5_port_start: 11001, socks5_port_end: 11999, debug_mode: true, ai_provider: "openai", ai_api_key: "", ai_model_name: "", ai_base_url: "" };
+  const value = draft ?? { session_dir: "backend/data/sessions", tdata_dir: "backend/data/tdata", log_dir: "backend/data/logs", socks5_port_start: 11001, socks5_port_end: 11999, debug_mode: true, ai_mode: "builtin", ai_provider: "openai", ai_api_key: "", ai_model_name: "", ai_base_url: "" };
   useEffect(() => {
     const frame = window.requestAnimationFrame(() => {
       document.querySelectorAll(".settings-ai-panel input[type='password']").forEach((node) => {
@@ -2981,12 +3126,13 @@ function formatApiEnvironment(profile: ApiProfile) {
   return [profile.device_model, profile.system_version, profile.app_version].filter(Boolean).join(" / ") || "-";
 }
 
-function SettingsViewClean({ aiTesting, apiProfiles, draft, onAddApi, onChange, onDeleteApi, onEditApi, onSave, onTestAi, onToggleApiDefault }: { aiTesting: boolean; apiProfiles: ApiProfile[]; draft: Settings | null; onAddApi: () => void; onChange: (settings: Settings) => void; onDeleteApi: (id: number) => void; onEditApi: (profile: ApiProfile) => void; onSave: () => void; onTestAi: () => void; onToggleApiDefault: (profile: ApiProfile, isDefault: boolean) => void }) {
-  const value = draft ?? { session_dir: "backend/data/sessions", tdata_dir: "backend/data/tdata", log_dir: "backend/data/logs", socks5_port_start: 11001, socks5_port_end: 11999, debug_mode: true, ai_provider: "openai", ai_api_key: "", ai_model_name: "", ai_base_url: "" };
+function SettingsViewClean({ aiTesting, apiBase, apiProfiles, draft, riskTemplates, onAddApi, onAddRisk, onChange, onCopyRisk, onDeleteApi, onDeleteRisk, onEditApi, onEditRisk, onSave, onShowFeedback, onTestAi, onLicenseChanged, onToggleApiDefault }: { aiTesting: boolean; apiBase: string; apiProfiles: ApiProfile[]; draft: Settings | null; riskTemplates: RiskRow[]; onAddApi: () => void; onAddRisk: () => void; onChange: (settings: Settings) => void; onCopyRisk: (key: string) => void; onDeleteApi: (id: number) => void; onDeleteRisk: (key: string) => void; onEditApi: (profile: ApiProfile) => void; onEditRisk: (item: RiskRow) => void; onSave: () => void; onShowFeedback: (tone: "success" | "error", text: string) => void; onTestAi: () => void; onLicenseChanged: (state: LicenseState) => void; onToggleApiDefault: (profile: ApiProfile, isDefault: boolean) => void }) {
+  const value = draft ?? { session_dir: "backend/data/sessions", tdata_dir: "backend/data/tdata", log_dir: "backend/data/logs", socks5_port_start: 11001, socks5_port_end: 11999, debug_mode: true, ai_mode: "builtin", ai_provider: "openai", ai_api_key: "", ai_model_name: "", ai_base_url: "" };
+  const update = (patch: Partial<Settings>) => onChange({ ...value, ...patch });
   const providerOptions = [...Object.entries(AI_PROVIDER_DEFAULTS).map(([key, item]) => ({ value: key, label: item.label })), { value: "custom", label: "自定义" }];
   const selectedProviderDefault = AI_PROVIDER_DEFAULTS[value.ai_provider];
+  const isCustomAiMode = value.ai_mode === "custom";
   const isCustomAiProvider = value.ai_provider === "custom";
-  const update = (patch: Partial<Settings>) => onChange({ ...value, ...patch });
   const updateProvider = (provider: string) => {
     const defaults = AI_PROVIDER_DEFAULTS[provider];
     update({ ai_provider: provider, ai_base_url: defaults ? defaults.baseUrl : value.ai_base_url });
@@ -3000,8 +3146,8 @@ function SettingsViewClean({ aiTesting, apiProfiles, draft, onAddApi, onChange, 
     createTableColumn<ApiProfile>({ columnId: "default", renderHeaderCell: () => "默认", renderCell: (profile) => <button className={Boolean(profile.is_default) ? "account-online-switch on" : "account-online-switch"} onClick={() => onToggleApiDefault(profile, !profile.is_default)} title={Boolean(profile.is_default) ? "取消默认" : "设为默认"} type="button"><span /></button> }),
     createTableColumn<ApiProfile>({ columnId: "actions", renderHeaderCell: () => "操作", renderCell: (profile) => <div className="account-row-actions"><button className="account-action-icon edit" onClick={() => onEditApi(profile)} title="编辑" type="button"><EditTaskIcon /></button><button className="account-action-icon delete" onClick={() => onDeleteApi(profile.id)} title="删除" type="button"><DeleteTaskIcon /></button></div> }),
   ];
-
   return <div className="settings-stack">
+    <LicensePanel apiBase={apiBase} onShowFeedback={onShowFeedback} onLicenseChanged={onLicenseChanged} />
     <section className="panel settings-panel settings-basic-panel">
       <div className="settings-basic-header"><h2>基础设置</h2><div className="settings-links"><a href="https://xinghe.aihop.org" rel="noreferrer" target="_blank">官网</a><a href="https://t.me/xinghe_9527" rel="noreferrer" target="_blank">交流群</a></div></div>
       <div className="form-grid settings-basic-grid">
@@ -3014,21 +3160,23 @@ function SettingsViewClean({ aiTesting, apiProfiles, draft, onAddApi, onChange, 
       </div>
     </section>
     <section className="panel settings-panel settings-ai-panel">
-      <div className="table-toolbar"><div><h2>AI 配置</h2><p>选择模型提供商后会自动显示接口地址；只有自定义提供商允许手动编辑接口地址。<a className="settings-inline-link" href="https://aihop.org" rel="noreferrer" target="_blank">推荐中转站 https://aihop.org</a><a className="settings-inline-link" href="https://openrouter.ai/" rel="noreferrer" target="_blank">OpenRouter https://openrouter.ai/</a></p></div><span className="status-pill">已读取</span></div>
-      <div className="form-grid settings-ai-grid">
+      <div className="table-toolbar"><h2>AI 配置</h2></div>
+      <div className="settings-ai-card-actions"><label className="settings-ai-mode-switch"><span>AI 模式</span><Select value={value.ai_mode || "builtin"} onChange={(_, data) => update({ ai_mode: data.value })}><option value="builtin">内置 AI</option><option value="custom">自定义 AI</option></Select></label><Button appearance="secondary" className="settings-test-button" disabled={aiTesting} onClick={onTestAi}>{aiTesting ? "测试中..." : isCustomAiMode ? "测试自定义 AI" : "测试内置 AI"}</Button></div>
+      {isCustomAiMode && <div className="form-grid settings-ai-grid settings-ai-custom-grid">
         <label>模型提供商<select value={value.ai_provider} onChange={(event) => updateProvider(event.target.value)}>{providerOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
         <label>接口地址<input readOnly={!isCustomAiProvider} value={isCustomAiProvider ? value.ai_base_url : selectedProviderDefault?.baseUrl || value.ai_base_url} onChange={(event) => update({ ai_base_url: event.target.value })} /></label>
-        <label className="settings-api-key-field">API Key<input autoComplete="off" value={value.ai_api_key} onChange={(event) => update({ ai_api_key: event.target.value })} placeholder="填写 AI API Key" type="password" /></label>
+        <label className="settings-api-key-field">API Key<input autoComplete="off" value={value.ai_api_key} onChange={(event) => update({ ai_api_key: event.target.value })} placeholder="填写自己的 AI API Key" type="password" /></label>
         <label>模型 ID<input placeholder={selectedProviderDefault?.model || ""} value={value.ai_model_name} onChange={(event) => update({ ai_model_name: event.target.value })} /></label>
-        <div className="settings-ai-actions"><Button appearance="secondary" className="settings-test-button" disabled={aiTesting} onClick={onTestAi}>{aiTesting ? "测试中..." : "测试"}</Button><Button appearance="primary" className="settings-save-button" onClick={onSave}>保存 AI 配置</Button></div>
-      </div>
+        <div className="settings-ai-actions"><Button appearance="primary" className="settings-save-button" onClick={onSave}>保存自定义 AI</Button></div>
+      </div>}
     </section>
     <section className="panel settings-panel"><div className="table-toolbar"><h2>API管理</h2><div className="hero-actions"><Button appearance="primary" onClick={onAddApi}>新增 API 配置</Button></div></div><ResponsiveGrid className="api-profile-grid-wrap" items={apiProfiles} columns={apiColumns} getRowId={(profile) => profile.id} emptyText="还没有 API 配置" /></section>
+    <section className="panel settings-panel"><div className="table-toolbar"><div><h2>风控模板</h2><p>可新增、编辑、复制、删除模板；分组在账号管理里绑定。</p></div><div className="hero-actions"><Button appearance="primary" onClick={onAddRisk}>新增风控模板</Button></div></div><RiskTemplateTable items={riskTemplates} onCopy={onCopyRisk} onDelete={onDeleteRisk} onEdit={onEditRisk} /></section>
   </div>;
 }
 
 function SettingsViewCompact({ aiTesting, apiProfiles, draft, onAddApi, onChange, onDeleteApi, onEditApi, onSave, onTestAi, onToggleApiDefault }: { aiTesting: boolean; apiProfiles: ApiProfile[]; draft: Settings | null; onAddApi: () => void; onChange: (settings: Settings) => void; onDeleteApi: (id: number) => void; onEditApi: (profile: ApiProfile) => void; onSave: () => void; onTestAi: () => void; onToggleApiDefault: (profile: ApiProfile, isDefault: boolean) => void }) {
-  const value = draft ?? { session_dir: "backend/data/sessions", tdata_dir: "backend/data/tdata", log_dir: "backend/data/logs", socks5_port_start: 11001, socks5_port_end: 11999, debug_mode: true, ai_provider: "openai", ai_api_key: "", ai_model_name: "", ai_base_url: "" };
+  const value = draft ?? { session_dir: "backend/data/sessions", tdata_dir: "backend/data/tdata", log_dir: "backend/data/logs", socks5_port_start: 11001, socks5_port_end: 11999, debug_mode: true, ai_mode: "builtin", ai_provider: "openai", ai_api_key: "", ai_model_name: "", ai_base_url: "" };
   const providerOptions = [...Object.entries(AI_PROVIDER_DEFAULTS).map(([key, item]) => ({ value: key, label: item.label })), { value: "custom", label: "自定义" }];
   const selectedProviderDefault = AI_PROVIDER_DEFAULTS[value.ai_provider];
   const isCustomAiProvider = value.ai_provider === "custom";
@@ -3227,6 +3375,18 @@ function RiskView({ templates, onAdd, onCopy, onDelete, onEdit }: { templates: R
 
 function RiskTemplateCard({ item, onCopy, onDelete, onEdit }: { item: RiskRow; onCopy: (key: string) => void; onDelete: (key: string) => void; onEdit: (item: RiskRow) => void }) {
   return <div className="policy-card"><i style={{ background: item.color }} /><div><strong>{item.name}</strong><span>{"私聊 " + item.hour + "/小时 · " + item.day + "/日 · 间隔 " + (item.dm_interval_seconds || 0) + " 秒"}</span><span>{"加群 " + item.join_day + "/日 · 群发言 " + item.gmsg_hour + "/小时 · " + item.gmsg_day + "/日"}</span>{Boolean(item.passive_reply_unlimited) && <span>被动回复不受限制</span>}<small>{item.note || "无备注"}</small></div><em>绑定 0 组</em><div className="row-actions"><Button size="small" onClick={() => onEdit(item)}>编辑</Button><Button size="small" onClick={() => onCopy(item.key)}>复制</Button><Button size="small" onClick={() => onDelete(item.key)}>删除</Button></div></div>;
+}
+
+function RiskTemplateTable({ items, onCopy, onDelete, onEdit }: { items: RiskRow[]; onCopy: (key: string) => void; onDelete: (key: string) => void; onEdit: (item: RiskRow) => void }) {
+  return <div className="customers-table risk-template-table"><div className="customers-table-header risk-template-table-row"><span>模板名称</span><span>私聊限制</span><span>加群限制</span><span>群发言</span><span>被动回复</span><span>备注</span><span>操作</span></div><div className="customers-table-body">{items.length === 0 && <div className="customers-table-empty">还没有风控模板</div>}{items.map((item) => <div className="customers-table-row risk-template-table-row" key={item.key}><span className="risk-template-name-cell"><i style={{ background: item.color }} /><strong>{item.name}</strong></span><span className="customers-cell-ellipsis">{item.hour}/时 · {item.day}/日 · 间隔{item.dm_interval_seconds || 0}秒</span><span>{item.join_day}/日</span><span>{item.gmsg_hour}/时 · {item.gmsg_day}/日</span><span>{Boolean(item.passive_reply_unlimited) ? "不受限" : "受限"}</span><span className="customers-cell-ellipsis">{item.note || "-"}</span><span className="customers-cell-actions"><button className="account-action-icon edit" onClick={() => onEdit(item)} title="编辑" type="button"><EditTaskIcon /></button><button className="account-action-icon copy" onClick={() => onCopy(item.key)} title="复制" type="button"><CopyTaskIcon /></button><button className="account-action-icon delete" onClick={() => onDelete(item.key)} title="删除" type="button"><DeleteTaskIcon /></button></span></div>)}</div></div>;
+}
+
+function KnowledgeView({ items, onAdd, onCopy, onDelete, onEdit, onSetDefault }: { items: KnowledgeBase[]; onAdd: () => void; onCopy: (id: number) => void; onDelete: (id: number) => void; onEdit: (item: KnowledgeBase) => void; onSetDefault: (id: number) => void }) {
+  return <section className="panel knowledge-panel"><div className="table-toolbar"><div><h2>知识库</h2><p>集中维护 AI 续聊产品资料、营销话术和禁答规则，后续任务可复用。</p></div><div className="hero-actions"><Button appearance="primary" onClick={onAdd}>新建知识库</Button></div></div><div className="customers-table knowledge-table"><div className="customers-table-header knowledge-table-row"><span>知识库名称</span><span>内容摘要</span><span>默认</span><span>更新时间</span><span>操作</span></div><div className="customers-table-body">{items.length === 0 && <div className="customers-table-empty">还没有知识库，点击新建知识库创建第一条。</div>}{items.map((item) => <div className="customers-table-row knowledge-table-row" key={item.id}><span className="knowledge-name-cell"><strong>{item.name}</strong></span><span className="customers-cell-ellipsis" title={item.content}>{item.content ? item.content.slice(0, 120) : "-"}</span><span>{Boolean(item.is_default) ? <span className="customers-tag">默认</span> : "-"}</span><span className="customers-cell-ellipsis">{item.updated_at || "-"}</span><span className="customers-cell-actions"><button className="account-action-icon edit" onClick={() => onEdit(item)} title="编辑" type="button"><EditTaskIcon /></button><button className="account-action-icon copy" onClick={() => onCopy(item.id)} title="复制" type="button"><CopyTaskIcon /></button>{!Boolean(item.is_default) && <button className="account-action-icon default" onClick={() => onSetDefault(item.id)} title="设为默认" type="button">默</button>}<button className="account-action-icon delete" onClick={() => onDelete(item.id)} title="删除" type="button"><DeleteTaskIcon /></button></span></div>)}</div></div></section>;
+}
+
+function KnowledgeBaseDialogs({ deleteOpen, draft, editing, onChange, onCloseDelete, onCloseEditor, onConfirmDelete, onSave, open }: { deleteOpen: boolean; draft: KnowledgeBaseDraft; editing: boolean; onChange: (draft: KnowledgeBaseDraft) => void; onCloseDelete: () => void; onCloseEditor: () => void; onConfirmDelete: () => void; onSave: () => void; open: boolean }) {
+  return <><Dialog open={open}><DialogSurface><DialogBody><DialogTitle>{editing ? "编辑知识库" : "新建知识库"}</DialogTitle><DialogContent><div className="dialog-form"><Label>知识库名称</Label><Input value={draft.name} onChange={(_, data) => onChange({ ...draft, name: data.value })} /><Label>知识库内容</Label><textarea className="monitor-task-flat-textarea" placeholder="填写产品介绍、价格规则、联系方式、禁答规则、转人工条件等内容。" value={draft.content} onChange={(event) => onChange({ ...draft, content: event.target.value })} /><label className="check-row"><input checked={draft.is_default} onChange={(event) => onChange({ ...draft, is_default: event.target.checked })} type="checkbox" /> <span>设为默认知识库</span></label></div></DialogContent><DialogActions><Button onClick={onCloseEditor}>取消</Button><Button appearance="primary" onClick={onSave}>保存</Button></DialogActions></DialogBody></DialogSurface></Dialog><Dialog open={deleteOpen}><DialogSurface><DialogBody><DialogTitle>删除知识库</DialogTitle><DialogContent>确认删除这个知识库吗？已配置任务后续可能无法引用该知识库。</DialogContent><DialogActions><Button onClick={onCloseDelete}>取消</Button><Button appearance="primary" onClick={onConfirmDelete}>删除</Button></DialogActions></DialogBody></DialogSurface></Dialog></>;
 }
 
 function ResponsiveGrid<T>({ className = "", items, columns, getRowId, onRowContextMenu, emptyText = "暂无数据。" }: { className?: string; items: T[]; columns: TableColumnDefinition<T>[]; getRowId: (item: T) => string | number; onRowContextMenu?: (event: React.MouseEvent, item: T) => void; emptyText?: string }) {

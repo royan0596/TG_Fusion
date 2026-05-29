@@ -16,9 +16,11 @@ from app.db import cancel_account_login
 from app.db import confirm_account_login_code
 from app.db import confirm_account_login_password
 from app.db import copy_risk_template
+from app.db import copy_knowledge_base
 from app.db import create_account
 from app.db import create_account_group
 from app.db import create_api_profile
+from app.db import create_knowledge_base
 from app.db import create_proxy
 from app.db import create_proxy_subscription
 from app.db import create_risk_template
@@ -28,6 +30,7 @@ from app.db import create_tg_resource_category
 from app.db import delete_account
 from app.db import delete_account_group
 from app.db import delete_api_profile
+from app.db import delete_knowledge_base
 from app.db import delete_risk_template
 from app.db import delete_proxy
 from app.db import delete_proxy_subscription
@@ -39,6 +42,7 @@ from app.db import fetch_account_profile
 from app.db import fetch_account_groups
 from app.db import fetch_api_profiles
 from app.db import fetch_logs
+from app.db import fetch_knowledge_bases
 from app.db import fetch_account_login_devices
 from app.db import fetch_proxies
 from app.db import fetch_proxy_subscriptions
@@ -62,6 +66,7 @@ from app.db import import_legacy_tasks
 from app.db import save_settings
 from app.db import save_logged_in_account
 from app.db import refresh_proxy_subscription
+from app.db import set_default_knowledge_base
 from app.db import speed_test_proxy_subscription
 from app.db import speed_test_proxy_subscription_node
 from app.db import restart_proxy_runtime_service
@@ -75,6 +80,7 @@ from app.db import update_account
 from app.db import update_account_profile
 from app.db import update_account_group
 from app.db import update_api_profile
+from app.db import update_knowledge_base
 from app.db import update_proxy
 from app.db import update_proxy_subscription
 from app.db import update_risk_template
@@ -106,6 +112,11 @@ from app.db import delete_contact
 from app.db import batch_delete_contacts
 from app.db import batch_promote_contacts
 from app.db import fetch_contact_stats
+from app.db import fetch_license_state
+from app.db import activate_license_key
+from app.db import refresh_license_state
+from app.db import deactivate_license_state
+from app.ai_preview import AiQuotaError
 from app.ai_preview import generate_first_reply_preview
 from app.ai_preview import generate_group_message_preview
 from app.ai_preview import test_ai_settings
@@ -121,6 +132,7 @@ class SettingsPayload(BaseModel):
     socks5_port_start: int | None = None
     socks5_port_end: int | None = None
     debug_mode: bool | None = None
+    ai_mode: str | None = None
     ai_provider: str | None = None
     ai_api_key: str | None = None
     ai_model_name: str | None = None
@@ -128,6 +140,7 @@ class SettingsPayload(BaseModel):
 
 
 class AiSettingsTestPayload(BaseModel):
+    ai_mode: str = "builtin"
     ai_provider: str = "openai"
     ai_api_key: str = ""
     ai_model_name: str = ""
@@ -248,6 +261,12 @@ class RiskTemplatePayload(BaseModel):
     color: str = "#0F6CBD"
 
 
+class KnowledgeBasePayload(BaseModel):
+    name: str
+    content: str = ""
+    is_default: bool = False
+
+
 class ApiProfilePayload(BaseModel):
     name: str
     api_id: str
@@ -276,6 +295,11 @@ class TaskPayload(BaseModel):
     forward_as_original: bool = False
     ai_prompt_enabled: bool = False
     ai_followup_enabled: bool = True
+    ai_knowledge_base_source: str = "default"
+    ai_knowledge_base_id: int | None = None
+    ai_knowledge_base: str = ""
+    ai_followup_auto_handoff_keywords: str = ""
+    ai_followup_safety_mode: str = "balanced"
     ai_intent_enabled: bool = False
     ai_intent_prompt: str = ""
     ai_intent_match_action: str = "skip"
@@ -464,6 +488,8 @@ async def preview_first_replies(payload: FirstReplyPreviewPayload) -> dict:
     try:
         items = await generate_first_reply_preview(keywords=keywords, prompt=payload.prompt, count=max(1, min(payload.count, 5)))
         return {"items": items, "total": len(items)}
+    except AiQuotaError as exc:
+        return {"items": [], "total": 0, "license_blocked": True, "message": str(exc), "ai_usage": exc.ai_usage}
     except Exception as exc:  # noqa: BLE001
         return {"items": [], "total": 0, "message": str(exc).strip() or "AI 首句生成失败"}
 
@@ -475,6 +501,8 @@ async def preview_group_messages(payload: GroupMessagePreviewPayload) -> dict:
     try:
         items = await generate_group_message_preview(prompt=payload.prompt, sample_groups=payload.sample_groups, count=max(1, min(payload.count, 5)))
         return {"items": items, "total": len(items)}
+    except AiQuotaError as exc:
+        return {"items": [], "total": 0, "license_blocked": True, "message": str(exc), "ai_usage": exc.ai_usage}
     except Exception as exc:  # noqa: BLE001
         return {"items": [], "total": 0, "message": str(exc).strip() or "AI 群发预览生成失败"}
 
@@ -815,6 +843,37 @@ async def remove_template(template_key: str) -> dict:
     return await delete_risk_template(template_key)
 
 
+@router.get("/knowledge-bases")
+async def list_knowledge_bases() -> dict:
+    items = await fetch_knowledge_bases()
+    return {"items": items, "total": len(items)}
+
+
+@router.post("/knowledge-bases")
+async def add_knowledge_base(payload: KnowledgeBasePayload) -> dict:
+    return await create_knowledge_base(payload.model_dump())
+
+
+@router.put("/knowledge-bases/{knowledge_base_id}")
+async def edit_knowledge_base(knowledge_base_id: int, payload: KnowledgeBasePayload) -> dict:
+    return await update_knowledge_base(knowledge_base_id, payload.model_dump())
+
+
+@router.post("/knowledge-bases/{knowledge_base_id}/copy")
+async def duplicate_knowledge_base(knowledge_base_id: int) -> dict:
+    return await copy_knowledge_base(knowledge_base_id)
+
+
+@router.post("/knowledge-bases/{knowledge_base_id}/set-default")
+async def make_default_knowledge_base(knowledge_base_id: int) -> dict:
+    return await set_default_knowledge_base(knowledge_base_id)
+
+
+@router.delete("/knowledge-bases/{knowledge_base_id}")
+async def remove_knowledge_base(knowledge_base_id: int) -> dict:
+    return await delete_knowledge_base(knowledge_base_id)
+
+
 @router.get("/settings")
 async def get_settings() -> dict:
     return await fetch_settings()
@@ -1002,3 +1061,33 @@ async def batch_delete_contacts_route(payload: dict) -> dict:
 async def batch_promote_contacts_route(payload: dict) -> dict:
     contact_ids = payload.get("contact_ids", [])
     return await batch_promote_contacts(contact_ids)
+
+
+# ============================================================================
+# License & Subscription Routes
+# ============================================================================
+
+
+class LicenseActivatePayload(BaseModel):
+    license_key: str
+
+
+@router.get("/license/status")
+async def license_status() -> dict:
+    state = await fetch_license_state()
+    return {"ok": True, "state": state}
+
+
+@router.post("/license/activate")
+async def license_activate(payload: LicenseActivatePayload) -> dict:
+    return await activate_license_key(payload.license_key)
+
+
+@router.post("/license/refresh")
+async def license_refresh() -> dict:
+    return await refresh_license_state()
+
+
+@router.post("/license/deactivate")
+async def license_deactivate() -> dict:
+    return await deactivate_license_state()

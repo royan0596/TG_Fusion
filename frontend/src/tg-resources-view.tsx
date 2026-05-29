@@ -16,6 +16,8 @@ import {
   Textarea,
 } from "@fluentui/react-components";
 import { ArrowSyncRegular, EditRegular, DeleteRegular, DismissRegular, LockClosedRegular } from "@fluentui/react-icons";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { save } from "@tauri-apps/plugin-dialog";
 import type { TgResource, TgResourceCategory, TgResourceDraft, TgResourceImportItem } from "./tg-resource-types";
 
 type AccountOption = { id: number; phone: string; display_name: string; status: string };
@@ -364,10 +366,53 @@ export function TgResourcesView({ apiBase, accounts, onShowFeedback }: { apiBase
     }
   }
 
+  async function exportResources(scope: "current" | "selected") {
+    try {
+      const selectedIdSet = new Set(selectedIds);
+      const [resourceData, categoryData] = scope === "selected"
+        ? [{ items: items.filter((item) => selectedIdSet.has(item.id)) }, { items: categories }]
+        : [{ items }, { items: categories }];
+      const exportItems = resourceData.items || [];
+      if (exportItems.length === 0) {
+        onShowFeedback("error", scope === "selected" ? "请先选择要导出的资源" : "当前列表没有可导出的群/频道资源");
+        return;
+      }
+      const categoriesById = new Map((categoryData.items || []).map((category) => [category.id, category.name]));
+      const payload = exportItems.map((item) => ({
+        link: item.display_link || item.link,
+        title: item.title || "",
+        language: item.language || "",
+        kind: item.kind || "",
+        category_name: item.category_name || (item.category_id ? categoriesById.get(item.category_id) || "" : ""),
+        tags: Array.isArray(item.tags) ? item.tags : [],
+        note: item.note || "",
+      }));
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+      const filename = `tg-resource-library-${scope}-${stamp}.json`;
+      const content = JSON.stringify(payload, null, 2);
+      if (window.pywebview?.api?.save_json_file) {
+        const saved = await window.pywebview.api.save_json_file(filename, content);
+        if (!saved) return;
+      } else if (isTauri()) {
+        const path = await save({
+          defaultPath: filename,
+          filters: [{ name: "JSON", extensions: ["json"] }],
+        });
+        if (!path) return;
+        await invoke("write_json_file", { path, content });
+      } else {
+        downloadJsonInBrowser(filename, content);
+      }
+      onShowFeedback("success", `已导出当前列表 ${exportItems.length} 条群/频道资源`);
+    } catch (exc) {
+      onShowFeedback("error", exc instanceof Error ? exc.message : "导出失败");
+    }
+  }
+
   return <div className="tg-resource-page">
     <div className="page-heading">
       <div><span className="eyebrow">RESOURCE LIBRARY</span><h1>群/频道库</h1><p>集中维护群和频道资源，后续任务可直接复用。</p></div>
-      <div className="hero-actions"><Button onClick={() => void loadAll()}>刷新</Button><Button onClick={() => { openAddCategory(); setCategoryDialogOpen(true); }}>分类管理</Button><Button onClick={() => setImportDialogOpen(true)}>批量导入</Button><Button appearance="primary" onClick={openAddResource}>添加资源</Button></div>
+      <div className="hero-actions"><Button onClick={() => void loadAll()}>刷新</Button><Button onClick={() => { openAddCategory(); setCategoryDialogOpen(true); }}>分类管理</Button><Button onClick={() => setImportDialogOpen(true)}>批量导入</Button><Button onClick={() => void exportResources("current")}>导出当前列表 JSON</Button><Button appearance="primary" onClick={openAddResource}>添加资源</Button></div>
     </div>
     <section className="tg-resource-metrics"><div className="metric-card"><span>总资源</span><strong>{stats.total}</strong></div><div className="metric-card"><span>群</span><strong>{stats.groups}</strong></div><div className="metric-card"><span>频道</span><strong>{stats.channels}</strong></div><div className="metric-card"><span>可访问</span><strong>{stats.accessible}</strong></div></section>
     <section className="panel tg-resource-panel">
@@ -385,6 +430,7 @@ export function TgResourcesView({ apiBase, accounts, onShowFeedback }: { apiBase
         <span>已选 {selectedIds.size} 条</span>
         <div className="tg-resource-bulk-actions">
           <Button size="small" icon={<ArrowSyncRegular />} onClick={() => void bulkRefresh()} disabled={Boolean(refreshProgress)}>批量探测选中（{selectedIds.size}）</Button>
+          <Button size="small" onClick={() => void exportResources("selected")}>导出选中</Button>
           <Button size="small" onClick={openBulkCategory}>变更分类</Button>
           <Button size="small" appearance="primary" icon={<DeleteRegular />} onClick={() => void bulkDelete()}>批量删除</Button>
           <Button size="small" appearance="subtle" onClick={clearSelection}>取消选择</Button>
@@ -485,6 +531,18 @@ function renderAvailability(value: string, slowModeSeconds?: number) {
 
 function importPlaceholder(mode: string) {
   if (mode === "csv") return "link,title,language,kind\n@durov,Pavel News,en,channel\nt.me/example,示例群,zh,group";
-  if (mode === "json") return '[{"link":"@durov","title":"Pavel News","language":"en","kind":"channel"}]';
+  if (mode === "json") return '[{"link":"@durov","title":"Pavel News","language":"en","kind":"channel","category_name":"资讯"}]';
   return "@durov\nt.me/example\nt.me/+AbCdEf123";
+}
+
+function downloadJsonInBrowser(filename: string, content: string) {
+  const blob = new Blob([content], { type: "application/json;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
 }

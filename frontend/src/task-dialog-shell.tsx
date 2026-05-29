@@ -44,6 +44,11 @@ type TaskDraft = {
   forward_as_original: boolean;
   ai_prompt_enabled: boolean;
   ai_followup_enabled: boolean;
+  ai_knowledge_base_source: string;
+  ai_knowledge_base_id: number | null;
+  ai_knowledge_base: string;
+  ai_followup_auto_handoff_keywords: string;
+  ai_followup_safety_mode: string;
   ai_intent_enabled: boolean;
   ai_intent_prompt: string;
   ai_intent_match_action: string;
@@ -75,6 +80,7 @@ type ForwardRecord = {
   error_message: string;
   updated_at: string;
 };
+type KnowledgeBase = { id: number; name: string; content: string; is_default: boolean | number };
 
 type DialogTab = "basic" | "groups" | "accounts" | "hits";
 
@@ -84,6 +90,7 @@ type Props = {
   apiBase: string;
   draft: TaskDraft;
   editing: boolean;
+  knowledgeBases?: KnowledgeBase[];
   taskId?: number | null;
   taskConversations?: TaskConversation[];
   forwardRecords?: ForwardRecord[];
@@ -244,6 +251,7 @@ export function TaskDialogShell({
   apiBase,
   draft,
   editing,
+  knowledgeBases = [],
   taskId,
   taskConversations = [],
   forwardRecords = [],
@@ -907,6 +915,44 @@ export function TaskDialogShell({
                         />
                       )}
                     </div>
+                    {draft.behavior_mode !== "forward" && draft.ai_followup_enabled && (
+                      <div className="monitor-task-block">
+                        <div className="monitor-task-block-head">
+                          <h3 className="monitor-task-block-title">AI 续聊配置</h3>
+                        </div>
+                        <div className="gmt-row gmt-row-3col">
+                          <label className="gmt-field">
+                            <span className="task-field-label">知识库来源</span>
+                            <select className="task-field-select" value={draft.ai_knowledge_base_source || "default"} onChange={(event) => update({ ai_knowledge_base_source: event.target.value })}>
+                              <option value="default">使用默认知识库</option>
+                              <option value="select">选择已有知识库</option>
+                              <option value="custom">为此任务单独填写</option>
+                            </select>
+                          </label>
+                          {draft.ai_knowledge_base_source === "select" && (
+                            <label className="gmt-field">
+                              <span className="task-field-label">选择知识库</span>
+                              <select className="task-field-select" value={String(draft.ai_knowledge_base_id || "")} onChange={(event) => update({ ai_knowledge_base_id: event.target.value ? Number(event.target.value) : null })}>
+                                <option value="">请选择</option>
+                                {knowledgeBases.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+                              </select>
+                            </label>
+                          )}
+                          <label className="gmt-field">
+                            <span className="task-field-label">安全模式</span>
+                            <select className="task-field-select" value={draft.ai_followup_safety_mode || "balanced"} onChange={(event) => update({ ai_followup_safety_mode: event.target.value })}>
+                              <option value="strict">严格</option>
+                              <option value="balanced">平衡</option>
+                              <option value="creative">创意</option>
+                            </select>
+                          </label>
+                        </div>
+                        {draft.ai_knowledge_base_source === "custom" && (
+                          <textarea className="monitor-task-flat-textarea monitor-task-flat-textarea-compact" placeholder="填写本任务专用产品资料、价格规则、联系方式、禁答规则等。" value={draft.ai_knowledge_base || ""} onChange={(event) => update({ ai_knowledge_base: event.target.value })} />
+                        )}
+                        <Input placeholder="转人工关键词，可用逗号分隔，例如：价格,合同,发票,退款" value={draft.ai_followup_auto_handoff_keywords || ""} onChange={(_, data) => update({ ai_followup_auto_handoff_keywords: data.value })} />
+                      </div>
+                    )}
                   </section>
                 )}
                 {activeTab === "groups" && (
