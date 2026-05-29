@@ -3431,6 +3431,7 @@ function LogsView({ logs, onClear, onRefresh }: { logs: LogRow[]; onClear: () =>
   const visibleLogs = logs.filter((row) => {
     if (levelFilter !== "all" && row.level.toLowerCase() !== levelFilter) return false;
     if (eventFilter === "verification" && !row.event_type.startsWith("verification_")) return false;
+    if (eventFilter === "group_message" && !(row.event_type.startsWith("group_message_") || row.event_type === "account_frozen_detected")) return false;
     return true;
   });
   
@@ -3446,6 +3447,17 @@ function LogsView({ logs, onClear, onRefresh }: { logs: LogRow[]; onClear: () =>
     verification_complex: "⚠️ 复杂验证待处理",
     verification_pushed_to_chat: "📬 验证已推送聊天",
     verification_handler_error: "❌ 验证处理异常",
+    // 群发任务相关
+    group_message_send_success: "✅ 群发成功",
+    group_message_send_permission_blocked: "⏭️ 加群前检测到不可发言",
+    group_message_resolve_group_failed: "❌ 准备群失败",
+    group_message_join_pending_approval: "⏳ 加群审批中",
+    group_message_send_group_forbidden: "⏭️ 群禁止发言已跳过",
+    group_message_send_group_paid: "💰 付费群已跳过",
+    group_message_send_group_not_found: "❌ 群不存在",
+    group_message_send_group_invalid_link: "❌ 群链接错误",
+    group_message_account_consecutive_failures: "⚠️ 账号连续失败",
+    account_frozen_detected: "🥶 账号被冻结",
   };
   
   const renderEventCell = (row: LogRow) => {
@@ -3462,7 +3474,7 @@ function LogsView({ logs, onClear, onRefresh }: { logs: LogRow[]; onClear: () =>
     createTableColumn<LogRow>({ columnId: "event", renderHeaderCell: () => "事件", renderCell: renderEventCell }),
     createTableColumn<LogRow>({ columnId: "message", renderHeaderCell: () => "执行详情", renderCell: (row) => row.message || row.details || "-" }),
   ];
-  return <section className="panel table-panel"><div className="table-toolbar"><div><h2>系统运行日志</h2><p>集中记录任务、账号连接、队列发送、风控、群验证和异常事件，用于观察内部执行情况。</p></div><div className="hero-actions"><select className="log-level-filter" value={eventFilter} onChange={(event) => setEventFilter(event.target.value)}><option value="all">全部事件</option><option value="verification">🔐 群验证事件</option></select><select className="log-level-filter" value={levelFilter} onChange={(event) => setLevelFilter(event.target.value)}><option value="all">全部级别</option>{levels.map((level) => <option key={level} value={level}>{level.toUpperCase()}</option>)}</select><Button onClick={onClear}>清空日志</Button><Button onClick={onRefresh}>刷新</Button></div></div><ResponsiveGrid className="logs-grid-wrap" items={visibleLogs} columns={columns} getRowId={(row) => row.id} emptyText="暂无系统运行日志。" /></section>;
+  return <section className="panel table-panel"><div className="table-toolbar"><div><h2>系统运行日志</h2><p>集中记录任务、账号连接、队列发送、风控、群验证和异常事件，用于观察内部执行情况。</p></div><div className="hero-actions"><select className="log-level-filter" value={eventFilter} onChange={(event) => setEventFilter(event.target.value)}><option value="all">全部事件</option><option value="verification">🔐 群验证事件</option><option value="group_message">📨 群发任务事件</option></select><select className="log-level-filter" value={levelFilter} onChange={(event) => setLevelFilter(event.target.value)}><option value="all">全部级别</option>{levels.map((level) => <option key={level} value={level}>{level.toUpperCase()}</option>)}</select><Button onClick={onClear}>清空日志</Button><Button onClick={onRefresh}>刷新</Button></div></div><ResponsiveGrid className="logs-grid-wrap" items={visibleLogs} columns={columns} getRowId={(row) => row.id} emptyText="暂无系统运行日志。" /></section>;
 }
 
 function RiskView({ templates, onAdd, onCopy, onDelete, onEdit }: { templates: RiskRow[]; onAdd: () => void; onCopy: (key: string) => void; onDelete: (key: string) => void; onEdit: (item: RiskRow) => void }) {

@@ -711,8 +711,12 @@ async def refresh_group_snapshot(payload: TaskGroupRefreshPayload) -> dict:
 
 
 @router.get("/tg-resources")
-async def list_tg_resources(search: str = "", kind: str = "", category_id: int | None = None, availability: str = "") -> dict:
+async def list_tg_resources(search: str = "", kind: str = "", category_id: int | None = None, availability: str = "", exclude_unavailable: int = 0) -> dict:
     items = await fetch_tg_resources(search=search, kind=kind, category_id=category_id, availability=availability)
+    if exclude_unavailable:
+        # 过滤掉已知不可用的群（被禁言/付费/不存在/链接错误）
+        UNAVAILABLE = {"muted", "read_only", "paid_only", "not_found", "invalid"}
+        items = [item for item in items if str(item.get("availability") or "").strip() not in UNAVAILABLE]
     return {"items": items, "total": len(items)}
 
 

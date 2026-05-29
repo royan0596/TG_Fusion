@@ -31,6 +31,17 @@ from app.db import fetch_active_user_collect_config
 from app.db import fetch_knowledge_bases
 from app.db import fetch_license_quota
 from app.db import inspect_group_send_permission
+from app.db import mark_tg_resource_availability
+from app.send_error_analyzer import analyze_send_error
+from app.send_error_analyzer import (
+    CATEGORY_PENDING_APPROVAL,
+    CATEGORY_ACCOUNT_FROZEN,
+    CATEGORY_FLOODWAIT,
+    CATEGORY_GROUP_FORBIDDEN,
+    CATEGORY_GROUP_PAID,
+    CATEGORY_GROUP_NOT_FOUND,
+    CATEGORY_GROUP_INVALID_LINK,
+)
 from app.db import fetch_settings
 from app import license_state as _license_module
 from app.presence_runtime import get_presence_runtime
@@ -120,6 +131,14 @@ def _parse_floodwait_seconds(error_text: str) -> int:
 def _is_non_retryable_peer_error(error_text: str) -> bool:
     normalized = (error_text or "").lower()
     return "invalid peer" in normalized or "bots cannot start conversations" in normalized or "you can't write in this chat" in normalized
+
+
+class PendingApprovalError(Exception):
+    """加群申请已提交，等待管理员审批通过（不是失败）"""
+
+    def __init__(self, target: str) -> None:
+        self.target = target
+        super().__init__(f"群 {target} 需要管理员审批，加群申请已提交")
 
 
 def _is_channel_private_error(exc: Exception) -> bool:
@@ -339,6 +358,26 @@ async def _mark_account_status(account_id: int, status: str) -> None:
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute("UPDATE accounts SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (status, account_id))
         await db.commit()
+
+
+async def _mark_account_frozen_from_error(account_id: int, error_text: str, *, source: str = "group_message_send") -> None:
+    """
+    在群发任务执行中检测到账号被冻结时，反馈到账号库：
+    - 更新 accounts.status = 'frozen'
+    - 记录冻结日志（来源 / 错误文本）
+    """
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "UPDATE accounts SET status = 'frozen', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (account_id,),
+        )
+        await db.commit()
+    await _log_event(
+        "error",
+        "account_frozen_detected",
+        f"账号 {account_id} 在 {source} 过程中被检测为已冻结/封禁，已自动标记账号为 frozen 状态并停止派单",
+        {"account_id": account_id, "source": source, "error": (error_text or "")[:500]},
+    )
 
 
 async def _increment_task_hit(task_id: int, count: int = 1) -> None:
@@ -1294,13 +1333,25 @@ class TaskWorker:
                 if chats:
                     return chats[0]
             except Exception as exc:
-                if "ALREADY" not in str(exc).upper():
+                exc_text = str(exc).upper()
+                # 已经在群里 → 继续往下用 get_entity 拿到 entity
+                if "ALREADY" in exc_text:
+                    pass
+                # 申请已提交，等管理员审批 → 抛出审批异常
+                elif "SUCCESSFULLY REQUESTED" in exc_text or "INVITE_REQUEST_SENT" in exc_text:
+                    raise PendingApprovalError(target) from exc
+                else:
                     raise
             return await client.get_entity(target)
         try:
             await client(JoinChannelRequest(target))
         except Exception as exc:
-            if "ALREADY" not in str(exc).upper():
+            exc_text = str(exc).upper()
+            if "ALREADY" in exc_text:
+                pass
+            elif "SUCCESSFULLY REQUESTED" in exc_text or "INVITE_REQUEST_SENT" in exc_text:
+                raise PendingApprovalError(target) from exc
+            else:
                 raise
         return await client.get_entity(target)
 
@@ -1651,6 +1702,13 @@ class TaskWorker:
         if parsed.netloc.lower().endswith("t.me"):
             path = parsed.path.strip("/")
             if path:
+                parts = path.split("/")
+                # 邀请链接 t.me/joinchat/HASH 或 t.me/+HASH 保持不变
+                if parts[0] == "joinchat" or parts[0].startswith("+"):
+                    return f"https://t.me/{path}"
+                # 含消息 ID 的深链接 t.me/username/123456 → t.me/username
+                if len(parts) >= 2 and parts[1].isdigit():
+                    return f"https://t.me/{parts[0]}"
                 return f"https://t.me/{path}"
         return value
 
@@ -2171,10 +2229,19 @@ class GroupMessageTaskWorker:
                 permission = await inspect_group_send_permission(client, target)
                 if permission.get("known") and permission.get("can_send_messages") is False:
                     reason = str(permission.get("reason") or "该群当前不可发言")
-                    status = "muted" if permission.get("send_permission_status") == "muted" else "read_only"
-                    await self._update_latest_record_for_group(group["group_link"], account_id, "skipped", reason)
+                    perm_status = permission.get("send_permission_status")
+                    status = "muted" if perm_status == "muted" else "read_only"
+                    await self._update_latest_record_for_group(group["group_link"], account_id, "skipped", f"群不可发言：{reason}（已自动跳过该群后续发送）")
                     await _update_binding(self.task_id, group["group_link"], account_id, status=status, in_group=False, reason=reason)
-                    await _log_event("warning", "group_message_send_permission_blocked", f"账号 {account_id} 加群前检测到 {group['group_name']} 不可发言：{reason}", {"task_id": self.task_id, "account_id": account_id, "group_link": group["group_link"], "permission": permission})
+                    # 同步标记到资源库
+                    availability = "muted" if perm_status == "muted" else ("read_only" if perm_status == "channel" else "muted")
+                    await mark_tg_resource_availability(group["group_link"], availability, reason=reason, account_id=account_id)
+                    await _log_event(
+                        "warning",
+                        "group_message_send_permission_blocked",
+                        f"⏭️ 账号 {account_id} 加群前检测到 {group['group_name']} 不可发言：{reason}（群已自动标记为不可用）",
+                        {"task_id": self.task_id, "account_id": account_id, "group_link": group["group_link"], "permission": permission, "marked_availability": availability},
+                    )
                     return None
                 entity = await TaskWorker(self.task_id, self.manager)._join_group(client, target)
                 await _record_action(account_id, "join")
@@ -2183,33 +2250,114 @@ class GroupMessageTaskWorker:
             entity = await client.get_entity(target)
             await _update_binding(self.task_id, group["group_link"], account_id, status="in_group", in_group=True)
             return entity
+        except PendingApprovalError as exc:
+            # 加群申请已提交，等待审批通过 → 标为 skipped 而非 failed
+            friendly = "加群申请已提交，等待管理员审批通过后将自动重试"
+            await self._update_latest_record_for_group(group["group_link"], account_id, "skipped", friendly)
+            await _update_binding(self.task_id, group["group_link"], account_id, status="pending_approval", in_group=False, reason=friendly)
+            await _log_event(
+                "info",
+                "group_message_join_pending_approval",
+                f"⏳ 账号 {account_id} 加入群 {group['group_name']} 需要管理员审批，申请已提交（不计为失败）",
+                {"task_id": self.task_id, "account_id": account_id, "group_link": group["group_link"]},
+            )
+            return None
         except Exception as exc:
-            reason = str(exc).strip() or type(exc).__name__
-            status = "skipped" if strategy == "skip" else "failed"
-            await self._update_latest_record_for_group(group["group_link"], account_id, status, reason)
-            await _update_binding(self.task_id, group["group_link"], account_id, status="exception", in_group=False, reason=reason)
-            await _log_event("warning" if strategy == "skip" else "error", "group_message_resolve_group_failed", f"账号 {account_id} 准备群 {group['group_name']} 失败：{reason}", {"task_id": self.task_id, "account_id": account_id, "group_link": group["group_link"], "strategy": strategy})
+            reason_raw = str(exc).strip() or type(exc).__name__
+            analysis = analyze_send_error(reason_raw, type(exc).__name__)
+            friendly = analysis.friendly_message
+            # 群级问题：标记到资源库，避免下次再选
+            if analysis.mark_group_unavailable:
+                await mark_tg_resource_availability(
+                    group["group_link"], analysis.mark_group_unavailable,
+                    reason=friendly, account_id=account_id,
+                )
+            # 账号冻结：反馈到账号库
+            if analysis.mark_account_frozen:
+                await _mark_account_frozen_from_error(account_id, reason_raw, source="group_message_resolve")
+            record_status = analysis.record_status if strategy == "auto_join" else ("skipped" if strategy == "skip" else "failed")
+            await self._update_latest_record_for_group(group["group_link"], account_id, record_status, friendly)
+            binding_status = "muted" if analysis.category == CATEGORY_GROUP_FORBIDDEN else ("not_found" if analysis.category in (CATEGORY_GROUP_NOT_FOUND, CATEGORY_GROUP_INVALID_LINK) else "exception")
+            await _update_binding(self.task_id, group["group_link"], account_id, status=binding_status, in_group=False, reason=friendly)
+            log_level = "warning" if record_status == "skipped" else "error"
+            await _log_event(
+                log_level,
+                "group_message_resolve_group_failed",
+                f"❌ 账号 {account_id} 准备群 {group['group_name']} 失败：{friendly}（原始：{reason_raw[:120]}）",
+                {
+                    "task_id": self.task_id,
+                    "account_id": account_id,
+                    "group_link": group["group_link"],
+                    "strategy": strategy,
+                    "error_category": analysis.category,
+                    "raw_error": reason_raw[:500],
+                    "marked_group_unavailable": analysis.mark_group_unavailable,
+                    "marked_account_frozen": analysis.mark_account_frozen,
+                },
+            )
             return None
 
     async def _handle_send_failure(self, config: dict, record_id: int, account_id: int, error_text: str, *, group: dict | None = None, cooldown_seconds: int = 0) -> None:
         self._consecutive_failures[account_id] = self._consecutive_failures.get(account_id, 0) + 1
-        upper = error_text.upper()
-        if "FLOOD_WAIT" in upper or "FLOODWAIT" in upper:
+        analysis = analyze_send_error(error_text)
+
+        # ─── FloodWait：保留原速率限制策略 ───
+        if analysis.category == CATEGORY_FLOODWAIT:
             strategy = str(config.get("floodwait_strategy") or "respect")
             if strategy == "pause_task":
-                await self._update_record(record_id, "failed", error_text)
+                await self._update_record(record_id, "failed", analysis.friendly_message)
                 await self.stop(final_status="paused")
                 return
             if strategy == "skip":
-                await self._update_record(record_id, "skipped", error_text)
+                await self._update_record(record_id, "skipped", analysis.friendly_message)
                 return
             await self._release_record(record_id, error_text, cooldown_seconds or self._parse_floodwait_seconds(error_text) or int(config.get("retry_interval") or 60))
             return
+
+        # ─── 群级错误：标记群为不可用，避免重试 ───
+        if analysis.mark_group_unavailable and group:
+            await mark_tg_resource_availability(
+                group["group_link"], analysis.mark_group_unavailable,
+                reason=analysis.friendly_message, account_id=account_id,
+            )
+            await _update_binding(
+                self.task_id, group["group_link"], account_id,
+                status=("muted" if analysis.category == CATEGORY_GROUP_FORBIDDEN else
+                       "paid_only" if analysis.category == CATEGORY_GROUP_PAID else
+                       "not_found" if analysis.category in (CATEGORY_GROUP_NOT_FOUND, CATEGORY_GROUP_INVALID_LINK) else "exception"),
+                in_group=True if analysis.category == CATEGORY_GROUP_FORBIDDEN else False,
+                reason=analysis.friendly_message[:500],
+            )
+            await self._update_record(record_id, analysis.record_status, analysis.friendly_message)
+            await _log_event(
+                "warning",
+                f"group_message_send_{analysis.category}",
+                f"⏭️ 账号 {account_id} 在 {group['group_name']} 发送失败并跳过：{analysis.friendly_message}",
+                {
+                    "task_id": self.task_id,
+                    "account_id": account_id,
+                    "group_link": group["group_link"],
+                    "error_category": analysis.category,
+                    "raw_error": (error_text or "")[:500],
+                    "marked_availability": analysis.mark_group_unavailable,
+                },
+            )
+            return
+
+        # ─── 账号冻结：反馈账号库并停止派单 ───
+        if analysis.mark_account_frozen:
+            await _mark_account_frozen_from_error(account_id, error_text, source="group_message_send")
+            await self._update_record(record_id, "failed", analysis.friendly_message)
+            if group:
+                await _update_binding(self.task_id, group["group_link"], account_id, status="exception", in_group=False, reason=analysis.friendly_message[:500])
+            return
+
+        # ─── 其他失败：保留原逻辑 ───
         if self._consecutive_failures[account_id] >= int(config.get("consecutive_fail_threshold") or 3):
             await _log_event("warning", "group_message_account_consecutive_failures", f"账号 {account_id} 连续失败达到阈值", {"task_id": self.task_id, "account_id": account_id, "threshold": int(config.get("consecutive_fail_threshold") or 3)})
-        await self._update_record(record_id, "failed", error_text)
+        await self._update_record(record_id, "failed", analysis.friendly_message)
         if group:
-            await _update_binding(self.task_id, group["group_link"], account_id, status="exception", in_group=False, reason=error_text[:500])
+            await _update_binding(self.task_id, group["group_link"], account_id, status="exception", in_group=False, reason=analysis.friendly_message[:500])
 
     async def _update_record(self, record_id: int, status: str, error_message: str, *, tg_message_id: str = "", sent: bool = False) -> None:
         async with aiosqlite.connect(DB_PATH) as db:

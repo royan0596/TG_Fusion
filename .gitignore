@@ -26,6 +26,8 @@
 !/frontend/src/main.tsx
 !/frontend/src/styles.css
 !/frontend/src/task-dialog-shell.tsx
+!/frontend/src/group-message-task-dialog.tsx
+!/frontend/src/active-user-collect-task-dialog.tsx
 !/frontend/src/vite-env.d.ts
 !/frontend/src/assets/
 
@@ -37,6 +39,8 @@
 !/backend/app/api.py
 !/backend/app/task_runtime.py
 !/backend/app/license_state.py
+!/backend/app/verification_handler.py
+!/backend/app/send_error_analyzer.py
 
 !/cloudflare/
 /cloudflare/*

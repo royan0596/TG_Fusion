@@ -6573,6 +6573,60 @@ def _availability_from_send_permission(permission: dict | None, *, fallback: str
     return fallback
 
 
+async def mark_tg_resource_availability(raw_link: str, availability: str, *, reason: str = "", account_id: int | None = None) -> bool:
+    """
+    标记 tg_resources 表中某群的 availability（如 'muted' / 'paid_only' / 'not_found' 等）。
+    用于在群发任务发送失败时，将群标记为不可用以便下次过滤。
+
+    Args:
+        raw_link: 原始群链接
+        availability: 可用性标记值（参考 send_error_analyzer.AVAILABILITY_*）
+        reason: 标记原因（写入 note 字段）
+        account_id: 触发标记的账号 ID
+
+    Returns:
+        bool: 是否成功更新（False 表示资源库中没有该群记录）
+    """
+    if not raw_link or not availability:
+        return False
+    normalized_link = _normalize_group_link(raw_link)
+    if not normalized_link:
+        return False
+    note_suffix = f"[自动标记: {reason[:200]}]" if reason else "[自动标记]"
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            """
+            UPDATE tg_resources
+            SET availability = ?,
+                can_send_messages = CASE WHEN ? = 'can_send' THEN 1 ELSE 0 END,
+                note = CASE
+                    WHEN note = '' THEN ?
+                    WHEN instr(note, ?) > 0 THEN note
+                    ELSE note || ' ' || ?
+                END,
+                last_checked_at = CURRENT_TIMESTAMP,
+                last_checked_by_account_id = COALESCE(?, last_checked_by_account_id),
+                updated_at = CURRENT_TIMESTAMP
+            WHERE link = ? OR display_link = ? OR lower(replace(replace(replace(display_link, 'https://t.me/', ''), 'http://t.me/', ''), '@', '')) = ?
+            """,
+            (
+                availability,
+                availability,
+                note_suffix,
+                note_suffix,
+                note_suffix,
+                account_id,
+                normalized_link,
+                raw_link,
+                normalized_link,
+            ),
+        )
+        rows_changed = cursor.rowcount or 0
+        await cursor.close()
+        await db.commit()
+    return rows_changed > 0
+
+
 async def _update_tg_resource_probe_status(db: aiosqlite.Connection, raw_link: str, snapshot: dict, account_id: int | None) -> None:
     normalized_link = _normalize_group_link(raw_link)
     availability = _availability_from_send_permission(snapshot)

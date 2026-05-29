@@ -422,7 +422,7 @@ export function TgResourcesView({ apiBase, accounts, onShowFeedback }: { apiBase
           <Input placeholder="搜索链接/名称/语言" value={search} onChange={(_, data) => setSearch(data.value)} />
           <Select value={kindFilter} onChange={(_, data) => setKindFilter(data.value)}><option value="">全部类型</option><option value="group">群</option><option value="channel">频道</option><option value="other">其它</option></Select>
           <Select value={categoryFilter} onChange={(_, data) => setCategoryFilter(data.value)}><option value="">全部分类</option>{categories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}</Select>
-          <Select value={availabilityFilter} onChange={(_, data) => setAvailabilityFilter(data.value)}><option value="">全部状态</option><option value="unknown">未知</option><option value="accessible">可访问</option><option value="can_send">可发言</option><option value="muted">禁言</option><option value="read_only">只读</option><option value="not_found">不可访问</option></Select>
+          <Select value={availabilityFilter} onChange={(_, data) => setAvailabilityFilter(data.value)}><option value="">全部状态</option><option value="unknown">未知</option><option value="accessible">可访问</option><option value="can_send">可发言</option><option value="muted">禁言</option><option value="read_only">只读</option><option value="paid_only">付费群</option><option value="not_found">不可访问</option><option value="invalid">链接错误</option></Select>
           <Button onClick={() => void loadAll()}>应用筛选</Button>
         </div>
       </div>
@@ -525,7 +525,14 @@ function formatPermissionSuffix(status?: string, slowModeSeconds?: number) {
 }
 
 function renderAvailability(value: string, slowModeSeconds?: number) {
-  const label = value === "can_send" ? (slowModeSeconds ? `可发言 ${slowModeSeconds}s` : "可发言") : value === "muted" ? "禁言" : value === "read_only" ? "只读" : value === "accessible" ? "可访问" : value === "not_found" ? "不可访问" : value || "未知";
+  const label = value === "can_send" ? (slowModeSeconds ? `可发言 ${slowModeSeconds}s` : "可发言")
+    : value === "muted" ? "禁言"
+    : value === "read_only" ? "只读"
+    : value === "paid_only" ? "付费群"
+    : value === "accessible" ? "可访问"
+    : value === "not_found" ? "不可访问"
+    : value === "invalid" ? "链接错误"
+    : value || "未知";
   return <span className={`availability-pill ${value || "unknown"}`}>{label}</span>;
 }
 
