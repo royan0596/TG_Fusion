@@ -3426,15 +3426,43 @@ function ProxiesView({ proxies, proxySubscriptions, selectedProxyIds, onAdd, onB
 
 function LogsView({ logs, onClear, onRefresh }: { logs: LogRow[]; onClear: () => void; onRefresh: () => void }) {
   const [levelFilter, setLevelFilter] = useState("all");
+  const [eventFilter, setEventFilter] = useState("all");
   const levels = Array.from(new Set(logs.map((row) => row.level.toLowerCase()).filter(Boolean))).sort();
-  const visibleLogs = levelFilter === "all" ? logs : logs.filter((row) => row.level.toLowerCase() === levelFilter);
+  const visibleLogs = logs.filter((row) => {
+    if (levelFilter !== "all" && row.level.toLowerCase() !== levelFilter) return false;
+    if (eventFilter === "verification" && !row.event_type.startsWith("verification_")) return false;
+    return true;
+  });
+  
+  // 验证相关事件的中文标签映射
+  const EVENT_LABELS: Record<string, string> = {
+    verification_not_detected: "🔓 未检测到验证",
+    verification_detected: "🔐 检测到验证",
+    verification_channel_follow_success: "✅ 频道关注验证成功",
+    verification_channel_follow_failed: "⚠️ 频道关注验证失败",
+    verification_button_quiz_auto: "🤖 AI 自动回答按钮验证",
+    verification_text_answer_auto: "🤖 AI 自动回答文字验证",
+    verification_needs_manual: "👤 需要人工验证",
+    verification_complex: "⚠️ 复杂验证待处理",
+    verification_pushed_to_chat: "📬 验证已推送聊天",
+    verification_handler_error: "❌ 验证处理异常",
+  };
+  
+  const renderEventCell = (row: LogRow) => {
+    const label = EVENT_LABELS[row.event_type];
+    if (label) {
+      return <span title={row.event_type}>{label}</span>;
+    }
+    return row.event_type;
+  };
+  
   const columns: TableColumnDefinition<LogRow>[] = [
     createTableColumn<LogRow>({ columnId: "time", renderHeaderCell: () => "时间", renderCell: (row) => <span style={{ fontWeight: 400 }}>{row.created_at}</span> }),
     createTableColumn<LogRow>({ columnId: "level", renderHeaderCell: () => "级别", renderCell: (row) => row.level.toUpperCase() }),
-    createTableColumn<LogRow>({ columnId: "event", renderHeaderCell: () => "事件", renderCell: (row) => row.event_type }),
+    createTableColumn<LogRow>({ columnId: "event", renderHeaderCell: () => "事件", renderCell: renderEventCell }),
     createTableColumn<LogRow>({ columnId: "message", renderHeaderCell: () => "执行详情", renderCell: (row) => row.message || row.details || "-" }),
   ];
-  return <section className="panel table-panel"><div className="table-toolbar"><div><h2>系统运行日志</h2><p>集中记录任务、账号连接、队列发送、风控和异常事件，用于观察内部执行情况。</p></div><div className="hero-actions"><select className="log-level-filter" value={levelFilter} onChange={(event) => setLevelFilter(event.target.value)}><option value="all">全部级别</option>{levels.map((level) => <option key={level} value={level}>{level.toUpperCase()}</option>)}</select><Button onClick={onClear}>清空日志</Button><Button onClick={onRefresh}>刷新</Button></div></div><ResponsiveGrid className="logs-grid-wrap" items={visibleLogs} columns={columns} getRowId={(row) => row.id} emptyText="暂无系统运行日志。" /></section>;
+  return <section className="panel table-panel"><div className="table-toolbar"><div><h2>系统运行日志</h2><p>集中记录任务、账号连接、队列发送、风控、群验证和异常事件，用于观察内部执行情况。</p></div><div className="hero-actions"><select className="log-level-filter" value={eventFilter} onChange={(event) => setEventFilter(event.target.value)}><option value="all">全部事件</option><option value="verification">🔐 群验证事件</option></select><select className="log-level-filter" value={levelFilter} onChange={(event) => setLevelFilter(event.target.value)}><option value="all">全部级别</option>{levels.map((level) => <option key={level} value={level}>{level.toUpperCase()}</option>)}</select><Button onClick={onClear}>清空日志</Button><Button onClick={onRefresh}>刷新</Button></div></div><ResponsiveGrid className="logs-grid-wrap" items={visibleLogs} columns={columns} getRowId={(row) => row.id} emptyText="暂无系统运行日志。" /></section>;
 }
 
 function RiskView({ templates, onAdd, onCopy, onDelete, onEdit }: { templates: RiskRow[]; onAdd: () => void; onCopy: (key: string) => void; onDelete: (key: string) => void; onEdit: (item: RiskRow) => void }) {

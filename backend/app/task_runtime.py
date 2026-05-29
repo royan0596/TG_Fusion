@@ -1712,22 +1712,37 @@ class TaskWorker:
                 await _log_event(
                     "info",
                     "verification_not_detected",
-                    f"账号 {account_id} 加入群 {group_link} 未检测到验证",
+                    f"账号 {account_id} 加入群 {group_link} 未检测到验证，可正常使用",
                     {"task_id": self.task_id, "account_id": account_id, "group_link": group_link}
                 )
                 return entity
             
+            # 截取问题文本预览（用于日志显示）
+            question_preview = verification.question[:100].replace("\n", " ") if verification.question else ""
+            
             # 记录检测到验证
+            type_label_map = {
+                "channel_follow": "频道关注",
+                "button_quiz": "按钮问答",
+                "text_answer": "文字回答",
+                "captcha": "图片验证码",
+                "complex": "复杂验证",
+            }
+            type_label = type_label_map.get(verification.type.value, verification.type.value)
+            
             await _log_event(
                 "info",
                 "verification_detected",
-                f"账号 {account_id} 加入群 {group_link} 检测到验证：{verification.type.value}",
+                f"账号 {account_id} 在群 {group_link} 检测到【{type_label}】验证 | 问题：{question_preview}",
                 {
                     "task_id": self.task_id,
                     "account_id": account_id,
                     "group_link": group_link,
                     "verification_type": verification.type.value,
-                    "question": verification.question[:200]
+                    "verification_type_label": type_label,
+                    "question": verification.question[:500],
+                    "buttons_count": len(verification.buttons) if verification.buttons else 0,
+                    "channel_links": verification.channel_links if verification.channel_links else []
                 }
             )
             
@@ -1737,11 +1752,17 @@ class TaskWorker:
                 success = await handler.handle(client, verification)
                 
                 if success:
+                    channels_text = ", ".join(verification.channel_links) if verification.channel_links else "未知"
                     await _log_event(
                         "info",
                         "verification_channel_follow_success",
-                        f"账号 {account_id} 自动完成频道关注验证",
-                        {"task_id": self.task_id, "account_id": account_id, "group_link": group_link}
+                        f"✅ 账号 {account_id} 自动完成频道关注验证 | 已关注：{channels_text} | 群：{group_link}",
+                        {
+                            "task_id": self.task_id,
+                            "account_id": account_id,
+                            "group_link": group_link,
+                            "followed_channels": verification.channel_links,
+                        }
                     )
                     await record_verification(
                         self.task_id, account_id, group_link,
@@ -1751,6 +1772,12 @@ class TaskWorker:
                     return entity
                 else:
                     # 频道关注失败，推送到聊天界面
+                    await _log_event(
+                        "warning",
+                        "verification_channel_follow_failed",
+                        f"⚠️ 账号 {account_id} 频道关注验证自动处理失败，已推送到聊天界面 | 群：{group_link}",
+                        {"task_id": self.task_id, "account_id": account_id, "group_link": group_link}
+                    )
                     await self._push_verification_to_chat_interface(
                         account_id, group_link, verification
                     )
@@ -1761,24 +1788,29 @@ class TaskWorker:
                 handler = ButtonQuizHandler()
                 result = await handler.handle(client, verification, ai_confidence_threshold=0.7)
                 
-                if result.get("success") and result.get("confidence", 0) >= 0.7:
+                ai_answer = result.get("answer", "")
+                ai_confidence = result.get("confidence", 0)
+                
+                if result.get("success") and ai_confidence >= 0.7:
                     # AI 高置信度，自动处理成功
                     await _log_event(
                         "info",
                         "verification_button_quiz_auto",
-                        f"账号 {account_id} AI 自动回答问答验证（置信度：{result['confidence']:.2f}）",
+                        f"🤖 账号 {account_id} AI 自动回答按钮验证 | 问题：{question_preview} | AI答案：{ai_answer} | 置信度：{ai_confidence:.2f}",
                         {
                             "task_id": self.task_id,
                             "account_id": account_id,
                             "group_link": group_link,
-                            "confidence": result["confidence"],
-                            "answer": result.get("answer", "")
+                            "question": verification.question[:500],
+                            "ai_answer": ai_answer,
+                            "confidence": ai_confidence,
+                            "all_options": [b.get("text", "") for b in verification.buttons] if verification.buttons else []
                         }
                     )
                     await record_verification(
                         self.task_id, account_id, group_link,
                         verification.type.value, verification.question,
-                        result.get("answer", ""), result.get("confidence", 0),
+                        ai_answer, ai_confidence,
                         "ai", True
                     )
                     return entity
@@ -1787,12 +1819,15 @@ class TaskWorker:
                     await _log_event(
                         "info",
                         "verification_needs_manual",
-                        f"账号 {account_id} 验证需要人工处理（AI 置信度：{result.get('confidence', 0):.2f}）",
+                        f"👤 账号 {account_id} 按钮验证需要人工处理 | 问题：{question_preview} | AI 置信度：{ai_confidence:.2f}（低于阈值 0.7）| 已推送到聊天界面",
                         {
                             "task_id": self.task_id,
                             "account_id": account_id,
                             "group_link": group_link,
-                            "confidence": result.get("confidence", 0)
+                            "question": verification.question[:500],
+                            "ai_answer": ai_answer,
+                            "confidence": ai_confidence,
+                            "all_options": [b.get("text", "") for b in verification.buttons] if verification.buttons else []
                         }
                     )
                     await self._push_verification_to_chat_interface(
@@ -1808,29 +1843,46 @@ class TaskWorker:
                     ai_confidence_threshold=0.7
                 )
                 
-                if result.get("success") and result.get("confidence", 0) >= 0.7:
+                ai_answer = result.get("answer", "")
+                ai_confidence = result.get("confidence", 0)
+                
+                if result.get("success") and ai_confidence >= 0.7:
                     # AI 高置信度，自动处理成功
                     await _log_event(
                         "info",
                         "verification_text_answer_auto",
-                        f"账号 {account_id} AI 自动回答文字验证（置信度：{result['confidence']:.2f}）",
+                        f"🤖 账号 {account_id} AI 自动回答文字验证 | 问题：{question_preview} | AI答案：{ai_answer} | 置信度：{ai_confidence:.2f}",
                         {
                             "task_id": self.task_id,
                             "account_id": account_id,
                             "group_link": group_link,
-                            "confidence": result["confidence"],
-                            "answer": result.get("answer", "")
+                            "question": verification.question[:500],
+                            "ai_answer": ai_answer,
+                            "confidence": ai_confidence,
                         }
                     )
                     await record_verification(
                         self.task_id, account_id, group_link,
                         verification.type.value, verification.question,
-                        result.get("answer", ""), result.get("confidence", 0),
+                        ai_answer, ai_confidence,
                         "ai", True
                     )
                     return entity
                 else:
                     # 置信度低或失败，推送到聊天界面
+                    await _log_event(
+                        "info",
+                        "verification_needs_manual",
+                        f"👤 账号 {account_id} 文字验证需要人工处理 | 问题：{question_preview} | AI 置信度：{ai_confidence:.2f}（低于阈值 0.7）| 已推送到聊天界面",
+                        {
+                            "task_id": self.task_id,
+                            "account_id": account_id,
+                            "group_link": group_link,
+                            "question": verification.question[:500],
+                            "ai_answer": ai_answer,
+                            "confidence": ai_confidence,
+                        }
+                    )
                     await self._push_verification_to_chat_interface(
                         account_id, group_link, verification
                     )
@@ -1841,8 +1893,13 @@ class TaskWorker:
                 await _log_event(
                     "warning",
                     "verification_complex",
-                    f"账号 {account_id} 遇到复杂验证，需要人工处理",
-                    {"task_id": self.task_id, "account_id": account_id, "group_link": group_link}
+                    f"⚠️ 账号 {account_id} 遇到复杂验证，需要人工处理 | 问题：{question_preview} | 群：{group_link}",
+                    {
+                        "task_id": self.task_id,
+                        "account_id": account_id,
+                        "group_link": group_link,
+                        "question": verification.question[:500]
+                    }
                 )
                 await self._push_verification_to_chat_interface(
                     account_id, group_link, verification
