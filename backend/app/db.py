@@ -582,6 +582,26 @@ CREATE TABLE IF NOT EXISTS active_user_collect_task_configs (
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS verification_records (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER NOT NULL,
+    account_id INTEGER NOT NULL,
+    group_link TEXT NOT NULL DEFAULT '',
+    verification_type TEXT NOT NULL DEFAULT '',
+    question_text TEXT NOT NULL DEFAULT '',
+    ai_answer TEXT NOT NULL DEFAULT '',
+    ai_confidence REAL NOT NULL DEFAULT 0.0,
+    handled_by TEXT NOT NULL DEFAULT '',
+    success INTEGER NOT NULL DEFAULT 0,
+    error_message TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    completed_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_verification_records_task ON verification_records(task_id);
+CREATE INDEX IF NOT EXISTS idx_verification_records_account ON verification_records(account_id);
+CREATE INDEX IF NOT EXISTS idx_verification_records_type ON verification_records(verification_type);
 """
 
 DEFAULT_RISK_TEMPLATES = [
@@ -861,9 +881,19 @@ async def initialize_database() -> None:
         await db.execute("UPDATE conversations SET notifications_enabled = 0")
         if "last_action" not in conversation_columns:
             await db.execute("ALTER TABLE conversations ADD COLUMN last_action TEXT NOT NULL DEFAULT ''")
+        # 验证相关字段
+        if "verification_type" not in conversation_columns:
+            await db.execute("ALTER TABLE conversations ADD COLUMN verification_type TEXT NOT NULL DEFAULT ''")
+        if "verification_data" not in conversation_columns:
+            await db.execute("ALTER TABLE conversations ADD COLUMN verification_data TEXT NOT NULL DEFAULT ''")
+        if "group_link" not in conversation_columns:
+            await db.execute("ALTER TABLE conversations ADD COLUMN group_link TEXT NOT NULL DEFAULT ''")
         message_columns = await _get_columns(db, "conversation_messages")
         if "tg_message_id" not in message_columns:
             await db.execute("ALTER TABLE conversation_messages ADD COLUMN tg_message_id TEXT NOT NULL DEFAULT ''")
+        # 验证按钮字段
+        if "verification_buttons" not in message_columns:
+            await db.execute("ALTER TABLE conversation_messages ADD COLUMN verification_buttons TEXT NOT NULL DEFAULT ''")
         forward_record_columns = await _get_columns(db, "forward_records")
         if "group_name" not in forward_record_columns:
             await db.execute("ALTER TABLE forward_records ADD COLUMN group_name TEXT NOT NULL DEFAULT ''")

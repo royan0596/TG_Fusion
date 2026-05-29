@@ -118,9 +118,9 @@ type TaskRow = TaskDraft & {
   send_skipped_count?: number;
   send_pending_count?: number;
 };
-type TaskConversation = { id: number; task_id: number; task_name: string; target_display_name: string; status: string; reason: string; updated_at: string; hit_keyword: string; source_group_link: string; source_group_name?: string; reply_mode: string; notifications_enabled: boolean; account_id?: number | null; account_phone?: string; account_display_name?: string };
+type TaskConversation = { id: number; task_id: number; task_name: string; target_display_name: string; status: string; reason: string; updated_at: string; hit_keyword: string; source_group_link: string; source_group_name?: string; reply_mode: string; notifications_enabled: boolean; account_id?: number | null; account_phone?: string; account_display_name?: string; verification_type?: string; group_link?: string };
 type ForwardRecord = { id: number; task_id: number; task_name: string; group_name: string; group_link: string; keyword: string; target_name: string; status: string; error_message: string; updated_at: string };
-type TaskMessage = { id: number; conversation_id: number; role: string; text: string; created_at: string };
+type TaskMessage = { id: number; conversation_id: number; role: string; text: string; created_at: string; verification_buttons?: string };
 type AppUpdate = { version: string; downloadAndInstall: (onEvent?: (event: { event: string; data?: { contentLength?: number; chunkLength?: number } }) => void) => Promise<void> };
 type UpdateNotice = { status: "hidden" | "available" | "downloading" | "installing"; version?: string; progress?: number };
 
@@ -2136,13 +2136,39 @@ function TasksConsole({ conversations, forwardRecords, tasks, summary, online, o
     if (!selectedConversation || !canSend) return;
     setMessageSending(true);
     try {
-      await requestJson(`/api/tasks/conversations/${selectedConversation.id}/messages`, { method: "POST", body: JSON.stringify({ text: messageDraft.trim() }) });
+      // 如果是验证会话，使用验证回答 API
+      if (selectedConversation.status === "pending_verification") {
+        await requestJson(`/api/verification/conversations/${selectedConversation.id}/answer`, { method: "POST", body: JSON.stringify({ text: messageDraft.trim() }) });
+      } else {
+        await requestJson(`/api/tasks/conversations/${selectedConversation.id}/messages`, { method: "POST", body: JSON.stringify({ text: messageDraft.trim() }) });
+      }
       await onRefresh();
       const data = await loadJson<{ items: TaskMessage[] }>(`/api/tasks/conversations/${selectedConversation.id}/messages`);
       setMessages(data.items);
       setMessageDraft("");
     } finally {
       setMessageSending(false);
+    }
+  }
+
+  async function handleVerificationButtonClick(conversationId: number, buttonIndex: number) {
+    try {
+      const result = await requestJson<{ ok: boolean; message: string }>(`/api/verification/conversations/${conversationId}/click-button`, {
+        method: "POST",
+        body: JSON.stringify({ button_index: buttonIndex })
+      });
+      
+      if (result.ok) {
+        onShowFeedback("success", result.message || "验证已完成");
+        await onRefresh();
+        const data = await loadJson<{ items: TaskMessage[] }>(`/api/tasks/conversations/${conversationId}/messages`);
+        setMessages(data.items);
+      } else {
+        onShowFeedback("error", result.message || "验证失败");
+      }
+    } catch (exc) {
+      const message = exc instanceof Error && exc.message !== "Failed to fetch" ? exc.message : "后端未响应，验证失败";
+      onShowFeedback("error", message);
     }
   }
 
@@ -2274,7 +2300,49 @@ function TasksConsole({ conversations, forwardRecords, tasks, summary, online, o
             </header>
             <div className="chat-meta-bar"><span className="meta-chip">任务：{selectedConversation?.task_name || "未关联"}</span><span className="meta-chip">聊天账号：{displayConversationAccount(selectedConversation)}</span><span className="meta-chip">更新时间：{selectedConversation?.updated_at || "-"}</span><span className="meta-chip">触发关键词：{selectedConversation?.hit_keyword || "-"}</span><span className="meta-chip">来自群：{displayConversationGroup(selectedConversation)}</span></div>
             <div className="chat-messages" ref={messagesRef}>
-              {messages.length === 0 ? <div className="message-bubble incoming">当前还没有消息。</div> : messages.map((message) => <div className={message.role === "operator" ? "message-bubble outgoing" : message.role === "system" ? "message-bubble system" : "message-bubble incoming"} key={message.id}>{message.text}</div>)}
+              {messages.length === 0 ? <div className="message-bubble incoming">当前还没有消息。</div> : messages.map((message) => {
+                // 验证消息特殊渲染
+                if (message.role === "system" && message.verification_buttons) {
+                  let buttons: Array<{ text: string; data: string }> = [];
+                  try {
+                    buttons = JSON.parse(message.verification_buttons);
+                  } catch {}
+                  
+                  return (
+                    <div className="message-bubble verification" key={message.id}>
+                      <div className="verification-header">🔐 群组验证</div>
+                      <div className="verification-question">{message.text}</div>
+                      {buttons.length > 0 && (
+                        <div className="verification-buttons">
+                          {buttons.map((btn, idx) => (
+                            <button
+                              key={idx}
+                              className="verification-button"
+                              onClick={() => handleVerificationButtonClick(message.conversation_id, idx)}
+                            >
+                              {btn.text}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                }
+                
+                // 普通消息渲染
+                return (
+                  <div 
+                    className={
+                      message.role === "operator" ? "message-bubble outgoing" :
+                      message.role === "system" ? "message-bubble system" :
+                      "message-bubble incoming"
+                    } 
+                    key={message.id}
+                  >
+                    {message.text}
+                  </div>
+                );
+              })}
               {isAiTyping ? <div className="message-bubble typing" key="typing-indicator"><span className="typing-dot" /><span className="typing-dot" /><span className="typing-dot" /></div> : null}
             </div>
             <footer className="chat-input">

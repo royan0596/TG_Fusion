@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 from fastapi import APIRouter
+from fastapi import Request
 from pydantic import BaseModel
+import aiosqlite
+
+from app.db import DB_PATH
 
 from app.db import bulk_import_proxies
 from app.db import bulk_import_tg_resources
@@ -430,6 +434,200 @@ async def change_conversation_notifications(conversation_id: int, payload: Conve
 @router.delete("/tasks/conversations/{conversation_id}")
 async def remove_conversation(conversation_id: int) -> dict:
     return await delete_conversation(conversation_id)
+
+
+@router.post("/verification/conversations/{conversation_id}/click-button")
+async def click_verification_button(conversation_id: int, request: Request) -> dict:
+    """用户在聊天界面点击验证按钮"""
+    import json
+    from app.db import TELEGRAM_CLIENTS
+    
+    data = await request.json()
+    button_index = data.get("button_index")
+    
+    # 1. 获取验证会话信息
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            "SELECT * FROM conversations WHERE id = ?",
+            (conversation_id,)
+        )
+        row = await cursor.fetchone()
+        await cursor.close()
+    
+    if not row:
+        return {"ok": False, "message": "验证会话不存在"}
+    
+    conversation = dict(row)
+    
+    if conversation["status"] != "pending_verification":
+        return {"ok": False, "message": "会话不是待验证状态"}
+    
+    # 2. 解析验证数据
+    try:
+        verification_data = json.loads(conversation["verification_data"] or "{}")
+    except:
+        return {"ok": False, "message": "验证数据解析失败"}
+    
+    buttons = verification_data.get("buttons", [])
+    
+    if button_index >= len(buttons):
+        return {"ok": False, "message": "按钮索引无效"}
+    
+    # 3. 获取 Telegram 客户端并点击按钮
+    account_id = conversation["account_id"]
+    client = TELEGRAM_CLIENTS.get(account_id)
+    
+    if not client:
+        return {"ok": False, "message": "账号客户端未连接"}
+    
+    try:
+        from telethon.tl.functions.messages import GetBotCallbackAnswerRequest
+        
+        button = buttons[button_index]
+        
+        await client(GetBotCallbackAnswerRequest(
+            peer=verification_data["chat_id"],
+            msg_id=int(verification_data["message_id"]),
+            data=button["data"]
+        ))
+        
+        # 4. 更新会话状态
+        async with aiosqlite.connect(DB_PATH) as db:
+            await db.execute(
+                "UPDATE conversations SET status = 'completed', reason = '人工完成验证', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (conversation_id,)
+            )
+            
+            # 5. 添加系统消息
+            await db.execute(
+                "INSERT INTO conversation_messages(conversation_id, role, text) VALUES (?, 'system', ?)",
+                (conversation_id, f"✅ 已点击按钮：{button['text']}")
+            )
+            
+            # 6. 恢复任务绑定
+            await db.execute(
+                """
+                UPDATE task_runtime_bindings 
+                SET status = 'assigned', in_group = 1, exception_reason = '', updated_at = CURRENT_TIMESTAMP
+                WHERE task_id = ? AND group_link = ? AND account_id = ?
+                """,
+                (conversation["task_id"], conversation["group_link"], account_id)
+            )
+            
+            # 7. 记录验证成功
+            await db.execute(
+                """
+                UPDATE verification_records 
+                SET handled_by = 'manual', success = 1, completed_at = CURRENT_TIMESTAMP
+                WHERE task_id = ? AND account_id = ? AND group_link = ? AND success = 0
+                ORDER BY id DESC LIMIT 1
+                """,
+                (conversation["task_id"], account_id, conversation["group_link"])
+            )
+            
+            await db.commit()
+        
+        return {"ok": True, "message": "验证已完成"}
+        
+    except Exception as exc:
+        return {"ok": False, "message": f"点击按钮失败：{str(exc)}"}
+
+
+@router.post("/verification/conversations/{conversation_id}/answer")
+async def answer_verification_text(conversation_id: int, request: Request) -> dict:
+    """用户在聊天界面输入文字回答验证"""
+    import json
+    from app.db import TELEGRAM_CLIENTS
+    
+    data = await request.json()
+    answer_text = data.get("text", "").strip()
+    
+    if not answer_text:
+        return {"ok": False, "message": "回答不能为空"}
+    
+    # 1. 获取验证会话信息
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            "SELECT * FROM conversations WHERE id = ?",
+            (conversation_id,)
+        )
+        row = await cursor.fetchone()
+        await cursor.close()
+    
+    if not row:
+        return {"ok": False, "message": "验证会话不存在"}
+    
+    conversation = dict(row)
+    
+    if conversation["status"] != "pending_verification":
+        return {"ok": False, "message": "会话不是待验证状态"}
+    
+    # 2. 解析验证数据
+    try:
+        verification_data = json.loads(conversation["verification_data"] or "{}")
+    except:
+        return {"ok": False, "message": "验证数据解析失败"}
+    
+    # 3. 获取 Telegram 客户端并发送消息
+    account_id = conversation["account_id"]
+    client = TELEGRAM_CLIENTS.get(account_id)
+    
+    if not client:
+        return {"ok": False, "message": "账号客户端未连接"}
+    
+    try:
+        # 发送回答到群组
+        await client.send_message(
+            verification_data["chat_id"],
+            answer_text
+        )
+        
+        # 4. 添加到会话消息
+        async with aiosqlite.connect(DB_PATH) as db:
+            await db.execute(
+                "INSERT INTO conversation_messages(conversation_id, role, text) VALUES (?, 'operator', ?)",
+                (conversation_id, answer_text)
+            )
+            
+            # 5. 等待验证结果（简单延迟）
+            import asyncio
+            await asyncio.sleep(2)
+            
+            # 6. 更新会话状态
+            await db.execute(
+                "UPDATE conversations SET status = 'completed', reason = '人工完成验证', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (conversation_id,)
+            )
+            
+            # 7. 恢复任务绑定
+            await db.execute(
+                """
+                UPDATE task_runtime_bindings 
+                SET status = 'assigned', in_group = 1, exception_reason = '', updated_at = CURRENT_TIMESTAMP
+                WHERE task_id = ? AND group_link = ? AND account_id = ?
+                """,
+                (conversation["task_id"], conversation["group_link"], account_id)
+            )
+            
+            # 8. 记录验证成功
+            await db.execute(
+                """
+                UPDATE verification_records 
+                SET handled_by = 'manual', success = 1, completed_at = CURRENT_TIMESTAMP
+                WHERE task_id = ? AND account_id = ? AND group_link = ? AND success = 0
+                ORDER BY id DESC LIMIT 1
+                """,
+                (conversation["task_id"], account_id, conversation["group_link"])
+            )
+            
+            await db.commit()
+        
+        return {"ok": True, "message": "回答已发送"}
+        
+    except Exception as exc:
+        return {"ok": False, "message": f"发送回答失败：{str(exc)}"}
 
 
 @router.get("/tasks/forward-records")

@@ -5834,3 +5834,61 @@ button {
 .status-license-chip.status-license-pro { background: #0f6cbd; }
 .status-license-chip.status-license-team { background: #7c3aed; }
 .status-license-chip.status-license-free { background: #5b6471; }
+
+/* ───── Verification Messages ───────────────────────────────────── */
+.message-bubble.verification {
+  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  color: white;
+  padding: 16px;
+  border-radius: 12px;
+  max-width: 80%;
+}
+
+.verification-header {
+  font-weight: 600;
+  margin-bottom: 8px;
+  font-size: 14px;
+  opacity: 0.95;
+}
+
+.verification-question {
+  margin-bottom: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.verification-buttons {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.verification-button {
+  background: rgba(255, 255, 255, 0.2);
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  color: white;
+  padding: 10px 16px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: all 0.2s;
+  font-size: 14px;
+  font-family: inherit;
+  text-align: left;
+}
+
+.verification-button:hover {
+  background: rgba(255, 255, 255, 0.3);
+  transform: translateY(-1px);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+}
+
+.verification-button:active {
+  transform: translateY(0);
+}
+
+.verification-button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
