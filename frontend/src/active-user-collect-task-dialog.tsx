@@ -239,7 +239,7 @@ export function ActiveUserCollectTaskDialog({
     setResourcePickerSelected(new Set());
     setResourcePickerPage(1);
     try {
-      const [resResponse, catResponse] = await Promise.all([fetch(`${apiBase}/api/tg-resources?kind=group&exclude_unavailable=1`), fetch(`${apiBase}/api/tg-resource-categories`)]);
+      const [resResponse, catResponse] = await Promise.all([fetch(`${apiBase}/api/tg-resources/for-sending?kind=group`), fetch(`${apiBase}/api/tg-resource-categories`)]);
       if (resResponse.ok) {
         const data = (await resResponse.json()) as { items: ResourceItem[] };
         const items = data.items || [];

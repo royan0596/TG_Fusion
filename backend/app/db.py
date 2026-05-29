@@ -1267,7 +1267,7 @@ async def bulk_update_tg_resource_category(resource_ids: list[int], category_id:
     return {"ok": updated > 0, "updated": updated}
 
 
-async def fetch_tg_resources(search: str = "", kind: str = "", category_id: int | None = None, availability: str = "") -> list[dict]:
+async def fetch_tg_resources(search: str = "", kind: str = "", category_id: int | None = None, availability: str = "", exclude_unavailable: bool = False) -> list[dict]:
     clauses: list[str] = []
     params: list[object] = []
     if search.strip():
@@ -1287,6 +1287,9 @@ async def fetch_tg_resources(search: str = "", kind: str = "", category_id: int 
     if availability.strip():
         clauses.append("r.availability = ?")
         params.append(availability.strip())
+    if exclude_unavailable:
+        # 已知不能群发的状态：禁言/只读/付费群/不存在/链接错误
+        clauses.append("(r.availability IS NULL OR r.availability NOT IN ('muted', 'read_only', 'paid_only', 'not_found', 'invalid'))")
     where_sql = " WHERE " + " AND ".join(clauses) if clauses else ""
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row

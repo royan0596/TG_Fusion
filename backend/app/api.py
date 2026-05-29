@@ -712,11 +712,29 @@ async def refresh_group_snapshot(payload: TaskGroupRefreshPayload) -> dict:
 
 @router.get("/tg-resources")
 async def list_tg_resources(search: str = "", kind: str = "", category_id: int | None = None, availability: str = "", exclude_unavailable: int = 0) -> dict:
-    items = await fetch_tg_resources(search=search, kind=kind, category_id=category_id, availability=availability)
-    if exclude_unavailable:
-        # 过滤掉已知不可用的群（被禁言/付费/不存在/链接错误）
-        UNAVAILABLE = {"muted", "read_only", "paid_only", "not_found", "invalid"}
-        items = [item for item in items if str(item.get("availability") or "").strip() not in UNAVAILABLE]
+    items = await fetch_tg_resources(
+        search=search,
+        kind=kind,
+        category_id=category_id,
+        availability=availability,
+        exclude_unavailable=bool(exclude_unavailable),
+    )
+    return {"items": items, "total": len(items)}
+
+
+@router.get("/tg-resources/for-sending")
+async def list_tg_resources_for_sending(search: str = "", kind: str = "group", category_id: int | None = None) -> dict:
+    """
+    任务选群专用接口：永远过滤掉已知不可用群（被禁言/只读/付费群/不存在/链接错误），
+    避免前端忘记传 exclude_unavailable 时仍能正确过滤。
+    """
+    items = await fetch_tg_resources(
+        search=search,
+        kind=kind,
+        category_id=category_id,
+        availability="",
+        exclude_unavailable=True,
+    )
     return {"items": items, "total": len(items)}
 
 

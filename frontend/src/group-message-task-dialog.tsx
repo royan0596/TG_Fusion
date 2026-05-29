@@ -744,7 +744,7 @@ export function GroupMessageTaskDialog({
     setResourcePickerPage(1);
     try {
       const [resResponse, catResponse] = await Promise.all([
-        fetch(`${apiBase}/api/tg-resources?kind=group&exclude_unavailable=1`),
+        fetch(`${apiBase}/api/tg-resources/for-sending?kind=group`),
         fetch(`${apiBase}/api/tg-resource-categories`),
       ]);
       if (resResponse.ok) {
