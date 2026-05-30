@@ -1,6 +1,6 @@
 {
   "productName": "星核引擎",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "identifier": "com.starcore.engine",
   "build": {
     "beforeDevCommand": "npm --prefix frontend run dev",

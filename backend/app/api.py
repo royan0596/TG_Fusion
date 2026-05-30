@@ -117,16 +117,36 @@ from app.db import batch_delete_contacts
 from app.db import batch_promote_contacts
 from app.db import fetch_contact_stats
 from app.db import fetch_license_state
+from app.db import _check_account_risk
 from app.db import activate_license_key
 from app.db import refresh_license_state
 from app.db import deactivate_license_state
+from app.db import save_group_profile
+from app.db import fetch_group_profile
+from app.db import clear_group_profiles
 from app.ai_preview import AiQuotaError
 from app.ai_preview import generate_first_reply_preview
 from app.ai_preview import generate_group_message_preview
 from app.ai_preview import test_ai_settings
+from app.ai_preview import analyze_group_profile
 
 
 router = APIRouter(prefix="/api")
+
+
+async def _check_group_reply_risk(account_id: int, group_link: str) -> dict:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        return await _check_account_risk(db, account_id, "group_msg_passive", target_key=group_link)
+
+
+async def _record_group_reply_action(account_id: int, group_link: str) -> None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT INTO action_counters(account_id, kind, target_key) VALUES (?, 'gmsg', ?)",
+            (account_id, str(group_link or "").strip()),
+        )
+        await db.commit()
 
 
 class SettingsPayload(BaseModel):
@@ -260,6 +280,7 @@ class RiskTemplatePayload(BaseModel):
     join_day: int = 0
     gmsg_hour: int = 0
     gmsg_day: int = 0
+    cross_group_message_interval_seconds: int = 0
     passive_reply_unlimited: bool = False
     note: str = ""
     color: str = "#0F6CBD"
@@ -436,6 +457,19 @@ async def remove_conversation(conversation_id: int) -> dict:
     return await delete_conversation(conversation_id)
 
 
+@router.delete("/tasks/conversations")
+async def clear_all_conversations() -> dict:
+    """清空所有会话"""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("DELETE FROM dm_queue")
+        await db.execute("DELETE FROM conversation_messages")
+        cursor = await db.execute("DELETE FROM conversations")
+        deleted = cursor.rowcount
+        await cursor.close()
+        await db.commit()
+    return {"ok": True, "message": f"已清空 {deleted} 个会话"}
+
+
 @router.post("/verification/conversations/{conversation_id}/click-button")
 async def click_verification_button(conversation_id: int, request: Request) -> dict:
     """用户在聊天界面点击验证按钮"""
@@ -476,6 +510,10 @@ async def click_verification_button(conversation_id: int, request: Request) -> d
     
     # 3. 获取 Telegram 客户端并点击按钮
     account_id = conversation["account_id"]
+    group_link = str(conversation.get("group_link") or conversation.get("source_group_link") or "")
+    risk = await _check_group_reply_risk(account_id, group_link)
+    if not risk.get("allow"):
+        return {"ok": False, "message": str(risk.get("reason") or "风控阻止"), "cooldown_seconds": int(risk.get("cooldown_seconds") or 0)}
     client = TELEGRAM_CLIENTS.get(account_id)
     
     if not client:
@@ -583,6 +621,7 @@ async def answer_verification_text(conversation_id: int, request: Request) -> di
             verification_data["chat_id"],
             answer_text
         )
+        await _record_group_reply_action(account_id, group_link)
         
         # 4. 添加到会话消息
         async with aiosqlite.connect(DB_PATH) as db:
@@ -797,6 +836,79 @@ async def edit_tg_resource_category(category_id: int, payload: TgResourceCategor
 @router.delete("/tg-resource-categories/{category_id}")
 async def remove_tg_resource_category(category_id: int) -> dict:
     return await delete_tg_resource_category(category_id)
+
+
+class GroupProfileAnalyzePayload(BaseModel):
+    group_link: str
+    account_id: int
+
+
+class GroupProfileClearPayload(BaseModel):
+    group_links: list[str]
+
+
+@router.post("/tg-resources/analyze-profile")
+async def analyze_tg_resource_profile(payload: GroupProfileAnalyzePayload) -> dict:
+    """分析群画像并保存到数据库"""
+    from app.db import TELEGRAM_CLIENTS
+    
+    group_link = payload.group_link.strip()
+    account_id = payload.account_id
+    
+    if not group_link:
+        return {"ok": False, "message": "群链接不能为空"}
+    
+    # 获取Telegram客户端
+    client = TELEGRAM_CLIENTS.get(account_id)
+    if not client:
+        return {"ok": False, "message": f"账号 {account_id} 未连接"}
+    
+    try:
+        # 获取群实体
+        entity = await client.get_entity(group_link)
+        group_name = getattr(entity, "title", "") or ""
+        
+        # 获取最近50条消息
+        messages = []
+        async for message in client.iter_messages(entity, limit=50):
+            if message.text and len(message.text.strip()) > 10:
+                messages.append(message.text.strip())
+        
+        if len(messages) < 10:
+            return {"ok": False, "message": "群聊天记录不足（至少需要10条有效消息）"}
+        
+        # 分析群画像
+        profile = await analyze_group_profile(messages, group_name)
+        
+        if not profile.get("style") and not profile.get("summary"):
+            return {"ok": False, "message": "AI分析失败，请稍后重试"}
+        
+        # 保存到数据库
+        result = await save_group_profile(group_link, profile)
+        
+        if result.get("ok"):
+            return {"ok": True, "profile": profile}
+        else:
+            return result
+            
+    except Exception as exc:
+        return {"ok": False, "message": f"分析失败：{str(exc)}"}
+
+
+@router.post("/tg-resources/clear-profiles")
+async def clear_tg_resource_profiles(payload: GroupProfileClearPayload) -> dict:
+    """清空群画像"""
+    return await clear_group_profiles(payload.group_links)
+
+
+@router.get("/tg-resources/profile")
+async def get_tg_resource_profile(group_link: str) -> dict:
+    """获取群画像"""
+    profile = await fetch_group_profile(group_link)
+    if profile:
+        return {"ok": True, "profile": profile}
+    else:
+        return {"ok": False, "message": "未找到群画像"}
 
 
 @router.post("/accounts")

@@ -22,6 +22,13 @@ export type TgResource = {
   source: string;
   created_at: string;
   updated_at: string;
+  profile_style?: string;
+  profile_tone?: string;
+  profile_topics?: string[];
+  profile_ad_tolerance?: string;
+  profile_activity_level?: string;
+  profile_summary?: string;
+  profile_analyzed_at?: string;
 };
 
 export type TgResourceCategory = {

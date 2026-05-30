@@ -205,8 +205,11 @@ CREATE TABLE IF NOT EXISTS action_counters (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     account_id INTEGER NOT NULL,
     kind TEXT NOT NULL,
+    target_key TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE INDEX IF NOT EXISTS idx_action_counters_account_kind_created ON action_counters(account_id, kind, created_at);
 
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
@@ -223,6 +226,7 @@ CREATE TABLE IF NOT EXISTS risk_templates (
     join_day INTEGER NOT NULL DEFAULT 0,
     gmsg_hour INTEGER NOT NULL DEFAULT 0,
     gmsg_day INTEGER NOT NULL DEFAULT 0,
+    cross_group_message_interval_seconds INTEGER NOT NULL DEFAULT 0,
     passive_reply_unlimited INTEGER NOT NULL DEFAULT 0,
     note TEXT NOT NULL DEFAULT '',
     color TEXT NOT NULL DEFAULT '#0F6CBD'
@@ -605,8 +609,8 @@ CREATE INDEX IF NOT EXISTS idx_verification_records_type ON verification_records
 """
 
 DEFAULT_RISK_TEMPLATES = [
-    ("trusted", "稳定账号", 3, 15, 60, 3, 5, 20, 0, "02:00-07:00", "#7C3AED"),
-    ("unlimited", "不受限", 0, 0, 0, 0, 0, 0, 1, "不做频率限制", "#107C10"),
+    ("trusted", "稳定账号", 3, 15, 60, 3, 5, 20, 0, 0, "02:00-07:00", "#7C3AED"),
+    ("unlimited", "不受限", 0, 0, 0, 0, 0, 0, 0, 1, "不做频率限制", "#107C10"),
 ]
 LEGACY_DEFAULT_RISK_KEYS = ("warmup", "observe", "normal", "quarantine")
 
@@ -694,6 +698,8 @@ async def initialize_database() -> None:
             await db.execute("ALTER TABLE tasks ADD COLUMN forward_as_original INTEGER NOT NULL DEFAULT 0")
         if "ai_prompt_enabled" not in task_columns:
             await db.execute("ALTER TABLE tasks ADD COLUMN ai_prompt_enabled INTEGER NOT NULL DEFAULT 0")
+        if "enable_group_profile" not in task_columns:
+            await db.execute("ALTER TABLE tasks ADD COLUMN enable_group_profile INTEGER NOT NULL DEFAULT 0")
         if "ai_followup_enabled" not in task_columns:
             await db.execute("ALTER TABLE tasks ADD COLUMN ai_followup_enabled INTEGER NOT NULL DEFAULT 1")
         if "ai_knowledge_base_source" not in task_columns:
@@ -739,6 +745,7 @@ async def initialize_database() -> None:
             "template_mode": "TEXT NOT NULL DEFAULT 'rotation'",
             "templates": "TEXT NOT NULL DEFAULT '[]'",
             "ai_prompt": "TEXT NOT NULL DEFAULT ''",
+            "enable_group_profile": "INTEGER NOT NULL DEFAULT 0",
             "schedule_mode": "TEXT NOT NULL DEFAULT 'immediate'",
             "scheduled_at": "TEXT NOT NULL DEFAULT ''",
             "recurring_type": "TEXT NOT NULL DEFAULT 'daily'",
@@ -901,12 +908,17 @@ async def initialize_database() -> None:
             await db.execute("ALTER TABLE forward_records ADD COLUMN group_link TEXT NOT NULL DEFAULT ''")
         if "keyword" not in forward_record_columns:
             await db.execute("ALTER TABLE forward_records ADD COLUMN keyword TEXT NOT NULL DEFAULT ''")
+        action_counter_columns = await _get_columns(db, "action_counters")
+        if "target_key" not in action_counter_columns:
+            await db.execute("ALTER TABLE action_counters ADD COLUMN target_key TEXT NOT NULL DEFAULT ''")
         risk_columns = await _get_columns(db, "risk_templates")
         if "dm_interval_seconds" not in risk_columns:
             await db.execute("ALTER TABLE risk_templates ADD COLUMN dm_interval_seconds INTEGER NOT NULL DEFAULT 0")
             await db.execute("UPDATE risk_templates SET dm_interval_seconds = 60 WHERE key = 'trusted' AND dm_interval_seconds = 0")
         if "passive_reply_unlimited" not in risk_columns:
             await db.execute("ALTER TABLE risk_templates ADD COLUMN passive_reply_unlimited INTEGER NOT NULL DEFAULT 0")
+        if "cross_group_message_interval_seconds" not in risk_columns:
+            await db.execute("ALTER TABLE risk_templates ADD COLUMN cross_group_message_interval_seconds INTEGER NOT NULL DEFAULT 0")
         legacy_risk_placeholders = ",".join("?" for _ in LEGACY_DEFAULT_RISK_KEYS)
         await db.execute(
             f"UPDATE account_groups SET risk_policy = 'trusted' WHERE risk_policy IN ({legacy_risk_placeholders})",
@@ -922,6 +934,23 @@ async def initialize_database() -> None:
         category_columns = await _get_columns(db, "tg_resource_categories")
         if "is_system" not in category_columns:
             await db.execute("ALTER TABLE tg_resource_categories ADD COLUMN is_system INTEGER NOT NULL DEFAULT 0")
+        # 群画像字段迁移
+        tg_resources_columns = await _get_columns(db, "tg_resources")
+        if "profile_style" not in tg_resources_columns:
+            await db.execute("ALTER TABLE tg_resources ADD COLUMN profile_style TEXT NOT NULL DEFAULT ''")
+        if "profile_tone" not in tg_resources_columns:
+            await db.execute("ALTER TABLE tg_resources ADD COLUMN profile_tone TEXT NOT NULL DEFAULT ''")
+        if "profile_topics" not in tg_resources_columns:
+            await db.execute("ALTER TABLE tg_resources ADD COLUMN profile_topics TEXT NOT NULL DEFAULT '[]'")
+        if "profile_ad_tolerance" not in tg_resources_columns:
+            await db.execute("ALTER TABLE tg_resources ADD COLUMN profile_ad_tolerance TEXT NOT NULL DEFAULT ''")
+        if "profile_activity_level" not in tg_resources_columns:
+            await db.execute("ALTER TABLE tg_resources ADD COLUMN profile_activity_level TEXT NOT NULL DEFAULT ''")
+        if "profile_summary" not in tg_resources_columns:
+            await db.execute("ALTER TABLE tg_resources ADD COLUMN profile_summary TEXT NOT NULL DEFAULT ''")
+        if "profile_analyzed_at" not in tg_resources_columns:
+            await db.execute("ALTER TABLE tg_resources ADD COLUMN profile_analyzed_at TEXT NOT NULL DEFAULT ''")
+        
         await db.execute(
             "INSERT OR IGNORE INTO tg_resource_categories(name, color, sort_order, note, is_system) VALUES (?, ?, ?, ?, ?)",
             (TG_RESOURCE_SYSTEM_CATEGORY_FROM_TASK, "#0F6CBD", -1, "由任务保存自动收录的群/频道", 1),
@@ -932,8 +961,8 @@ async def initialize_database() -> None:
         )
         await db.executemany(
             """
-            INSERT OR IGNORE INTO risk_templates(key, name, hour, day, dm_interval_seconds, join_day, gmsg_hour, gmsg_day, passive_reply_unlimited, note, color)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT OR IGNORE INTO risk_templates(key, name, hour, day, dm_interval_seconds, join_day, gmsg_hour, gmsg_day, cross_group_message_interval_seconds, passive_reply_unlimited, note, color)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             DEFAULT_RISK_TEMPLATES,
         )
@@ -1374,6 +1403,124 @@ async def bulk_delete_tg_resources(resource_ids: list[int]) -> dict:
         await cursor.close()
         await db.commit()
     return {"ok": deleted > 0, "deleted": deleted}
+
+
+async def save_group_profile(group_link: str, profile: dict) -> dict:
+    """保存群画像到数据库"""
+    normalized_link = _normalize_group_link(group_link)
+    if not normalized_link:
+        return {"ok": False, "message": "无效的群链接"}
+    
+    async with aiosqlite.connect(DB_PATH) as db:
+        # 检查群是否存在
+        cursor = await db.execute("SELECT id FROM tg_resources WHERE link = ?", (normalized_link,))
+        row = await cursor.fetchone()
+        await cursor.close()
+        
+        if not row:
+            return {"ok": False, "message": "群不存在于资料库中"}
+        
+        # 更新群画像
+        now = datetime.now(timezone.utc).isoformat()
+        await db.execute(
+            """UPDATE tg_resources 
+               SET profile_style = ?, 
+                   profile_tone = ?, 
+                   profile_topics = ?, 
+                   profile_ad_tolerance = ?, 
+                   profile_activity_level = ?, 
+                   profile_summary = ?,
+                   profile_analyzed_at = ?,
+                   updated_at = ?
+               WHERE link = ?""",
+            (
+                str(profile.get("style", "")).strip(),
+                str(profile.get("tone", "")).strip(),
+                json.dumps(profile.get("topics", []), ensure_ascii=False),
+                str(profile.get("ad_tolerance", "")).strip(),
+                str(profile.get("activity_level", "")).strip(),
+                str(profile.get("summary", "")).strip(),
+                now,
+                now,
+                normalized_link,
+            )
+        )
+        await db.commit()
+    
+    return {"ok": True}
+
+
+async def fetch_group_profile(group_link: str) -> dict | None:
+    """从数据库读取群画像"""
+    normalized_link = _normalize_group_link(group_link)
+    if not normalized_link:
+        return None
+    
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            """SELECT profile_style, profile_tone, profile_topics, 
+                      profile_ad_tolerance, profile_activity_level, 
+                      profile_summary, profile_analyzed_at
+               FROM tg_resources 
+               WHERE link = ?""",
+            (normalized_link,)
+        )
+        row = await cursor.fetchone()
+        await cursor.close()
+        
+        if not row:
+            return None
+        
+        style, tone, topics_json, ad_tolerance, activity_level, summary, analyzed_at = row
+        
+        # 如果没有画像数据，返回 None
+        if not style and not tone and not summary:
+            return None
+        
+        try:
+            topics = json.loads(topics_json) if topics_json else []
+        except json.JSONDecodeError:
+            topics = []
+        
+        return {
+            "style": style or "",
+            "tone": tone or "",
+            "topics": topics if isinstance(topics, list) else [],
+            "ad_tolerance": ad_tolerance or "",
+            "activity_level": activity_level or "",
+            "summary": summary or "",
+            "analyzed_at": analyzed_at or ""
+        }
+
+
+async def clear_group_profiles(group_links: list[str]) -> dict:
+    """清空指定群的画像"""
+    normalized_links = [_normalize_group_link(link) for link in group_links]
+    normalized_links = [link for link in normalized_links if link]
+    
+    if not normalized_links:
+        return {"ok": False, "message": "没有有效的群链接", "cleared": 0}
+    
+    placeholders = ",".join("?" for _ in normalized_links)
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            f"""UPDATE tg_resources 
+                SET profile_style = '', 
+                    profile_tone = '', 
+                    profile_topics = '[]', 
+                    profile_ad_tolerance = '', 
+                    profile_activity_level = '', 
+                    profile_summary = '',
+                    profile_analyzed_at = '',
+                    updated_at = ?
+                WHERE link IN ({placeholders})""",
+            (datetime.now(timezone.utc).isoformat(), *normalized_links)
+        )
+        cleared = cursor.rowcount
+        await cursor.close()
+        await db.commit()
+    
+    return {"ok": True, "cleared": cleared}
 
 
 def _parse_tg_resource_import_payload(payload: dict) -> list[dict]:
@@ -2525,7 +2672,7 @@ async def _ensure_account_runtime_ready(account_id: int, *, task_id: int | None 
     return {"ok": False, "status": result.get("status") or "connect_failed", "message": result.get("message") or "账号连接失败", "phone": phone}
 
 
-async def _check_account_risk(db: aiosqlite.Connection, account_id: int, action: str) -> dict:
+async def _check_account_risk(db: aiosqlite.Connection, account_id: int, action: str, target_key: str = "") -> dict:
     template = await _resolve_account_risk_template(db, account_id)
     if not template:
         return {"allow": True, "reason": "", "cooldown_seconds": 0}
@@ -2535,6 +2682,7 @@ async def _check_account_risk(db: aiosqlite.Connection, account_id: int, action:
         and int(template.get("join_day") or 0) == 0
         and int(template.get("gmsg_hour") or 0) == 0
         and int(template.get("gmsg_day") or 0) == 0
+        and int(template.get("cross_group_message_interval_seconds") or 0) == 0
         and not bool(template.get("passive_reply_unlimited"))
     ):
         return {"allow": False, "reason": "账号处于隔离/冷启动模板，禁止写操作", "cooldown_seconds": 0}
@@ -2545,11 +2693,14 @@ async def _check_account_risk(db: aiosqlite.Connection, account_id: int, action:
         if action == "dm_passive" and bool(template.get("passive_reply_unlimited")):
             return {"allow": True, "reason": "", "cooldown_seconds": 0}
         return await _check_action_counter(db, account_id, "dm", int(template.get("hour") or 0), int(template.get("day") or 0))
-    if action == "group_msg_passive" and bool(template.get("passive_reply_unlimited")):
-        return {"allow": True, "reason": "", "cooldown_seconds": 0}
     if action == "group_join":
         return await _check_action_counter(db, account_id, "join", 0, int(template.get("join_day") or 0))
     if action in {"group_msg_active", "group_msg_passive"}:
+        cross_group_risk = await _check_cross_group_message_interval(db, account_id, target_key, int(template.get("cross_group_message_interval_seconds") or 0))
+        if not cross_group_risk["allow"]:
+            return cross_group_risk
+        if action == "group_msg_passive" and bool(template.get("passive_reply_unlimited")):
+            return {"allow": True, "reason": "", "cooldown_seconds": 0}
         return await _check_action_counter(db, account_id, "gmsg", int(template.get("gmsg_hour") or 0), int(template.get("gmsg_day") or 0))
     return {"allow": True, "reason": "", "cooldown_seconds": 0}
 
@@ -2571,7 +2722,7 @@ async def _resolve_account_risk_template(db: aiosqlite.Connection, account_id: i
     policy_key = str(row["risk_policy"] or "")
     if not policy_key:
         return None
-    cursor = await db.execute("SELECT key, hour, day, dm_interval_seconds, join_day, gmsg_hour, gmsg_day, passive_reply_unlimited FROM risk_templates WHERE key = ?", (policy_key,))
+    cursor = await db.execute("SELECT key, hour, day, dm_interval_seconds, join_day, gmsg_hour, gmsg_day, cross_group_message_interval_seconds, passive_reply_unlimited FROM risk_templates WHERE key = ?", (policy_key,))
     template = await cursor.fetchone()
     await cursor.close()
     if template:
@@ -2579,8 +2730,8 @@ async def _resolve_account_risk_template(db: aiosqlite.Connection, account_id: i
         item["passive_reply_unlimited"] = bool(item.get("passive_reply_unlimited"))
         return item
     builtin = {
-        "trusted": {"hour": 3, "day": 15, "dm_interval_seconds": 60, "join_day": 3, "gmsg_hour": 5, "gmsg_day": 20, "passive_reply_unlimited": False},
-        "unlimited": {"hour": 0, "day": 0, "dm_interval_seconds": 0, "join_day": 0, "gmsg_hour": 0, "gmsg_day": 0, "passive_reply_unlimited": True},
+        "trusted": {"hour": 3, "day": 15, "dm_interval_seconds": 60, "join_day": 3, "gmsg_hour": 5, "gmsg_day": 20, "cross_group_message_interval_seconds": 0, "passive_reply_unlimited": False},
+        "unlimited": {"hour": 0, "day": 0, "dm_interval_seconds": 0, "join_day": 0, "gmsg_hour": 0, "gmsg_day": 0, "cross_group_message_interval_seconds": 0, "passive_reply_unlimited": True},
     }
     return builtin.get(policy_key, builtin["trusted"])
 
@@ -2600,6 +2751,34 @@ async def _check_action_interval(db: aiosqlite.Connection, account_id: int, kind
     remaining = max(0, min_interval_seconds - int(elapsed or 0))
     if remaining > 0:
         return {"allow": False, "reason": f"{kind} 发送间隔未满足，还需等待 {remaining} 秒", "cooldown_seconds": remaining}
+    return {"allow": True, "reason": "", "cooldown_seconds": 0}
+
+
+async def _check_cross_group_message_interval(db: aiosqlite.Connection, account_id: int, target_key: str, min_interval_seconds: int) -> dict:
+    current_target = str(target_key or "").strip()
+    if min_interval_seconds <= 0 or not current_target:
+        return {"allow": True, "reason": "", "cooldown_seconds": 0}
+    cursor = await db.execute(
+        """
+        SELECT target_key, CAST(strftime('%s', 'now') - strftime('%s', created_at) AS INTEGER) AS elapsed
+        FROM action_counters
+        WHERE account_id = ? AND kind = 'gmsg' AND target_key <> ''
+        ORDER BY created_at DESC, id DESC
+        LIMIT 1
+        """,
+        (account_id,),
+    )
+    row = await cursor.fetchone()
+    await cursor.close()
+    if not row:
+        return {"allow": True, "reason": "", "cooldown_seconds": 0}
+    last_target = str(row["target_key"] if hasattr(row, "keys") else row[0] or "").strip()
+    if not last_target or last_target == current_target:
+        return {"allow": True, "reason": "", "cooldown_seconds": 0}
+    elapsed = row["elapsed"] if hasattr(row, "keys") else row[1]
+    remaining = max(0, min_interval_seconds - int(elapsed or 0))
+    if remaining > 0:
+        return {"allow": False, "reason": f"跨群发言时间间隔未满足，还需等待 {remaining} 秒", "cooldown_seconds": remaining}
     return {"allow": True, "reason": "", "cooldown_seconds": 0}
 
 
@@ -4963,7 +5142,7 @@ async def fetch_risk_templates() -> list[dict]:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             """
-            SELECT key, name, hour, day, dm_interval_seconds, join_day, gmsg_hour, gmsg_day, passive_reply_unlimited, note, color
+            SELECT key, name, hour, day, dm_interval_seconds, join_day, gmsg_hour, gmsg_day, cross_group_message_interval_seconds, passive_reply_unlimited, note, color
             FROM risk_templates
             ORDER BY rowid ASC
             """
@@ -4973,7 +5152,7 @@ async def fetch_risk_templates() -> list[dict]:
     return [dict(row) for row in rows]
 
 
-def _risk_payload(payload: dict) -> tuple[str, int, int, int, int, int, int, int, str, str]:
+def _risk_payload(payload: dict) -> tuple[str, int, int, int, int, int, int, int, int, str, str]:
     return (
         str(payload.get("name") or "").strip(),
         int(payload.get("hour") or 0),
@@ -4982,6 +5161,7 @@ def _risk_payload(payload: dict) -> tuple[str, int, int, int, int, int, int, int
         int(payload.get("join_day") or 0),
         int(payload.get("gmsg_hour") or 0),
         int(payload.get("gmsg_day") or 0),
+        int(payload.get("cross_group_message_interval_seconds") or 0),
         1 if payload.get("passive_reply_unlimited") else 0,
         str(payload.get("note") or "").strip(),
         str(payload.get("color") or "#0F6CBD").strip() or "#0F6CBD",
@@ -4996,8 +5176,8 @@ async def create_risk_template(payload: dict) -> dict:
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute(
             """
-            INSERT INTO risk_templates(key, name, hour, day, dm_interval_seconds, join_day, gmsg_hour, gmsg_day, passive_reply_unlimited, note, color)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO risk_templates(key, name, hour, day, dm_interval_seconds, join_day, gmsg_hour, gmsg_day, cross_group_message_interval_seconds, passive_reply_unlimited, note, color)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (key, *values),
         )
@@ -5013,7 +5193,7 @@ async def update_risk_template(template_key: str, payload: dict) -> dict:
         cursor = await db.execute(
             """
             UPDATE risk_templates
-            SET name = ?, hour = ?, day = ?, dm_interval_seconds = ?, join_day = ?, gmsg_hour = ?, gmsg_day = ?, passive_reply_unlimited = ?, note = ?, color = ?
+            SET name = ?, hour = ?, day = ?, dm_interval_seconds = ?, join_day = ?, gmsg_hour = ?, gmsg_day = ?, cross_group_message_interval_seconds = ?, passive_reply_unlimited = ?, note = ?, color = ?
             WHERE key = ?
             """,
             (*values, template_key),
@@ -5114,8 +5294,8 @@ async def copy_risk_template(template_key: str) -> dict:
         new_key = f"tpl_{int(time.time() * 1000)}"
         await db.execute(
             """
-            INSERT INTO risk_templates(key, name, hour, day, dm_interval_seconds, join_day, gmsg_hour, gmsg_day, passive_reply_unlimited, note, color)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO risk_templates(key, name, hour, day, dm_interval_seconds, join_day, gmsg_hour, gmsg_day, cross_group_message_interval_seconds, passive_reply_unlimited, note, color)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 new_key,
@@ -5126,6 +5306,7 @@ async def copy_risk_template(template_key: str) -> dict:
                 row["join_day"],
                 row["gmsg_hour"],
                 row["gmsg_day"],
+                row["cross_group_message_interval_seconds"],
                 row["passive_reply_unlimited"],
                 row["note"],
                 row["color"],

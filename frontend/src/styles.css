@@ -35,7 +35,7 @@
 }
 
 .tg-resource-row-layout {
-  grid-template-columns: 36px minmax(120px, 1.4fr) minmax(160px, 1.6fr) 64px 64px 80px minmax(96px, 1fr) 92px 132px !important;
+  grid-template-columns: 36px minmax(120px, 1.4fr) minmax(160px, 1.6fr) 64px 64px 80px minmax(96px, 1fr) minmax(100px, 1fr) 92px 132px !important;
   gap: 10px !important;
   padding: 8px 12px !important;
   margin-top: 6px;
@@ -354,6 +354,9 @@
 
 @media (max-width: 1180px) {
   .tg-resource-row-layout > span:nth-child(5) {
+    display: none;
+  }
+  .tg-resource-row-layout > span:nth-child(8) {
     display: none;
   }
   .tg-resource-row-layout {
@@ -3333,6 +3336,27 @@ button {
   padding-top: 8px;
 }
 
+/* 知识库编辑对话框需要更大的空间 */
+.knowledge-dialog-form {
+  min-width: 720px;
+  width: 720px;
+}
+
+/* 知识库对话框容器样式 */
+.knowledge-dialog.fui-DialogSurface {
+  max-width: 820px !important;
+  width: auto;
+}
+
+.knowledge-dialog .fui-DialogBody {
+  padding-left: 24px;
+  padding-right: 24px;
+}
+
+.knowledge-dialog .fui-DialogContent {
+  overflow-x: hidden;
+}
+
 .dialog-form p {
   margin: 4px 0 0;
   color: #616161;
@@ -5149,6 +5173,12 @@ button {
   font-weight: 400;
 }
 
+/* 知识库内容编辑区域需要更大的高度 */
+.knowledge-content-textarea {
+  min-height: 420px;
+  height: 420px;
+}
+
 .monitor-task-flat-textarea:focus {
   outline: none;
   border-color: #0f6cbd;
@@ -5738,8 +5768,8 @@ button {
 }
 
 .risk-template-table-row {
-  grid-template-columns: minmax(150px, .9fr) minmax(190px, 1.25fr) 110px minmax(150px, .95fr) 96px minmax(180px, 1.1fr) 138px;
-  min-width: 1040px;
+  grid-template-columns: minmax(150px, .9fr) minmax(190px, 1.2fr) 100px minmax(140px, .9fr) 96px 96px minmax(170px, 1fr) 138px;
+  min-width: 1160px;
 }
 
 .knowledge-table .customers-table-body,
@@ -5891,4 +5921,3 @@ button {
   opacity: 0.5;
   cursor: not-allowed;
 }
-

@@ -523,7 +523,9 @@ class TextAnswerHandler:
         client: Any,
         chat_id: Any,
         question: str,
-        ai_confidence_threshold: float = 0.7
+        ai_confidence_threshold: float = 0.7,
+        account_id: int | None = None,
+        group_link: str = "",
     ) -> dict:
         """
         处理文字回答验证
@@ -540,7 +542,32 @@ class TextAnswerHandler:
             
             # 2. 如果置信度高，自动发送回复
             if confidence >= ai_confidence_threshold and answer:
+                if account_id:
+                    from app.db import DB_PATH, _check_account_risk
+                    import aiosqlite
+
+                    async with aiosqlite.connect(DB_PATH) as db:
+                        db.row_factory = aiosqlite.Row
+                        risk = await _check_account_risk(db, int(account_id), "group_msg_passive", target_key=group_link)
+                    if not risk.get("allow"):
+                        return {
+                            "success": False,
+                            "confidence": confidence,
+                            "answer": answer,
+                            "error": str(risk.get("reason") or "风控阻止"),
+                            "cooldown_seconds": int(risk.get("cooldown_seconds") or 0),
+                        }
                 await client.send_message(chat_id, answer)
+                if account_id:
+                    from app.db import DB_PATH
+                    import aiosqlite
+
+                    async with aiosqlite.connect(DB_PATH) as db:
+                        await db.execute(
+                            "INSERT INTO action_counters(account_id, kind, target_key) VALUES (?, 'gmsg', ?)",
+                            (int(account_id), str(group_link or "").strip()),
+                        )
+                        await db.commit()
                 
                 return {
                     "success": True,

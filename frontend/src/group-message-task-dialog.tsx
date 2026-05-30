@@ -13,6 +13,7 @@ import {
   RadioGroup,
   Tab,
   TabList,
+  Tooltip,
 } from "@fluentui/react-components";
 import { Toolbar, ToolbarButton } from "@fluentui/react-toolbar";
 
@@ -347,6 +348,7 @@ export function GroupMessageTaskDialog({
   const [templateMode, setTemplateMode] = useState<TemplateMode>("rotation");
   const [templates, setTemplates] = useState("");
   const [aiPrompt, setAiPrompt] = useState("");
+  const [enableGroupProfile, setEnableGroupProfile] = useState(false);
   const [enableDmReply, setEnableDmReply] = useState(false);
   const [dmReplyMode, setDmReplyMode] = useState<"manual" | "ai">("manual");
   const [aiKnowledgeBaseSource, setAiKnowledgeBaseSource] = useState<AiKnowledgeBaseSource>("default");
@@ -529,6 +531,7 @@ export function GroupMessageTaskDialog({
       Array.isArray(config.templates) ? config.templates.join("\n") : "",
     );
     setAiPrompt(String(config.ai_prompt || ""));
+    setEnableGroupProfile(Boolean(config.enable_group_profile));
     setEnableDmReply(Boolean(config.enable_dm_reply));
     setDmReplyMode((config.dm_reply_mode as "manual" | "ai") || "manual");
     setAiKnowledgeBaseSource((config.ai_knowledge_base_source as AiKnowledgeBaseSource) || "default");
@@ -863,7 +866,7 @@ export function GroupMessageTaskDialog({
         : "failed";
   }
 
-  function buildPayload(): GroupMessageTaskPayload | null {
+  function buildPayload(strictValidation: boolean = true): GroupMessageTaskPayload | null {
     const cleanGroups = groupRows
       .map((group, index) => ({
         group_link: group.link.trim(),
@@ -888,21 +891,23 @@ export function GroupMessageTaskDialog({
       normalized.add(key);
     }
     if (!taskName.trim()) return fail("任务名称为必填项");
-    if (scheduleMode === "scheduled" && !scheduledAt)
-      return fail("定时发送必须填写发送时间");
-    if (scheduleMode === "recurring" && endCondition === "until" && !endUntil)
-      return fail("周期任务按结束时间停止时必须填写结束时间");
-    if (templateMode === "rotation" && splitLines(templates).length === 0)
-      return fail("请至少填写一条消息话术");
-    if (templateMode === "ai" && !aiPrompt.trim())
-      return fail("AI 生成模式必须填写提示词");
-    if (cleanGroups.length === 0) return fail("请至少添加 1 个目标任务群");
-    if (selectedAccountIds.length === 0) return fail("请至少选择 1 个任务账号");
-    if (
-      assignStrategy === "manual" &&
-      cleanGroups.some((group) => !group.assigned_account_id)
-    )
-      return fail("指定绑定模式下每个目标群都必须选择账号");
+    if (strictValidation) {
+      if (scheduleMode === "scheduled" && !scheduledAt)
+        return fail("定时发送必须填写发送时间");
+      if (scheduleMode === "recurring" && endCondition === "until" && !endUntil)
+        return fail("周期任务按结束时间停止时必须填写结束时间");
+      if (templateMode === "rotation" && splitLines(templates).length === 0)
+        return fail("请至少填写一条消息话术");
+      if (templateMode === "ai" && !aiPrompt.trim())
+        return fail("AI 生成模式必须填写提示词");
+      if (cleanGroups.length === 0) return fail("请至少添加 1 个目标任务群");
+      if (selectedAccountIds.length === 0) return fail("请至少选择 1 个任务账号");
+      if (
+        assignStrategy === "manual" &&
+        cleanGroups.some((group) => !group.assigned_account_id)
+      )
+        return fail("指定绑定模式下每个目标群都必须选择账号");
+    }
     setValidationError("");
     return {
       id: editingTask?.id,
@@ -918,6 +923,7 @@ export function GroupMessageTaskDialog({
         template_mode: templateMode,
         templates: splitLines(templates),
         ai_prompt: aiPrompt.trim(),
+        enable_group_profile: enableGroupProfile,
         enable_dm_reply: enableDmReply,
         dm_reply_mode: dmReplyMode,
         ai_knowledge_base_source: aiKnowledgeBaseSource,
@@ -957,12 +963,12 @@ export function GroupMessageTaskDialog({
     return null;
   }
   async function save(nextStatus: "draft" | "running") {
-    const payload = buildPayload();
+    const payload = buildPayload(nextStatus === "running");
     if (!payload) return;
     await onSave(payload, nextStatus);
   }
   function handleSaveAndStart() {
-    const payload = buildPayload();
+    const payload = buildPayload(true);
     if (!payload) return;
     setConfirmOpen(true);
   }
@@ -1497,11 +1503,28 @@ export function GroupMessageTaskDialog({
                             }}
                           />
                           {templateMode === "ai" && (
-                            <ToolbarButton
-                              onClick={() => void previewAiMessages()}
-                            >
-                              预览生成效果
-                            </ToolbarButton>
+                            <>
+                              <Checkbox
+                                checked={enableGroupProfile}
+                                label="识别群组画像"
+                                onChange={(_, d) => {
+                                  setEnableGroupProfile(d.checked === true);
+                                }}
+                              />
+                              <Tooltip
+                                content="AI会先分析群聊天记录，识别群风格（技术讨论/灰产广告/跨境电商等），然后生成更贴合群氛围的话术"
+                                relationship="description"
+                              >
+                                <button className="task-field-help-button" type="button">
+                                  <span className="task-field-help-icon">?</span>
+                                </button>
+                              </Tooltip>
+                              <ToolbarButton
+                                onClick={() => void previewAiMessages()}
+                              >
+                                预览生成效果
+                              </ToolbarButton>
+                            </>
                           )}
                         </Toolbar>
                       </div>

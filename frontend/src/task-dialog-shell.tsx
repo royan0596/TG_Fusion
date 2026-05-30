@@ -13,6 +13,7 @@ import {
   TabList,
   Toolbar,
   ToolbarButton,
+  Tooltip,
 } from "@fluentui/react-components";
 
 type Account = {
@@ -43,6 +44,7 @@ type TaskDraft = {
   first_reply_templates: string;
   forward_as_original: boolean;
   ai_prompt_enabled: boolean;
+  enable_group_profile: boolean;
   ai_followup_enabled: boolean;
   ai_knowledge_base_source: string;
   ai_knowledge_base_id: number | null;
@@ -807,7 +809,9 @@ export function TaskDialogShell({
                         <h3 className="monitor-task-block-title">
                           {draft.behavior_mode === "forward"
                             ? "转发目标"
-                            : "首句模板 / AI 提示词"}{" "}
+                            : draft.ai_prompt_enabled
+                            ? "AI 提示词"
+                            : "首句模板"}{" "}
                           <span className="required-mark">*</span>
                         </h3>
                         <Toolbar
@@ -883,9 +887,28 @@ export function TaskDialogShell({
                           )}
                           {draft.behavior_mode !== "forward" &&
                             draft.ai_prompt_enabled && (
-                              <ToolbarButton onClick={onPreviewFirstReplies}>
-                                预览生成效果
-                              </ToolbarButton>
+                              <>
+                                <Checkbox
+                                  checked={draft.enable_group_profile}
+                                  label="识别群组画像"
+                                  onChange={(_, data) =>
+                                    update({
+                                      enable_group_profile: Boolean(data.checked),
+                                    })
+                                  }
+                                />
+                                <Tooltip
+                                  content="AI会先分析群聊天记录，识别群风格（技术讨论/灰产广告/跨境电商等），然后生成更贴合群氛围的话术"
+                                  relationship="description"
+                                >
+                                  <button className="task-field-help-button" type="button">
+                                    <span className="task-field-help-icon">?</span>
+                                  </button>
+                                </Tooltip>
+                                <ToolbarButton onClick={onPreviewFirstReplies}>
+                                  预览生成效果
+                                </ToolbarButton>
+                              </>
                             )}
                         </Toolbar>
                       </div>
@@ -894,7 +917,9 @@ export function TaskDialogShell({
                         placeholder={
                           draft.behavior_mode === "forward"
                             ? "填写转发目标，每行一个目标。"
-                            : "每行一条；可以是固定话术，也可以写成 AI 生成提示词。"
+                            : draft.ai_prompt_enabled
+                            ? "填写 AI 生成要求，例如：结合群名和关键词写一条自然的开场白。"
+                            : "每行一条固定话术，发送时轮换选用。"
                         }
                         value={draft.first_reply_templates}
                         onChange={(event) =>

@@ -53,14 +53,14 @@ type ProxySubscriptionNodePreview = { name: string; type: string; server: string
 type ProxySubscriptionRow = { id: number; name: string; subscription_url: string; enabled: number | boolean; listen_start_port: number; port_count: number; nodes_per_group: number; strategy: string; region_filter: string; node_count: number; node_summary: string; nodes: ProxySubscriptionNodePreview[]; preview_nodes: ProxySubscriptionNodePreview[]; last_refresh_at: string; last_error: string; created_at: string; updated_at: string };
 type ProxyRuntimeStatus = { ok: boolean; running: boolean; pid: number | null; message: string; enabled_node_count: number; supported_node_count: number; listen_ports: number[]; config_path: string; binary_path: string; missing_binary: boolean; last_error: string; updated_at: string };
 type LogRow = { id: number; created_at: string; level: string; event_type: string; message: string; details: string };
-type RiskRow = { key: string; name: string; hour: number; day: number; dm_interval_seconds: number; join_day: number; gmsg_hour: number; gmsg_day: number; passive_reply_unlimited: boolean | number; note: string; color: string };
+type RiskRow = { key: string; name: string; hour: number; day: number; dm_interval_seconds: number; join_day: number; gmsg_hour: number; gmsg_day: number; cross_group_message_interval_seconds: number; passive_reply_unlimited: boolean | number; note: string; color: string };
 type KnowledgeBase = { id: number; name: string; content: string; is_default: boolean | number; created_at: string; updated_at: string };
 type Settings = { session_dir: string; tdata_dir: string; log_dir: string; socks5_port_start: number; socks5_port_end: number; debug_mode: boolean; ai_mode: string; ai_provider: string; ai_api_key: string; ai_model_name: string; ai_base_url: string };
 type ProxyDraft = { name: string; proxy_type: "socks5" | "mtproto"; proxy_host: string; proxy_port: string; username: string; password: string; secret: string };
 type ProxySubscriptionDraft = { name: string; subscription_url: string };
 type AccountDraft = { phone: string; display_name: string; group_id: string; api_profile_id: string; proxy_source: "inherit" | "manual" | "subscription"; proxy_id: string; session_path: string };
 type LoginAccountDraft = AccountDraft & { code: string; password: string; login_id: string; authorized: boolean; password_required: boolean; loading: boolean; message: string };
-type RiskDraft = { name: string; hour: string; day: string; dm_interval_seconds: string; join_day: string; gmsg_hour: string; gmsg_day: string; passive_reply_unlimited: boolean; note: string; color: string };
+type RiskDraft = { name: string; hour: string; day: string; dm_interval_seconds: string; join_day: string; gmsg_hour: string; gmsg_day: string; cross_group_message_interval_seconds: string; passive_reply_unlimited: boolean; note: string; color: string };
 type KnowledgeBaseDraft = { name: string; content: string; is_default: boolean };
 type ApiProfile = { id: number; name: string; api_id: string; api_hash: string; device_model: string; system_version: string; app_version: string; lang_code: string; system_lang_code: string; lang_pack: string; description: string; is_default: boolean | number };
 type ApiProfileDraft = Omit<ApiProfile, "id">;
@@ -84,6 +84,7 @@ type TaskDraft = {
   first_reply_templates: string;
   forward_as_original: boolean;
   ai_prompt_enabled: boolean;
+  enable_group_profile: boolean;
   ai_followup_enabled: boolean;
   ai_knowledge_base_source: string;
   ai_knowledge_base_id: number | null;
@@ -236,6 +237,7 @@ const EMPTY_TASK_DRAFT: TaskDraft = {
   first_reply_templates: "",
   forward_as_original: false,
   ai_prompt_enabled: true,
+  enable_group_profile: false,
   ai_followup_enabled: true,
   ai_knowledge_base_source: "default",
   ai_knowledge_base_id: null,
@@ -292,6 +294,7 @@ const EMPTY_ACCOUNT_PROFILE_DRAFT: AccountProfileDraft = { full_name: "", userna
 const EMPTY_LOGIN_ACCOUNT_DRAFT: LoginAccountDraft = { ...EMPTY_ACCOUNT_DRAFT, code: "", password: "", login_id: "", authorized: false, password_required: false, loading: false, message: "" };
 const EMPTY_PROXY_DRAFT: ProxyDraft = { name: "", proxy_type: "socks5", proxy_host: "", proxy_port: "", username: "", password: "", secret: "" };
 const EMPTY_PROXY_SUBSCRIPTION_DRAFT: ProxySubscriptionDraft = { name: "", subscription_url: "" };
+const EMPTY_RISK_DRAFT: RiskDraft = { name: "", hour: "0", day: "0", dm_interval_seconds: "0", join_day: "0", gmsg_hour: "0", gmsg_day: "0", cross_group_message_interval_seconds: "0", passive_reply_unlimited: false, note: "", color: "#0F6CBD" };
 const EMPTY_KNOWLEDGE_BASE_DRAFT: KnowledgeBaseDraft = { name: "", content: "", is_default: false };
 
 export function App() {
@@ -342,7 +345,7 @@ export function App() {
   const [proxyDraft, setProxyDraft] = useState<ProxyDraft>(EMPTY_PROXY_DRAFT);
   const [proxySubscriptionDraft, setProxySubscriptionDraft] = useState<ProxySubscriptionDraft>(EMPTY_PROXY_SUBSCRIPTION_DRAFT);
   const [proxyBulkText, setProxyBulkText] = useState("");
-  const [riskDraft, setRiskDraft] = useState<RiskDraft>({ name: "", hour: "0", day: "0", dm_interval_seconds: "0", join_day: "0", gmsg_hour: "0", gmsg_day: "0", passive_reply_unlimited: false, note: "", color: "#0F6CBD" });
+  const [riskDraft, setRiskDraft] = useState<RiskDraft>(EMPTY_RISK_DRAFT);
   const [knowledgeDraft, setKnowledgeDraft] = useState<KnowledgeBaseDraft>(EMPTY_KNOWLEDGE_BASE_DRAFT);
   const [apiDraft, setApiDraft] = useState<ApiProfileDraft>({ name: "", api_id: "", api_hash: "", device_model: "", system_version: "", app_version: "", lang_code: "", system_lang_code: "", lang_pack: "", description: "", is_default: false });
   const [accountTotal, setAccountTotal] = useState(0);
@@ -951,6 +954,7 @@ export function App() {
       first_reply_templates: task.first_reply_templates || "",
       forward_as_original: Boolean(task.forward_as_original),
       ai_prompt_enabled: Boolean(task.ai_prompt_enabled),
+      enable_group_profile: Boolean(task.enable_group_profile),
       ai_followup_enabled: Boolean(task.ai_followup_enabled),
       ai_knowledge_base_source: task.ai_knowledge_base_source || "default",
       ai_knowledge_base_id: task.ai_knowledge_base_id ? Number(task.ai_knowledge_base_id) : null,
@@ -1702,6 +1706,7 @@ export function App() {
         join_day: toLimit(riskDraft.join_day),
         gmsg_hour: toLimit(riskDraft.gmsg_hour),
         gmsg_day: toLimit(riskDraft.gmsg_day),
+        cross_group_message_interval_seconds: toLimit(riskDraft.cross_group_message_interval_seconds),
         passive_reply_unlimited: riskDraft.passive_reply_unlimited,
         note: riskDraft.note,
         color: riskDraft.color,
@@ -1711,7 +1716,7 @@ export function App() {
       } else {
         await requestJson("/api/risk/templates", { method: "POST", body: JSON.stringify(payload) });
       }
-      setRiskDraft({ name: "", hour: "0", day: "0", dm_interval_seconds: "0", join_day: "0", gmsg_hour: "0", gmsg_day: "0", passive_reply_unlimited: false, note: "", color: "#0F6CBD" });
+      setRiskDraft(EMPTY_RISK_DRAFT);
       setEditingRiskKey(null);
       setRiskDialogOpen(false);
       await refreshRiskTemplates();
@@ -1723,7 +1728,7 @@ export function App() {
 
   function openRiskEditor(item: RiskRow) {
     setEditingRiskKey(item.key);
-    setRiskDraft({ name: item.name, hour: String(item.hour), day: String(item.day), dm_interval_seconds: String(item.dm_interval_seconds || 0), join_day: String(item.join_day), gmsg_hour: String(item.gmsg_hour), gmsg_day: String(item.gmsg_day), passive_reply_unlimited: Boolean(item.passive_reply_unlimited), note: item.note, color: item.color });
+    setRiskDraft({ name: item.name, hour: String(item.hour), day: String(item.day), dm_interval_seconds: String(item.dm_interval_seconds || 0), join_day: String(item.join_day), gmsg_hour: String(item.gmsg_hour), gmsg_day: String(item.gmsg_day), cross_group_message_interval_seconds: String(item.cross_group_message_interval_seconds || 0), passive_reply_unlimited: Boolean(item.passive_reply_unlimited), note: item.note, color: item.color });
     setRiskDialogOpen(true);
   }
 
@@ -1834,7 +1839,7 @@ export function App() {
           {activePage === "proxies" && <ProxiesView proxies={proxies} proxySubscriptions={proxySubscriptions} selectedProxyIds={selectedProxyIds} onSelectProxies={setSelectedProxyIds} onAdd={() => { setEditingProxyId(null); setProxyDraft(EMPTY_PROXY_DRAFT); setProxyDialogOpen(true); }} onBulkDelete={bulkDeleteSelectedProxies} onBulkImport={() => setProxyBulkDialogOpen(true)} onBulkTest={bulkTestSelectedProxies} onRefresh={refreshProxies} onRestartProxyRuntime={restartProxyRuntimeNow} onStopProxyRuntime={stopProxyRuntimeNow} onToggleEnabled={toggleProxyEnabled} onTest={testProxyRow} onDelete={confirmDeleteProxy} onEdit={openProxyEditor} onProxySubscriptionAdd={() => { setEditingProxySubscriptionId(null); setProxySubscriptionDraft(EMPTY_PROXY_SUBSCRIPTION_DRAFT); setProxySubscriptionDialogOpen(true); }} onProxySubscriptionDelete={confirmDeleteProxySubscription} onProxySubscriptionRefresh={refreshProxySubscriptionRow} onProxySubscriptionSpeedTest={speedTestProxySubscriptionRow} onProxySubscriptionToggleEnabled={toggleProxySubscriptionEnabled} />}
           {activePage === "knowledge" && <KnowledgeView items={knowledgeBases} onAdd={() => { setEditingKnowledgeBaseId(null); setKnowledgeDraft(EMPTY_KNOWLEDGE_BASE_DRAFT); setKnowledgeDialogOpen(true); }} onCopy={copyKnowledgeBase} onDelete={confirmDeleteKnowledgeBase} onEdit={openKnowledgeBaseEditor} onSetDefault={setDefaultKnowledgeBase} />}
           {activePage === "logs" && <LogsView logs={logs} onClear={clearLogRows} onRefresh={refreshLogs} />}
-          {activePage === "settings" && <SettingsViewClean aiTesting={aiTesting} apiBase={API_BASE} apiProfiles={apiProfiles} draft={settingsDraft} riskTemplates={riskTemplates} onAddApi={() => { setEditingApiProfileId(null); setApiDraft({ name: "", api_id: "", api_hash: "", device_model: "", system_version: "", app_version: "", lang_code: "", system_lang_code: "", lang_pack: "", description: "", is_default: false }); setApiDialogOpen(true); }} onAddRisk={() => { setEditingRiskKey(null); setRiskDraft({ name: "", hour: "0", day: "0", dm_interval_seconds: "0", join_day: "0", gmsg_hour: "0", gmsg_day: "0", passive_reply_unlimited: false, note: "", color: "#0F6CBD" }); setRiskDialogOpen(true); }} onChange={setSettingsDraft} onCopyRisk={copyRiskTemplate} onDeleteApi={confirmDeleteApiProfile} onDeleteRisk={confirmDeleteRiskTemplate} onEditApi={openApiProfileEditor} onEditRisk={openRiskEditor} onSave={saveSettingsDraft} onShowFeedback={showFeedback} onTestAi={testAiSettingsDraft} onLicenseChanged={setLicense} onToggleApiDefault={toggleApiProfileDefault} />}
+          {activePage === "settings" && <SettingsViewClean aiTesting={aiTesting} apiBase={API_BASE} apiProfiles={apiProfiles} draft={settingsDraft} riskTemplates={riskTemplates} onAddApi={() => { setEditingApiProfileId(null); setApiDraft({ name: "", api_id: "", api_hash: "", device_model: "", system_version: "", app_version: "", lang_code: "", system_lang_code: "", lang_pack: "", description: "", is_default: false }); setApiDialogOpen(true); }} onAddRisk={() => { setEditingRiskKey(null); setRiskDraft(EMPTY_RISK_DRAFT); setRiskDialogOpen(true); }} onChange={setSettingsDraft} onCopyRisk={copyRiskTemplate} onDeleteApi={confirmDeleteApiProfile} onDeleteRisk={confirmDeleteRiskTemplate} onEditApi={openApiProfileEditor} onEditRisk={openRiskEditor} onSave={saveSettingsDraft} onShowFeedback={showFeedback} onTestAi={testAiSettingsDraft} onLicenseChanged={setLicense} onToggleApiDefault={toggleApiProfileDefault} />}
         </section>
         <footer className="status-bar"><div className="status-summary"><span className={online ? "status-dot online" : "status-dot offline"} />后端{online ? "在线" : "离线"}<span className="status-separator" />在线账号 {summary?.online_account_count ?? 0} 个<span className="status-separator" />{taskRuntimeStatus}<span className="status-separator" />{renderProxyRuntimeSummary(proxyRuntimeStatus)}<span className="status-separator" /><span className={`status-license-chip status-license-${license?.plan || "free"}`} title={license?.expires_at ? `到期：${license.expires_at}` : ""}>{license?.plan_label || "免费版"}{license?.days_remaining !== null && license?.days_remaining !== undefined && license.plan !== "free" ? ` · ${license.days_remaining}天` : ""}</span></div><div className={feedback?.tone === "error" ? "status-feedback error" : "status-feedback"}>{feedback?.text || "等待操作"}</div></footer>
       </main>
@@ -2044,6 +2049,9 @@ function TasksConsole({ conversations, forwardRecords, tasks, summary, online, o
   const [taskStatusUpdating, setTaskStatusUpdating] = useState<{ id: number; status: string } | null>(null);
   const [selectedConversationMessagesVersion, setSelectedConversationMessagesVersion] = useState(0);
   const [conversationMenu, setConversationMenu] = useState<{ id: number; x: number; y: number } | null>(null);
+  const [deleteConversationConfirmOpen, setDeleteConversationConfirmOpen] = useState(false);
+  const [clearConversationsConfirmOpen, setClearConversationsConfirmOpen] = useState(false);
+  const [conversationToDelete, setConversationToDelete] = useState<number | null>(null);
   const messagesRef = useRef<HTMLDivElement | null>(null);
 
   const runningTasks = tasks.filter((task) => task.status !== "draft");
@@ -2203,6 +2211,7 @@ function TasksConsole({ conversations, forwardRecords, tasks, summary, online, o
 
   async function removeConversation(conversationId: number) {
     setConversationMenu(null);
+    setDeleteConversationConfirmOpen(false);
     await requestJson(`/api/tasks/conversations/${conversationId}`, { method: "DELETE" });
     if (selectedConversationId === conversationId) {
       const nextConversation = filteredConversations.find((item) => item.id !== conversationId) ?? null;
@@ -2210,6 +2219,31 @@ function TasksConsole({ conversations, forwardRecords, tasks, summary, online, o
       setMessages([]);
     }
     await onRefresh();
+  }
+
+  function confirmDeleteConversation(conversationId: number) {
+    setConversationToDelete(conversationId);
+    setConversationMenu(null);
+    setDeleteConversationConfirmOpen(true);
+  }
+
+  async function clearAllConversations() {
+    setClearConversationsConfirmOpen(false);
+    setConversationMenu(null);
+    try {
+      await requestJson("/api/tasks/conversations", { method: "DELETE" });
+      setSelectedConversationId(null);
+      setMessages([]);
+      await onRefresh();
+      onShowFeedback("success", "已清空所有会话");
+    } catch (exc) {
+      onShowFeedback("error", exc instanceof Error ? exc.message : "清空会话列表失败");
+    }
+  }
+
+  function confirmClearAllConversations() {
+    setConversationMenu(null);
+    setClearConversationsConfirmOpen(true);
   }
 
   async function updateTaskStatus(task: TaskRow, status: string) {
@@ -2287,7 +2321,7 @@ function TasksConsole({ conversations, forwardRecords, tasks, summary, online, o
               </select>
             </div>
             {filteredConversations.length === 0 ? <div className="empty-state">当前还没有匹配筛选条件的会话。</div> : filteredConversations.map((item) => <ConversationCard key={item.id} notificationsEnabled={Boolean(item.notifications_enabled)} notificationsLoading={notificationUpdatingId === item.id} onContextMenu={(event) => setConversationMenu({ id: item.id, x: event.clientX, y: event.clientY })} onClick={() => setSelectedConversationId(item.id)} onToggleNotifications={() => void setConversationNotifications(item.id, !Boolean(item.notifications_enabled))} selected={selectedConversation?.id === item.id} status={item.status} title={item.target_display_name || item.task_name || "会话"} meta={item.reason || item.task_name || "等待回复"} />)}
-            {conversationMenu ? <div className="conversation-context-menu" style={{ left: conversationMenu.x, top: conversationMenu.y }} onClick={(event) => event.stopPropagation()} role="menu"><button className="danger" onClick={() => void removeConversation(conversationMenu.id)} role="menuitem" type="button">删除会话</button></div> : null}
+            {conversationMenu ? <div className="conversation-context-menu" style={{ left: conversationMenu.x, top: conversationMenu.y }} onClick={(event) => event.stopPropagation()} role="menu"><button className="danger" onClick={() => confirmDeleteConversation(conversationMenu.id)} role="menuitem" type="button">删除会话</button><button className="danger" onClick={confirmClearAllConversations} role="menuitem" type="button">清空会话列表</button></div> : null}
           </aside>
           <section className="chat-main">
             <header className="chat-header">
@@ -2356,6 +2390,30 @@ function TasksConsole({ conversations, forwardRecords, tasks, summary, online, o
           </section>
         </div>
       </section>
+      <Dialog open={deleteConversationConfirmOpen}>
+        <DialogSurface>
+          <DialogBody>
+            <DialogTitle>确认删除会话</DialogTitle>
+            <DialogContent>确定要删除这个会话吗？删除后无法恢复。</DialogContent>
+            <DialogActions>
+              <Button appearance="secondary" onClick={() => setDeleteConversationConfirmOpen(false)}>取消</Button>
+              <Button appearance="primary" onClick={() => conversationToDelete && removeConversation(conversationToDelete)}>确认删除</Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+      <Dialog open={clearConversationsConfirmOpen}>
+        <DialogSurface>
+          <DialogBody>
+            <DialogTitle>确认清空会话列表</DialogTitle>
+            <DialogContent>确定要清空所有会话吗？此操作将删除所有会话记录，无法恢复。</DialogContent>
+            <DialogActions>
+              <Button appearance="secondary" onClick={() => setClearConversationsConfirmOpen(false)}>取消</Button>
+              <Button appearance="primary" onClick={() => void clearAllConversations()}>确认清空</Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
     </div>
   );
 }
@@ -3020,7 +3078,7 @@ function RiskDialogs({ deleteOpen, draft, editing, onChange, onCloseDelete, onCl
   const colorValue = /^#[0-9a-f]{6}$/i.test(draft.color) ? draft.color : "#0F6CBD";
   const numberProps = { inputMode: "numeric" as const, min: 0, step: 1, type: "number" as const };
 
-  return <><Dialog open={templateOpen}><DialogSurface><DialogBody><DialogTitle>{editing ? "编辑模板" : "新增模板"}</DialogTitle><DialogContent><div className="dialog-form"><Label>模板名称</Label><Input value={draft.name} onChange={(_, data) => onChange({ ...draft, name: data.value })} /><Label>私聊每小时上限</Label><Input {...numberProps} value={draft.hour} onChange={(_, data) => onChange({ ...draft, hour: data.value })} /><Label>私聊每日上限</Label><Input {...numberProps} value={draft.day} onChange={(_, data) => onChange({ ...draft, day: data.value })} /><Label>私聊消息间隔（秒）</Label><Input {...numberProps} value={draft.dm_interval_seconds} onChange={(_, data) => onChange({ ...draft, dm_interval_seconds: data.value })} /><Label>每日加群上限</Label><Input {...numberProps} value={draft.join_day} onChange={(_, data) => onChange({ ...draft, join_day: data.value })} /><Label>群内发言每小时上限</Label><Input {...numberProps} value={draft.gmsg_hour} onChange={(_, data) => onChange({ ...draft, gmsg_hour: data.value })} /><Label>群内发言每日上限</Label><Input {...numberProps} value={draft.gmsg_day} onChange={(_, data) => onChange({ ...draft, gmsg_day: data.value })} /><Label>备注</Label><Input value={draft.note} onChange={(_, data) => onChange({ ...draft, note: data.value })} /><Label>标识色</Label><div className="color-picker-row"><input aria-label="标识色" type="color" value={colorValue} onChange={(event) => onChange({ ...draft, color: event.target.value })} /><Input value={draft.color} onChange={(_, data) => onChange({ ...draft, color: data.value })} /></div><label className="check-row risk-dialog-check"><input checked={draft.passive_reply_unlimited} onChange={(event) => onChange({ ...draft, passive_reply_unlimited: event.target.checked })} type="checkbox" /> <span>被动回复不受限制</span></label></div></DialogContent><DialogActions><Button onClick={onCloseTemplate}>取消</Button><Button appearance="primary" onClick={onSave}>保存</Button></DialogActions></DialogBody></DialogSurface></Dialog><Dialog open={deleteOpen}><DialogSurface><DialogBody><DialogTitle>删除模板</DialogTitle><DialogContent><p>确认删除这个模板吗？已绑定该模板的分组需要重新选择。</p></DialogContent><DialogActions><Button onClick={onCloseDelete}>取消</Button><Button appearance="primary" onClick={onConfirmDelete}>确认删除</Button></DialogActions></DialogBody></DialogSurface></Dialog></>;
+  return <><Dialog open={templateOpen}><DialogSurface><DialogBody><DialogTitle>{editing ? "编辑模板" : "新增模板"}</DialogTitle><DialogContent><div className="dialog-form"><Label>模板名称</Label><Input value={draft.name} onChange={(_, data) => onChange({ ...draft, name: data.value })} /><Label>私聊每小时上限</Label><Input {...numberProps} value={draft.hour} onChange={(_, data) => onChange({ ...draft, hour: data.value })} /><Label>私聊每日上限</Label><Input {...numberProps} value={draft.day} onChange={(_, data) => onChange({ ...draft, day: data.value })} /><Label>私聊消息间隔（秒）</Label><Input {...numberProps} value={draft.dm_interval_seconds} onChange={(_, data) => onChange({ ...draft, dm_interval_seconds: data.value })} /><Label>每日加群上限</Label><Input {...numberProps} value={draft.join_day} onChange={(_, data) => onChange({ ...draft, join_day: data.value })} /><Label>群内发言每小时上限</Label><Input {...numberProps} value={draft.gmsg_hour} onChange={(_, data) => onChange({ ...draft, gmsg_hour: data.value })} /><Label>群内发言每日上限</Label><Input {...numberProps} value={draft.gmsg_day} onChange={(_, data) => onChange({ ...draft, gmsg_day: data.value })} /><Label>跨群发言时间间隔（秒）</Label><Input {...numberProps} value={draft.cross_group_message_interval_seconds} onChange={(_, data) => onChange({ ...draft, cross_group_message_interval_seconds: data.value })} /><Label>备注</Label><Input value={draft.note} onChange={(_, data) => onChange({ ...draft, note: data.value })} /><Label>标识色</Label><div className="color-picker-row"><input aria-label="标识色" type="color" value={colorValue} onChange={(event) => onChange({ ...draft, color: event.target.value })} /><Input value={draft.color} onChange={(_, data) => onChange({ ...draft, color: data.value })} /></div><label className="check-row risk-dialog-check"><input checked={draft.passive_reply_unlimited} onChange={(event) => onChange({ ...draft, passive_reply_unlimited: event.target.checked })} type="checkbox" /> <span>被动回复不受限制</span></label></div></DialogContent><DialogActions><Button onClick={onCloseTemplate}>取消</Button><Button appearance="primary" onClick={onSave}>保存</Button></DialogActions></DialogBody></DialogSurface></Dialog><Dialog open={deleteOpen}><DialogSurface><DialogBody><DialogTitle>删除模板</DialogTitle><DialogContent><p>确认删除这个模板吗？已绑定该模板的分组需要重新选择。</p></DialogContent><DialogActions><Button onClick={onCloseDelete}>取消</Button><Button appearance="primary" onClick={onConfirmDelete}>确认删除</Button></DialogActions></DialogBody></DialogSurface></Dialog></>;
 }
 
 function ApiProfileDialogs({ deleteOpen, draft, editing, onChange, onCloseDelete, onCloseProfile, onConfirmDelete, onSave, profileOpen }: { deleteOpen: boolean; draft: ApiProfileDraft; editing: boolean; onChange: (draft: ApiProfileDraft) => void; onCloseDelete: () => void; onCloseProfile: () => void; onConfirmDelete: () => void; onSave: () => void; profileOpen: boolean }) {
@@ -3482,11 +3540,11 @@ function RiskView({ templates, onAdd, onCopy, onDelete, onEdit }: { templates: R
 }
 
 function RiskTemplateCard({ item, onCopy, onDelete, onEdit }: { item: RiskRow; onCopy: (key: string) => void; onDelete: (key: string) => void; onEdit: (item: RiskRow) => void }) {
-  return <div className="policy-card"><i style={{ background: item.color }} /><div><strong>{item.name}</strong><span>{"私聊 " + item.hour + "/小时 · " + item.day + "/日 · 间隔 " + (item.dm_interval_seconds || 0) + " 秒"}</span><span>{"加群 " + item.join_day + "/日 · 群发言 " + item.gmsg_hour + "/小时 · " + item.gmsg_day + "/日"}</span>{Boolean(item.passive_reply_unlimited) && <span>被动回复不受限制</span>}<small>{item.note || "无备注"}</small></div><em>绑定 0 组</em><div className="row-actions"><Button size="small" onClick={() => onEdit(item)}>编辑</Button><Button size="small" onClick={() => onCopy(item.key)}>复制</Button><Button size="small" onClick={() => onDelete(item.key)}>删除</Button></div></div>;
+  return <div className="policy-card"><i style={{ background: item.color }} /><div><strong>{item.name}</strong><span>{"私聊 " + item.hour + "/小时 · " + item.day + "/日 · 间隔 " + (item.dm_interval_seconds || 0) + " 秒"}</span><span>{"加群 " + item.join_day + "/日 · 群发言 " + item.gmsg_hour + "/小时 · " + item.gmsg_day + "/日 · 跨群间隔 " + (item.cross_group_message_interval_seconds || 0) + " 秒"}</span>{Boolean(item.passive_reply_unlimited) && <span>被动回复不受限制</span>}<small>{item.note || "无备注"}</small></div><em>绑定 0 组</em><div className="row-actions"><Button size="small" onClick={() => onEdit(item)}>编辑</Button><Button size="small" onClick={() => onCopy(item.key)}>复制</Button><Button size="small" onClick={() => onDelete(item.key)}>删除</Button></div></div>;
 }
 
 function RiskTemplateTable({ items, onCopy, onDelete, onEdit }: { items: RiskRow[]; onCopy: (key: string) => void; onDelete: (key: string) => void; onEdit: (item: RiskRow) => void }) {
-  return <div className="customers-table risk-template-table"><div className="customers-table-header risk-template-table-row"><span>模板名称</span><span>私聊限制</span><span>加群限制</span><span>群发言</span><span>被动回复</span><span>备注</span><span>操作</span></div><div className="customers-table-body">{items.length === 0 && <div className="customers-table-empty">还没有风控模板</div>}{items.map((item) => <div className="customers-table-row risk-template-table-row" key={item.key}><span className="risk-template-name-cell"><i style={{ background: item.color }} /><strong>{item.name}</strong></span><span className="customers-cell-ellipsis">{item.hour}/时 · {item.day}/日 · 间隔{item.dm_interval_seconds || 0}秒</span><span>{item.join_day}/日</span><span>{item.gmsg_hour}/时 · {item.gmsg_day}/日</span><span>{Boolean(item.passive_reply_unlimited) ? "不受限" : "受限"}</span><span className="customers-cell-ellipsis">{item.note || "-"}</span><span className="customers-cell-actions"><button className="account-action-icon edit" onClick={() => onEdit(item)} title="编辑" type="button"><EditTaskIcon /></button><button className="account-action-icon copy" onClick={() => onCopy(item.key)} title="复制" type="button"><CopyTaskIcon /></button><button className="account-action-icon delete" onClick={() => onDelete(item.key)} title="删除" type="button"><DeleteTaskIcon /></button></span></div>)}</div></div>;
+  return <div className="customers-table risk-template-table"><div className="customers-table-header risk-template-table-row"><span>模板名称</span><span>私聊限制</span><span>加群限制</span><span>群发言</span><span>跨群间隔</span><span>被动回复</span><span>备注</span><span>操作</span></div><div className="customers-table-body">{items.length === 0 && <div className="customers-table-empty">还没有风控模板</div>}{items.map((item) => <div className="customers-table-row risk-template-table-row" key={item.key}><span className="risk-template-name-cell"><i style={{ background: item.color }} /><strong>{item.name}</strong></span><span className="customers-cell-ellipsis">{item.hour}/时 · {item.day}/日 · 间隔{item.dm_interval_seconds || 0}秒</span><span>{item.join_day}/日</span><span>{item.gmsg_hour}/时 · {item.gmsg_day}/日</span><span>{item.cross_group_message_interval_seconds || 0}秒</span><span>{Boolean(item.passive_reply_unlimited) ? "不受限" : "受限"}</span><span className="customers-cell-ellipsis">{item.note || "-"}</span><span className="customers-cell-actions"><button className="account-action-icon edit" onClick={() => onEdit(item)} title="编辑" type="button"><EditTaskIcon /></button><button className="account-action-icon copy" onClick={() => onCopy(item.key)} title="复制" type="button"><CopyTaskIcon /></button><button className="account-action-icon delete" onClick={() => onDelete(item.key)} title="删除" type="button"><DeleteTaskIcon /></button></span></div>)}</div></div>;
 }
 
 function KnowledgeView({ items, onAdd, onCopy, onDelete, onEdit, onSetDefault }: { items: KnowledgeBase[]; onAdd: () => void; onCopy: (id: number) => void; onDelete: (id: number) => void; onEdit: (item: KnowledgeBase) => void; onSetDefault: (id: number) => void }) {
@@ -3494,7 +3552,7 @@ function KnowledgeView({ items, onAdd, onCopy, onDelete, onEdit, onSetDefault }:
 }
 
 function KnowledgeBaseDialogs({ deleteOpen, draft, editing, onChange, onCloseDelete, onCloseEditor, onConfirmDelete, onSave, open }: { deleteOpen: boolean; draft: KnowledgeBaseDraft; editing: boolean; onChange: (draft: KnowledgeBaseDraft) => void; onCloseDelete: () => void; onCloseEditor: () => void; onConfirmDelete: () => void; onSave: () => void; open: boolean }) {
-  return <><Dialog open={open}><DialogSurface><DialogBody><DialogTitle>{editing ? "编辑知识库" : "新建知识库"}</DialogTitle><DialogContent><div className="dialog-form"><Label>知识库名称</Label><Input value={draft.name} onChange={(_, data) => onChange({ ...draft, name: data.value })} /><Label>知识库内容</Label><textarea className="monitor-task-flat-textarea" placeholder="填写产品介绍、价格规则、联系方式、禁答规则、转人工条件等内容。" value={draft.content} onChange={(event) => onChange({ ...draft, content: event.target.value })} /><label className="check-row"><input checked={draft.is_default} onChange={(event) => onChange({ ...draft, is_default: event.target.checked })} type="checkbox" /> <span>设为默认知识库</span></label></div></DialogContent><DialogActions><Button onClick={onCloseEditor}>取消</Button><Button appearance="primary" onClick={onSave}>保存</Button></DialogActions></DialogBody></DialogSurface></Dialog><Dialog open={deleteOpen}><DialogSurface><DialogBody><DialogTitle>删除知识库</DialogTitle><DialogContent>确认删除这个知识库吗？已配置任务后续可能无法引用该知识库。</DialogContent><DialogActions><Button onClick={onCloseDelete}>取消</Button><Button appearance="primary" onClick={onConfirmDelete}>删除</Button></DialogActions></DialogBody></DialogSurface></Dialog></>;
+  return <><Dialog open={open} modalType="modal"><DialogSurface className="knowledge-dialog"><DialogBody><DialogTitle>{editing ? "编辑知识库" : "新建知识库"}</DialogTitle><DialogContent><div className="dialog-form knowledge-dialog-form"><Label>知识库名称</Label><Input value={draft.name} onChange={(_, data) => onChange({ ...draft, name: data.value })} /><Label>知识库内容</Label><textarea className="monitor-task-flat-textarea knowledge-content-textarea" placeholder="填写产品介绍、价格规则、联系方式、禁答规则、转人工条件等内容。" value={draft.content} onChange={(event) => onChange({ ...draft, content: event.target.value })} /><label className="check-row"><input checked={draft.is_default} onChange={(event) => onChange({ ...draft, is_default: event.target.checked })} type="checkbox" /> <span>设为默认知识库</span></label></div></DialogContent><DialogActions><Button onClick={onCloseEditor}>取消</Button><Button appearance="primary" onClick={onSave}>保存</Button></DialogActions></DialogBody></DialogSurface></Dialog><Dialog open={deleteOpen}><DialogSurface><DialogBody><DialogTitle>删除知识库</DialogTitle><DialogContent>确认删除这个知识库吗？已配置任务后续可能无法引用该知识库。</DialogContent><DialogActions><Button onClick={onCloseDelete}>取消</Button><Button appearance="primary" onClick={onConfirmDelete}>删除</Button></DialogActions></DialogBody></DialogSurface></Dialog></>;
 }
 
 function ResponsiveGrid<T>({ className = "", items, columns, getRowId, onRowContextMenu, emptyText = "暂无数据。" }: { className?: string; items: T[]; columns: TableColumnDefinition<T>[]; getRowId: (item: T) => string | number; onRowContextMenu?: (event: React.MouseEvent, item: T) => void; emptyText?: string }) {

@@ -283,11 +283,13 @@ export function ActiveUserCollectTaskDialog({
     skip_join_monitor: true,
   });
 
-  const validateAndSubmit = async (runner: (payload: ActiveUserCollectTaskPayload) => Promise<unknown>) => {
+  const validateAndSubmit = async (runner: (payload: ActiveUserCollectTaskPayload) => Promise<unknown>, strictValidation: boolean = true) => {
     if (!name.trim()) return alert("请输入任务名称");
-    if (!taskGroups.length) return alert("请至少添加一个目标群");
-    if (!accountIds.length) return alert("请至少选择一个账号");
-    if (taskGroups.some((group) => !group.account_ids.length)) return alert("目标任务群未完成账号分配");
+    if (strictValidation) {
+      if (!taskGroups.length) return alert("请至少添加一个目标群");
+      if (!accountIds.length) return alert("请至少选择一个账号");
+      if (taskGroups.some((group) => !group.account_ids.length)) return alert("目标任务群未完成账号分配");
+    }
     await runner(buildPayload());
   };
 
@@ -359,8 +361,8 @@ export function ActiveUserCollectTaskDialog({
             </DialogContent>
             <DialogActions>
               <Button appearance="secondary" onClick={onClose}>取消</Button>
-              <Button appearance="secondary" onClick={() => void validateAndSubmit(onSave)} disabled={saving}>{saving && !starting ? "保存中..." : "保存草稿"}</Button>
-              {onSaveAndStart && <Button appearance="primary" onClick={() => void validateAndSubmit(onSaveAndStart)} disabled={saving}>{starting ? "正在启动..." : "保存并启动"}</Button>}
+              <Button appearance="secondary" onClick={() => void validateAndSubmit(onSave, false)} disabled={saving}>{saving && !starting ? "保存中..." : "保存草稿"}</Button>
+              {onSaveAndStart && <Button appearance="primary" onClick={() => void validateAndSubmit(onSaveAndStart, true)} disabled={saving}>{starting ? "正在启动..." : "保存并启动"}</Button>}
             </DialogActions>
           </DialogBody>
           {groupImportOpen && <InlineImportPanel groupImportText={groupImportText} setGroupImportText={setGroupImportText} onApply={applyGroupImport} onClose={() => setGroupImportOpen(false)} />}

@@ -386,10 +386,16 @@ async def _increment_task_hit(task_id: int, count: int = 1) -> None:
         await db.commit()
 
 
-async def _record_action(account_id: int, kind: str) -> None:
+async def _record_action(account_id: int, kind: str, target_key: str = "") -> None:
     async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute("INSERT INTO action_counters(account_id, kind) VALUES (?, ?)", (account_id, kind))
+        await db.execute("INSERT INTO action_counters(account_id, kind, target_key) VALUES (?, ?, ?)", (account_id, kind, str(target_key or "").strip()))
         await db.commit()
+
+
+async def _check_group_message_risk(account_id: int, target_key: str, action: str = "group_msg_active") -> dict[str, Any]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        return await _check_account_risk(db, account_id, action, target_key=target_key)
 
 
 def _task_account_candidates(task: dict) -> list[int]:
@@ -794,20 +800,60 @@ async def _generate_ai_text(prompt: str) -> str:
         return ""
 
 
-async def _generate_first_reply(task: dict, keyword: str, original_text: str) -> str:
+async def _generate_first_reply(task: dict, keyword: str, original_text: str, group_link: str = "", account_id: int = 0) -> str:
     prompt_text = str(task.get("first_reply_templates") or "").strip()
     if task.get("ai_prompt_enabled"):
-        ai_text = await _generate_ai_text(
-            "\n".join(
-                [
-                    "请生成一条 Telegram 私聊开场白。",
-                    f"命中关键词：{keyword}",
-                    f"群消息内容：{original_text[:500]}",
-                    f"用户配置要求：{prompt_text or '未提供'}",
-                    "要求：自然、简短、像真人，不要编号，不要解释。",
-                ]
-            )
-        )
+        # 如果启用了群画像识别，尝试获取或生成群画像
+        group_profile = None
+        if task.get("enable_group_profile") and group_link:
+            from app.db import fetch_group_profile
+            from app.db import save_group_profile
+            from app.ai_preview import analyze_group_profile
+            
+            # 先尝试从数据库读取
+            group_profile = await fetch_group_profile(group_link)
+            
+            # 如果没有画像，尝试分析并保存
+            if not group_profile and account_id:
+                try:
+                    client = TELEGRAM_CLIENTS.get(account_id)
+                    if client:
+                        entity = await client.get_entity(group_link)
+                        group_name = getattr(entity, "title", "") or ""
+                        
+                        # 获取最近50条消息
+                        messages = []
+                        async for message in client.iter_messages(entity, limit=50):
+                            if message.text and len(message.text.strip()) > 10:
+                                messages.append(message.text.strip())
+                        
+                        # 如果有足够的消息，进行分析
+                        if len(messages) >= 10:
+                            group_profile = await analyze_group_profile(messages, group_name)
+                            # 保存到数据库
+                            if group_profile and group_profile.get("style"):
+                                await save_group_profile(group_link, group_profile)
+                except Exception:
+                    # 分析失败不影响首句生成，继续使用空画像
+                    pass
+        
+        # 构建提示词
+        prompt_parts = ["你是一个 Telegram 私聊开场助手。"]
+        
+        if group_profile and group_profile.get("style"):
+            prompt_parts.append(f"群画像：{group_profile.get('style')} - {group_profile.get('summary', '')}")
+        
+        prompt_parts.extend([
+            f"命中关键词：{keyword}",
+            f"群消息内容：{original_text[:500]}",
+            f"用户生成要求：{prompt_text or '未提供'}",
+            "要求：自然、简短、像真人，不要吹牛，不要浮夸。"
+        ])
+        
+        if group_profile and group_profile.get("style"):
+            prompt_parts.append(f"注意：根据群风格（{group_profile.get('style')}）调整语气和内容。")
+        
+        ai_text = await _generate_ai_text("\n".join(prompt_parts))
         if ai_text:
             return ai_text.splitlines()[0].strip()
     templates = [line for line in prompt_text.splitlines() if line.strip()]
@@ -1588,7 +1634,7 @@ class TaskWorker:
         if not task:
             return
         reply_mode = "ai" if self.ai_followup_enabled else "manual"
-        first_reply = await _generate_first_reply(task, matched_keyword, message_text)
+        first_reply = await _generate_first_reply(task, matched_keyword, message_text, group_link, account_id)
         initial_status = "pending_first_reply" if first_reply else ("ai" if self.ai_followup_enabled else "waiting")
         conversation_id = await _create_conversation(
             task_id=self.task_id,
@@ -1639,23 +1685,29 @@ class TaskWorker:
         context_text = await _format_forward_context(group_link=group_link, sender=sender, matched_keyword=matched_keyword) if append_context else ""
         message_text = (message_text or "").strip()
 
-        async def send_to_target(send_client: Any, target: str) -> None:
+        async def send_to_target(send_client: Any, target: str, send_account_id: int) -> None:
+            resolved_target = self._resolve_group_target(target) or target
+            risk = await _check_group_message_risk(send_account_id, resolved_target)
+            if not risk.get("allow"):
+                raise RuntimeError(str(risk.get("reason") or "风控阻止"))
             if forward_as_original:
                 forwarded = await send_client.forward_messages(target, message)
                 if append_context:
                     forwarded_message = forwarded[0] if isinstance(forwarded, list) else forwarded
                     await send_client.send_message(target, context_text, reply_to=forwarded_message)
+                await _record_action(send_account_id, "gmsg", resolved_target)
                 return
             composed_parts = [part for part in [message_text, context_text] if part]
             if not composed_parts:
                 raise RuntimeError("命中的群消息没有可复制的文本内容")
             await send_client.send_message(target, "\n\n".join(composed_parts))
+            await _record_action(send_account_id, "gmsg", resolved_target)
 
         for target in self.forward_targets:
             if not await _claim_forward_target(self.task_id, group_link, message_id, target, account_id):
                 continue
             try:
-                await send_to_target(client, target)
+                await send_to_target(client, target, account_id)
                 await _update_forward_target_status(self.task_id, group_link, message_id, target, "forwarded")
                 await _create_forward_record(self.task_id, str(task["name"]), group_name, group_link, matched_keyword, target, "forwarded", message_id)
             except Exception as exc:
@@ -1667,7 +1719,7 @@ class TaskWorker:
                     if replacement_ready.get("ok") and replacement_client is not None:
                         try:
                             await _update_forward_target_account(self.task_id, group_link, message_id, target, replacement_account_id)
-                            await send_to_target(replacement_client, target)
+                            await send_to_target(replacement_client, target, replacement_account_id)
                             await _update_forward_target_status(self.task_id, group_link, message_id, target, "forwarded")
                             await _create_forward_record(self.task_id, str(task["name"]), group_name, group_link, matched_keyword, target, "forwarded", message_id)
                             await _log_event(
@@ -1898,7 +1950,9 @@ class TaskWorker:
                 handler = TextAnswerHandler()
                 result = await handler.handle(
                     client, entity.id, verification.question,
-                    ai_confidence_threshold=0.7
+                    ai_confidence_threshold=0.7,
+                    account_id=account_id,
+                    group_link=group_link,
                 )
                 
                 ai_answer = result.get("answer", "")
@@ -2198,15 +2252,13 @@ class GroupMessageTaskWorker:
         entity = await self._resolve_entity(client, account_id, group, config)
         if entity is None:
             return
-        async with aiosqlite.connect(DB_PATH) as db:
-            db.row_factory = aiosqlite.Row
-            risk = await _check_account_risk(db, account_id, "group_msg_active")
+        risk = await _check_group_message_risk(account_id, group["group_link"])
         if not risk.get("allow"):
             await self._handle_send_failure(config, record_id, account_id, str(risk.get("reason") or "风控阻止"), cooldown_seconds=int(risk.get("cooldown_seconds") or 0))
             return
         try:
             sent_message = await asyncio.wait_for(client.send_message(entity, text), timeout=30.0)
-            await _record_action(account_id, "gmsg")
+            await _record_action(account_id, "gmsg", group["group_link"])
             self._consecutive_failures[account_id] = 0
             await self._update_record(record_id, "sent", "", tg_message_id=str(getattr(sent_message, "id", "")), sent=True)
             await _update_binding(self.task_id, group["group_link"], account_id, status="sent", in_group=True)
@@ -2455,6 +2507,9 @@ class GroupMessageTaskWorker:
     async def _render_message(self, task: dict, config: dict, group: dict, account_id: int, group_index: int, message_index: int) -> str:
         if str(config.get("template_mode") or "rotation") == "ai":
             from app.ai_preview import generate_group_message_text
+            from app.ai_preview import analyze_group_profile
+            from app.db import fetch_group_profile
+            from app.db import save_group_profile
 
             account_name = str(account_id)
             async with aiosqlite.connect(DB_PATH) as db:
@@ -2463,12 +2518,47 @@ class GroupMessageTaskWorker:
                 await cursor.close()
             if row:
                 account_name = str(row[0] or row[1] or account_id)
+            
+            # 获取群画像（如果启用了群画像识别）
+            group_profile = None
+            group_link = str(group.get("group_link") or "")
+            enable_group_profile = bool(config.get("enable_group_profile"))
+            
+            if group_link and enable_group_profile:
+                # 先尝试从数据库读取
+                group_profile = await fetch_group_profile(group_link)
+                
+                # 如果没有画像，则分析并保存
+                if not group_profile:
+                    try:
+                        client = TELEGRAM_CLIENTS.get(account_id)
+                        if client:
+                            entity = await client.get_entity(group_link)
+                            group_name = str(group.get("group_name") or "")
+                            
+                            # 获取最近50条消息
+                            messages = []
+                            async for message in client.iter_messages(entity, limit=50):
+                                if message.text and len(message.text.strip()) > 10:
+                                    messages.append(message.text.strip())
+                            
+                            # 如果有足够的消息，进行分析
+                            if len(messages) >= 10:
+                                group_profile = await analyze_group_profile(messages, group_name)
+                                # 保存到数据库
+                                if group_profile and group_profile.get("style"):
+                                    await save_group_profile(group_link, group_profile)
+                    except Exception:
+                        # 分析失败不影响消息生成，继续使用空画像
+                        pass
+            
             return await generate_group_message_text(
                 prompt=str(config.get("ai_prompt") or "").strip(),
                 task_name=str(task.get("name") or ""),
                 group_name=str(group.get("group_name") or ""),
-                group_link=str(group.get("group_link") or ""),
+                group_link=group_link,
                 account_name=account_name,
+                group_profile=group_profile,
             )
         else:
             templates = config.get("templates") or []

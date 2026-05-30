@@ -279,6 +279,23 @@ export function TgResourcesView({ apiBase, accounts, onShowFeedback }: { apiBase
     }
   }
 
+  async function bulkClearProfiles() {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0) return;
+    const selectedLinks = items.filter(item => selectedIds.has(item.id)).map(item => item.link);
+    if (selectedLinks.length === 0) return;
+    if (!window.confirm(`确认清空选中的 ${selectedLinks.length} 个群的画像数据？`)) return;
+    try {
+      const result = await requestJson<{ ok: boolean; cleared?: number; message?: string }>("/api/tg-resources/clear-profiles", { method: "POST", body: JSON.stringify({ group_links: selectedLinks }) });
+      if (!result.ok) throw new Error(result.message || "清空画像失败");
+      clearSelection();
+      await loadAll();
+      onShowFeedback("success", `已清空 ${result.cleared || selectedLinks.length} 个群的画像`);
+    } catch (exc) {
+      onShowFeedback("error", exc instanceof Error ? exc.message : "清空画像失败");
+    }
+  }
+
   function openBulkCategory() {
     if (selectedIds.size === 0) return;
     setBulkCategoryTarget("");
@@ -427,15 +444,16 @@ export function TgResourcesView({ apiBase, accounts, onShowFeedback }: { apiBase
         </div>
       </div>
       {selectedIds.size > 0 && <div className="tg-resource-bulk-bar">
-        <span>已选 {selectedIds.size} 条</span>
-        <div className="tg-resource-bulk-actions">
-          <Button size="small" icon={<ArrowSyncRegular />} onClick={() => void bulkRefresh()} disabled={Boolean(refreshProgress)}>批量探测选中（{selectedIds.size}）</Button>
-          <Button size="small" onClick={() => void exportResources("selected")}>导出选中</Button>
-          <Button size="small" onClick={openBulkCategory}>变更分类</Button>
-          <Button size="small" appearance="primary" icon={<DeleteRegular />} onClick={() => void bulkDelete()}>批量删除</Button>
-          <Button size="small" appearance="subtle" onClick={clearSelection}>取消选择</Button>
-        </div>
-      </div>}
+         <span>已选 {selectedIds.size} 条</span>
+         <div className="tg-resource-bulk-actions">
+           <Button size="small" icon={<ArrowSyncRegular />} onClick={() => void bulkRefresh()} disabled={Boolean(refreshProgress)}>批量探测选中（{selectedIds.size}）</Button>
+           <Button size="small" onClick={() => void exportResources("selected")}>导出选中</Button>
+           <Button size="small" onClick={openBulkCategory}>变更分类</Button>
+           <Button size="small" onClick={() => void bulkClearProfiles()}>清空画像</Button>
+           <Button size="small" appearance="primary" icon={<DeleteRegular />} onClick={() => void bulkDelete()}>批量删除</Button>
+           <Button size="small" appearance="subtle" onClick={clearSelection}>取消选择</Button>
+         </div>
+       </div>}
       {probeStatus && <div className="tg-resource-probe-status" role="status" aria-live="polite">{probeStatus}</div>}
       {refreshProgress && <div className="tg-resource-progress-bar" role="status" aria-live="polite">
         <div className="tg-resource-progress-text">
@@ -455,6 +473,7 @@ export function TgResourcesView({ apiBase, accounts, onShowFeedback }: { apiBase
         <span>语言</span>
         <span>成员数</span>
         <span>分类</span>
+        <span>群画像</span>
         <span>状态</span>
         <span>操作</span>
       </div>
@@ -468,6 +487,7 @@ export function TgResourcesView({ apiBase, accounts, onShowFeedback }: { apiBase
           <span className="tg-resource-cell-copyable">{item.language || "-"}</span>
           <span className="tg-resource-cell-copyable">{item.member_count ? item.member_count.toLocaleString() : "-"}</span>
           <span className="tg-resource-cell-copyable">{item.category_name || "未分类"}</span>
+          <span className="tg-resource-cell-copyable" title={item.profile_summary || ""}>{item.profile_style || "-"}</span>
           <span>{refreshingIds.has(item.id) ? <span className="availability-pill refreshing">探测中…</span> : renderAvailability(item.availability, item.slow_mode_seconds)}</span>
           <span className="row-actions">
             <Button size="small" appearance="subtle" icon={<ArrowSyncRegular />} title={refreshingIds.has(item.id) ? "探测中…" : "探测"} aria-label="探测" disabled={refreshingIds.has(item.id)} onClick={() => void refreshResource(item)} />
