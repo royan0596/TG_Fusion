@@ -229,28 +229,43 @@ export function BulkInviteTaskDialog({
           .map((row) => normalizeContactIdentity(row.username))
           .filter(Boolean),
       );
-      const params = new URLSearchParams({
-        page: String(page),
-        page_size: String(CONTACT_LIBRARY_PAGE_SIZE),
-      });
-      if (search.trim()) params.set("search", search.trim());
-      const res = await fetch(`${apiBase}/api/${source}?${params}`);
-      const data = await res.json();
-      const contacts: ContactLibraryRow[] = ((data.items || []) as Array<Record<string, unknown>>).map((item) => ({
-        id: Number(item.id || 0),
-        source,
-        telegram_user_id: normalizeLibraryText(item.telegram_user_id),
-        username: normalizeLibraryText(item.username),
-        display_name: normalizeLibraryText(item.display_name),
-        created_at: normalizeLibraryText(item.created_at),
-      })).filter((c) => {
-        if (!c.id || (!c.username && !c.telegram_user_id)) return false;
-        const usernameKey = normalizeContactIdentity(c.username);
-        const userIdKey = normalizeContactIdentity(c.telegram_user_id);
-        return !existingIdentities.has(usernameKey) && !existingIdentities.has(userIdKey);
-      });
+      let currentPage = page;
+      let total = 0;
+      let contacts: ContactLibraryRow[] = [];
+      let totalPages = 1;
+
+      // Server pagination cannot exclude already-added contacts, so skip empty
+      // filtered pages instead of showing a blank first page.
+      while (currentPage <= totalPages) {
+        const params = new URLSearchParams({
+          page: String(currentPage),
+          page_size: String(CONTACT_LIBRARY_PAGE_SIZE),
+        });
+        if (search.trim()) params.set("search", search.trim());
+        const res = await fetch(`${apiBase}/api/${source}?${params}`);
+        const data = await res.json();
+        total = Number(data.total || 0);
+        totalPages = Math.max(1, Math.ceil(total / CONTACT_LIBRARY_PAGE_SIZE));
+        contacts = ((data.items || []) as Array<Record<string, unknown>>).map((item) => ({
+          id: Number(item.id || 0),
+          source,
+          telegram_user_id: normalizeLibraryText(item.telegram_user_id),
+          username: normalizeLibraryText(item.username),
+          display_name: normalizeLibraryText(item.display_name),
+          created_at: normalizeLibraryText(item.created_at),
+        })).filter((c) => {
+          if (!c.id || (!c.username && !c.telegram_user_id)) return false;
+          const usernameKey = normalizeContactIdentity(c.username);
+          const userIdKey = normalizeContactIdentity(c.telegram_user_id);
+          return !existingIdentities.has(usernameKey) && !existingIdentities.has(userIdKey);
+        });
+        if (contacts.length > 0 || currentPage >= totalPages) break;
+        currentPage += 1;
+      }
+
       setLibraryContacts(contacts);
-      setLibraryTotal(Number(data.total || contacts.length || 0));
+      setLibraryTotal(total || contacts.length || 0);
+      setLibraryPage(currentPage);
     } catch (err) {
       console.error("加载联系人库失败:", err);
       setLibraryContacts([]);
