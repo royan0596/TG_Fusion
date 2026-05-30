@@ -142,6 +142,7 @@ export function BulkInviteTaskDialog({
   const [contactImportOpen, setContactImportOpen] = useState(false);
   const [contactImportText, setContactImportText] = useState("");
   const [contactLibraryOpen, setContactLibraryOpen] = useState(false);
+  const [libraryAllContacts, setLibraryAllContacts] = useState<ContactLibraryRow[]>([]);
   const [libraryContacts, setLibraryContacts] = useState<ContactLibraryRow[]>([]);
   const [selectedLibraryKeys, setSelectedLibraryKeys] = useState<Set<string>>(new Set());
   const [selectedLibraryRows, setSelectedLibraryRows] = useState<Record<string, ContactLibraryRow>>({});
@@ -221,7 +222,16 @@ export function BulkInviteTaskDialog({
   // 加载联系人库
   const libraryKey = (row: Pick<ContactLibraryRow, "source" | "id">) => `${row.source}:${row.id}`;
 
-  const loadContactLibrary = async (search = librarySearch, source = librarySource, page = libraryPage) => {
+  const showLibraryPage = (items: ContactLibraryRow[], page: number) => {
+    const totalPages = Math.max(1, Math.ceil(items.length / CONTACT_LIBRARY_PAGE_SIZE));
+    const safePage = Math.min(Math.max(1, page), totalPages);
+    const start = (safePage - 1) * CONTACT_LIBRARY_PAGE_SIZE;
+    setLibraryContacts(items.slice(start, start + CONTACT_LIBRARY_PAGE_SIZE));
+    setLibraryPage(safePage);
+    setLibraryTotal(items.length);
+  };
+
+  const loadContactLibrary = async (search = librarySearch, source = librarySource, page = 1) => {
     setLibraryLoading(true);
     try {
       const existingIdentities = new Set(
@@ -229,24 +239,25 @@ export function BulkInviteTaskDialog({
           .map((row) => normalizeContactIdentity(row.username))
           .filter(Boolean),
       );
-      let currentPage = page;
+      const backendPageSize = 1000;
+      let backendPage = 1;
       let total = 0;
-      let contacts: ContactLibraryRow[] = [];
       let totalPages = 1;
+      const allContacts: ContactLibraryRow[] = [];
 
-      // Server pagination cannot exclude already-added contacts, so skip empty
-      // filtered pages instead of showing a blank first page.
-      while (currentPage <= totalPages) {
+      // Build client-side pages after excluding already-added contacts. This
+      // avoids blank UI pages when a server page is fully filtered out.
+      while (backendPage <= totalPages) {
         const params = new URLSearchParams({
-          page: String(currentPage),
-          page_size: String(CONTACT_LIBRARY_PAGE_SIZE),
+          page: String(backendPage),
+          page_size: String(backendPageSize),
         });
         if (search.trim()) params.set("search", search.trim());
         const res = await fetch(`${apiBase}/api/${source}?${params}`);
         const data = await res.json();
         total = Number(data.total || 0);
-        totalPages = Math.max(1, Math.ceil(total / CONTACT_LIBRARY_PAGE_SIZE));
-        contacts = ((data.items || []) as Array<Record<string, unknown>>).map((item) => ({
+        totalPages = Math.max(1, Math.ceil(total / backendPageSize));
+        const pageContacts: ContactLibraryRow[] = ((data.items || []) as Array<Record<string, unknown>>).map((item) => ({
           id: Number(item.id || 0),
           source,
           telegram_user_id: normalizeLibraryText(item.telegram_user_id),
@@ -259,17 +270,18 @@ export function BulkInviteTaskDialog({
           const userIdKey = normalizeContactIdentity(c.telegram_user_id);
           return !existingIdentities.has(usernameKey) && !existingIdentities.has(userIdKey);
         });
-        if (contacts.length > 0 || currentPage >= totalPages) break;
-        currentPage += 1;
+        allContacts.push(...pageContacts);
+        backendPage += 1;
       }
 
-      setLibraryContacts(contacts);
-      setLibraryTotal(total || contacts.length || 0);
-      setLibraryPage(currentPage);
+      setLibraryAllContacts(allContacts);
+      showLibraryPage(allContacts, page);
     } catch (err) {
       console.error("加载联系人库失败:", err);
+      setLibraryAllContacts([]);
       setLibraryContacts([]);
       setLibraryTotal(0);
+      setLibraryPage(1);
     }
     setLibraryLoading(false);
   };
@@ -963,8 +975,7 @@ export function BulkInviteTaskDialog({
                           disabled={libraryPage <= 1 || libraryLoading}
                           onClick={() => {
                             const nextPage = Math.max(1, libraryPage - 1);
-                            setLibraryPage(nextPage);
-                            void loadContactLibrary(librarySearch, librarySource, nextPage);
+                            showLibraryPage(libraryAllContacts, nextPage);
                           }}
                           type="button"
                         >
@@ -974,8 +985,7 @@ export function BulkInviteTaskDialog({
                           disabled={libraryPage >= libraryTotalPages || libraryLoading}
                           onClick={() => {
                             const nextPage = Math.min(libraryTotalPages, libraryPage + 1);
-                            setLibraryPage(nextPage);
-                            void loadContactLibrary(librarySearch, librarySource, nextPage);
+                            showLibraryPage(libraryAllContacts, nextPage);
                           }}
                           type="button"
                         >
