@@ -32,6 +32,7 @@ import packageJson from "../package.json";
 import starCoreLogo from "./assets/star-core-logo.svg";
 import { ActiveUserCollectTaskDialog, type ActiveUserCollectTaskPayload } from "./active-user-collect-task-dialog";
 import { GroupMessageTaskDialog, type GroupMessageRecord, type GroupMessageTaskPayload } from "./group-message-task-dialog";
+import { BulkInviteTaskDialog, type BulkInviteTaskPayload } from "./bulk-invite-task-dialog";
 import { TaskDialogShell } from "./task-dialog-shell";
 import { TgResourcesView } from "./tg-resources-view";
 import { CustomersView } from "./customers-view";
@@ -100,6 +101,15 @@ type TaskDraft = {
   account_ids: number[];
   group_message_config?: Record<string, unknown>;
   active_user_collect_config?: Record<string, unknown>;
+  // 批量邀请任务相关字段
+  contact_list?: string[];
+  invites_per_account?: number;
+  invite_interval_seconds?: number;
+  max_concurrent_accounts?: number;
+  creator_account_id?: number;
+  exclude_in_group?: boolean;
+  exclude_privacy_restricted?: boolean;
+  require_username?: boolean;
   status: string;
 };
 type TaskRow = TaskDraft & {
@@ -118,6 +128,13 @@ type TaskRow = TaskDraft & {
   send_failed_count?: number;
   send_skipped_count?: number;
   send_pending_count?: number;
+  // 批量邀请任务进度字段
+  progress?: number;
+  success_count?: number;
+  failed_count?: number;
+  pending_count?: number;
+  skipped_count?: number;
+  working_accounts?: number;
 };
 type TaskConversation = { id: number; task_id: number; task_name: string; target_display_name: string; status: string; reason: string; updated_at: string; hit_keyword: string; source_group_link: string; source_group_name?: string; reply_mode: string; notifications_enabled: boolean; account_id?: number | null; account_phone?: string; account_display_name?: string; verification_type?: string; group_link?: string };
 type ForwardRecord = { id: number; task_id: number; task_name: string; group_name: string; group_link: string; keyword: string; target_name: string; status: string; error_message: string; updated_at: string };
@@ -322,6 +339,7 @@ export function App() {
   const [proxySubscriptionDialogOpen, setProxySubscriptionDialogOpen] = useState(false);
   const [taskDialogOpen, setTaskDialogOpen] = useState(false);
   const [groupMessageTaskDialogOpen, setGroupMessageTaskDialogOpen] = useState(false);
+  const [bulkInviteTaskDialogOpen, setBulkInviteTaskDialogOpen] = useState(false);
   const [riskDialogOpen, setRiskDialogOpen] = useState(false);
   const [riskDeleteDialogOpen, setRiskDeleteDialogOpen] = useState(false);
   const [apiDialogOpen, setApiDialogOpen] = useState(false);
@@ -379,6 +397,9 @@ export function App() {
   const [groupMessageTaskStarting, setGroupMessageTaskStarting] = useState(false);
   const [editingGroupMessageTask, setEditingGroupMessageTask] = useState<TaskRow | null>(null);
   const [groupMessageRecords, setGroupMessageRecords] = useState<GroupMessageRecord[]>([]);
+  const [bulkInviteTaskSaving, setBulkInviteTaskSaving] = useState(false);
+  const [bulkInviteTaskStarting, setBulkInviteTaskStarting] = useState(false);
+  const [editingBulkInviteTask, setEditingBulkInviteTask] = useState<TaskRow | null>(null);
   const [refreshingTaskGroupIndex, setRefreshingTaskGroupIndex] = useState<number | null>(null);
   const [taskPreviewOpen, setTaskPreviewOpen] = useState(false);
   const [taskPreviewLoading, setTaskPreviewLoading] = useState(false);
@@ -640,6 +661,12 @@ export function App() {
     setActiveUserCollectTaskDialogOpen(true);
   }
 
+  async function openNewBulkInviteTask() {
+    await ensureTaskDependenciesLoaded();
+    setEditingBulkInviteTask(null);
+    setBulkInviteTaskDialogOpen(true);
+  }
+
   async function openGroupMessageTaskEditor(task: TaskRow) {
     await ensureTaskDependenciesLoaded();
     setEditingGroupMessageTask(task);
@@ -651,6 +678,12 @@ export function App() {
     await ensureTaskDependenciesLoaded();
     setEditingActiveUserCollectTask(task);
     setActiveUserCollectTaskDialogOpen(true);
+  }
+
+  async function openBulkInviteTaskEditor(task: TaskRow) {
+    await ensureTaskDependenciesLoaded();
+    setEditingBulkInviteTask(task);
+    setBulkInviteTaskDialogOpen(true);
   }
 
   async function saveActiveUserCollectTask(draft: ActiveUserCollectTaskPayload, nextStatus: "draft" | "running") {
@@ -696,6 +729,33 @@ export function App() {
     } finally {
       setActiveUserCollectTaskSaving(false);
       setActiveUserCollectTaskStarting(false);
+    }
+  }
+
+  async function saveBulkInviteTask(draft: BulkInviteTaskPayload, nextStatus: "draft" | "running") {
+    if (bulkInviteTaskSaving) return { ok: false };
+    setBulkInviteTaskSaving(true);
+    setBulkInviteTaskStarting(nextStatus === "running");
+    setFeedback({ tone: "success", text: "批量邀请建群任务UI已创建（后端功能待实现）", sticky: true });
+    
+    try {
+      // 暂时只是模拟保存，不实际调用后端API
+      console.log("保存批量邀请建群任务（暂未实现）:", draft, nextStatus);
+      
+      // 模拟延迟
+      await new Promise(resolve => setTimeout(resolve, 500));
+      
+      setBulkInviteTaskDialogOpen(false);
+      setEditingBulkInviteTask(null);
+      setFeedback({ tone: "success", text: nextStatus === "running" ? "批量邀请建群任务已创建（后端功能待实现）" : "批量邀请建群任务草稿已保存" });
+      
+      return { ok: true };
+    } catch (exc) {
+      setFeedback({ tone: "error", text: exc instanceof Error ? exc.message : "批量邀请建群任务保存失败" });
+      return { ok: false };
+    } finally {
+      setBulkInviteTaskSaving(false);
+      setBulkInviteTaskStarting(false);
     }
   }
 
@@ -1832,7 +1892,7 @@ export function App() {
           </div>
         </header>
         <section className="content-shell">
-          {activePage === "tasks" && <TasksConsole conversations={taskConversations} forwardRecords={forwardRecords} tasks={tasks} summary={summary} online={online} onAddActiveUserCollect={openNewActiveUserCollectTask} onAddGroupMessage={openNewGroupMessageTask} onAddMonitor={async () => { await ensureTaskDependenciesLoaded(); setEditingTaskId(null); setTaskDraft({ ...EMPTY_TASK_DRAFT, category: "monitor", behavior_mode: "dm" }); setTaskDialogOpen(true); }} onEdit={(task) => task.category === "group_message" ? openGroupMessageTaskEditor(task) : task.category === "active_user_collect" ? openActiveUserCollectTaskEditor(task) : openTaskEditor(task)} onDelete={deleteTaskRow} onRefresh={refreshTasks} onSetStatus={changeTaskStatus} onShowFeedback={showFeedback} />}
+          {activePage === "tasks" && <TasksConsole conversations={taskConversations} forwardRecords={forwardRecords} tasks={tasks} summary={summary} online={online} onAddActiveUserCollect={openNewActiveUserCollectTask} onAddGroupMessage={openNewGroupMessageTask} onAddBulkInvite={openNewBulkInviteTask} onAddMonitor={async () => { await ensureTaskDependenciesLoaded(); setEditingTaskId(null); setTaskDraft({ ...EMPTY_TASK_DRAFT, category: "monitor", behavior_mode: "dm" }); setTaskDialogOpen(true); }} onEdit={(task) => task.category === "bulk_invite" ? openBulkInviteTaskEditor(task) : task.category === "group_message" ? openGroupMessageTaskEditor(task) : task.category === "active_user_collect" ? openActiveUserCollectTaskEditor(task) : openTaskEditor(task)} onDelete={deleteTaskRow} onRefresh={refreshTasks} onSetStatus={changeTaskStatus} onShowFeedback={showFeedback} />}
           {activePage === "customers" && <CustomersView apiBase={API_BASE} onShowFeedback={showFeedback} />}
           {activePage === "accounts" && <AccountsView accounts={accounts} apiProfiles={apiProfiles} groups={accountGroups} proxies={proxies} selectedAccountIds={selectedAccountIds} selectedGroupId={selectedGroupId} total={accountTotal} loading={accountsLoading} error={accountsError} message={accountsMessage} onRefreshAccounts={async () => { await loadAccounts({ setAccounts, setAccountTotal, setAccountsError, setAccountsLoading, cancelled: () => false }); }} onSelectAccounts={setSelectedAccountIds} onSelectGroup={setSelectedGroupId} onAddGroup={() => { setEditingGroupId(null); setGroupDraft({ name: "", description: "", api_profile_id: "", default_proxy_source: "inherit", default_proxy_id: "", risk_policy: "trusted" }); setGroupDialogOpen(true); }} onEditGroup={openGroupEditor} onDeleteGroup={confirmDeleteGroup} onAddAccount={() => { setEditingAccountId(null); setAccountDraft({ ...EMPTY_ACCOUNT_DRAFT, group_id: selectedGroupId ? String(selectedGroupId) : "" }); setAccountDialogOpen(true); }} onLoginAddAccount={() => { setLoginAccountDraft({ ...EMPTY_LOGIN_ACCOUNT_DRAFT, group_id: selectedGroupId ? String(selectedGroupId) : "" }); setLoginAccountDialogOpen(true); }} onBulkAssignProxy={bulkAssignSelectedAccountProxies} onBulkDelete={bulkDeleteSelectedAccounts} onBulkMoveToGroup={bulkMoveSelectedAccountsToGroup} onBulkOnline={bulkOnlineSelectedAccounts} onEditAccount={openAccountEditor} onDeleteAccount={confirmDeleteAccount} onImportSessions={() => { setSessionImportDraft({ directory: "", group_id: "", api_profile_id: "", proxy_source: "inherit", proxy_id: "" }); setSessionImportDialogOpen(true); }} onToggleOnline={toggleAccountOnline} onToggleMessageNotifications={toggleAccountMessageNotifications} onValidate={validateAccountRow} onShowFeedback={showFeedback} />}
           {activePage === "groups" && <TgResourcesView accounts={accounts} apiBase={API_BASE} onShowFeedback={showFeedback} />}
@@ -1848,6 +1908,7 @@ export function App() {
       <TaskDialogShell accounts={accounts} accountGroups={accountGroups} apiBase={API_BASE} draft={taskDraft} editing={Boolean(editingTaskId)} knowledgeBases={knowledgeBases} taskId={editingTaskId} taskConversations={taskConversations} forwardRecords={forwardRecords} onChange={setTaskDraft} onClose={() => { if (!taskSaving) setTaskDialogOpen(false); }} onClosePreview={closeTaskPreview} onPreviewFirstReplies={previewTaskFirstReplies} previewError={taskPreviewError} previewItems={taskPreviewItems} previewLoading={taskPreviewLoading} previewOpen={taskPreviewOpen} refreshingGroupIndex={refreshingTaskGroupIndex} onRefreshTaskGroupSnapshot={refreshTaskGroupSnapshot} onSave={saveTask} open={taskDialogOpen} saving={taskSaving} starting={taskStarting} />
       <ActiveUserCollectTaskDialog apiBase={API_BASE} accounts={accounts} accountGroups={accountGroups} editingTask={editingActiveUserCollectTask} saving={activeUserCollectTaskSaving} starting={activeUserCollectTaskStarting} open={activeUserCollectTaskDialogOpen} onClose={() => { if (!activeUserCollectTaskSaving) { setActiveUserCollectTaskDialogOpen(false); setEditingActiveUserCollectTask(null); } }} onRefreshTaskGroupSnapshot={refreshGroupMessageSnapshot} onSave={(draft) => saveActiveUserCollectTask(draft, "draft")} onSaveAndStart={(draft) => saveActiveUserCollectTask(draft, "running").then(() => undefined)} />
       <GroupMessageTaskDialog apiBase={API_BASE} accounts={accounts} accountGroups={accountGroups} editingTask={editingGroupMessageTask} knowledgeBases={knowledgeBases} records={groupMessageRecords} saving={groupMessageTaskSaving} starting={groupMessageTaskStarting} open={groupMessageTaskDialogOpen} onClose={() => { if (!groupMessageTaskSaving) { setGroupMessageTaskDialogOpen(false); setEditingGroupMessageTask(null); setGroupMessageRecords([]); } }} onRefreshTaskGroupSnapshot={refreshGroupMessageSnapshot} onRetryFailedRecords={retryGroupMessageFailedRecords} onRetryRecord={retryGroupMessageRecord} onPreviewAi={previewGroupMessageAi} onSave={saveGroupMessageTask} />
+      <BulkInviteTaskDialog apiBase={API_BASE} accounts={accounts} accountGroups={accountGroups} editingTask={editingBulkInviteTask} saving={bulkInviteTaskSaving} starting={bulkInviteTaskStarting} open={bulkInviteTaskDialogOpen} onClose={() => { if (!bulkInviteTaskSaving) { setBulkInviteTaskDialogOpen(false); setEditingBulkInviteTask(null); } }} onSave={saveBulkInviteTask} />
       <SessionImportDialogs accountGroups={accountGroups} apiProfiles={apiProfiles} open={sessionImportDialogOpen} onChange={setSessionImportDraft} onClose={() => setSessionImportDialogOpen(false)} onSave={importSessionFiles} proxies={proxies} proxySubscriptions={proxySubscriptions} value={sessionImportDraft} />
       <ProxyDialogs bulkOpen={proxyBulkDialogOpen} bulkText={proxyBulkText} deleteOpen={proxyDeleteDialogOpen} draft={proxyDraft} editing={Boolean(editingProxyId)} feedback={feedback} onBulkChange={setProxyBulkText} onBulkSave={bulkImportProxies} onChange={setProxyDraft} onCloseBulk={() => setProxyBulkDialogOpen(false)} onCloseDelete={() => setProxyDeleteDialogOpen(false)} onCloseProxy={() => setProxyDialogOpen(false)} onConfirmDelete={() => deletingProxyId && deleteProxyRow(deletingProxyId)} onSave={addProxy} proxyOpen={proxyDialogOpen} />
       <ProxySubscriptionDialogs draft={proxySubscriptionDraft} editing={Boolean(editingProxySubscriptionId)} onChange={setProxySubscriptionDraft} onClose={() => { setProxySubscriptionDialogOpen(false); setEditingProxySubscriptionId(null); }} onSave={saveProxySubscription} open={proxySubscriptionDialogOpen} />
@@ -2036,7 +2097,7 @@ function CollapseChevronIcon({ collapsed }: { collapsed: boolean }) {
  return <svg aria-hidden="true" className={collapsed ? "collapse-chevron collapsed" : "collapse-chevron"} fill="none" height="20" viewBox="0 0 20 20" width="20"><path d="m5.5 7.5 4.5 4.5 4.5-4.5" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" /></svg>;
 }
 
-function TasksConsole({ conversations, forwardRecords, tasks, summary, online, onAddActiveUserCollect, onAddGroupMessage, onAddMonitor, onEdit, onDelete, onRefresh, onSetStatus, onShowFeedback }: { conversations: TaskConversation[]; forwardRecords: ForwardRecord[]; tasks: TaskRow[]; summary: Summary | null; online: boolean; onAddActiveUserCollect: () => void; onAddGroupMessage: () => void; onAddMonitor: () => void; onEdit: (task: TaskRow) => void; onDelete: (id: number) => void; onRefresh: () => Promise<void>; onSetStatus: (id: number, status: string) => Promise<void>; onShowFeedback: (tone: "success" | "error", text: string) => void }) {
+function TasksConsole({ conversations, forwardRecords, tasks, summary, online, onAddActiveUserCollect, onAddGroupMessage, onAddBulkInvite, onAddMonitor, onEdit, onDelete, onRefresh, onSetStatus, onShowFeedback }: { conversations: TaskConversation[]; forwardRecords: ForwardRecord[]; tasks: TaskRow[]; summary: Summary | null; online: boolean; onAddActiveUserCollect: () => void; onAddGroupMessage: () => void; onAddBulkInvite: () => void; onAddMonitor: () => void; onEdit: (task: TaskRow) => void; onDelete: (id: number) => void; onRefresh: () => Promise<void>; onSetStatus: (id: number, status: string) => Promise<void>; onShowFeedback: (tone: "success" | "error", text: string) => void }) {
   void forwardRecords;
   const [leftTab, setLeftTab] = useState<"running" | "draft">("running");
   const [selectedConversationId, setSelectedConversationId] = useState<number | null>(null);
@@ -2271,6 +2332,7 @@ function TasksConsole({ conversations, forwardRecords, tasks, summary, online, o
             <MenuItem onClick={onAddMonitor}>监控任务</MenuItem>
             <MenuItem onClick={onAddActiveUserCollect}>联系人采集</MenuItem>
             <MenuItem onClick={onAddGroupMessage}>发群信息任务</MenuItem>
+            <MenuItem onClick={onAddBulkInvite}>批量邀请建群</MenuItem>
           </MenuList>
         </MenuPopover>
       </Menu>
@@ -2496,6 +2558,11 @@ function formatTaskMeta(task: TaskRow) {
     const mode = config.schedule_mode === "once" ? "扫描一次" : config.schedule_mode === "recurring" ? `周期采集 每${config.recurring_minutes || 360}分钟` : "持续采集";
     return `联系人采集，${mode}，群:${task.group_total ?? task.task_groups.length}，账号:${task.account_total ?? task.account_ids.length}`;
   }
+  if (task.category === "bulk_invite") {
+    const contactCount = task.contact_list?.length || 0;
+    const accountCount = task.account_ids?.length || 0;
+    return `批量邀请建群，目标1群，联系人${contactCount}，账号${accountCount}`;
+  }
   return `${task.category === "monitor" ? "监控任务" : "养号任务"}，${task.behavior_mode === "forward" ? "转发" : "私聊"}，${formatTaskAccountSummary(task)}`;
 }
 
@@ -2505,6 +2572,12 @@ function formatTaskRuntimeSummary(task: TaskRow) {
   }
   if (task.category === "active_user_collect") {
     return `运行 ${formatTaskRuntime(task.runtime_seconds ?? 0)} · 采集 ${task.hit_count ?? 0} 个联系人`;
+  }
+  if (task.category === "bulk_invite") {
+    const successCount = task.success_count || 0;
+    const totalCount = task.contact_list?.length || 0;
+    const runtime = formatTaskRuntime(task.runtime_seconds || 0);
+    return `运行 ${runtime} · 成功 ${successCount}/${totalCount} 次`;
   }
   return `运行 ${formatTaskRuntime(task.runtime_seconds ?? 0)} · 命中 ${task.hit_count ?? 0} 次`;
 }
