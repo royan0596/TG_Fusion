@@ -495,7 +495,7 @@ export function BulkInviteTaskDialog({
                     </Button>
                   </div>
 
-                  <div className="group-message-data-table">
+                  <div className="group-message-data-table gmt-contact-table">
                     <div className="group-message-data-table-header">
                       <span className="group-message-selection-cell">
                         <input
@@ -568,7 +568,7 @@ export function BulkInviteTaskDialog({
                     <div className="gmt-block-head">
                       <h3 className="gmt-block-title">过滤选项</h3>
                     </div>
-                    <div className="filter-options">
+                    <div style={{ display: "flex", gap: "20px", flexWrap: "wrap" }}>
                       <Checkbox
                         checked={draft.exclude_in_group}
                         onChange={(_, data) =>
