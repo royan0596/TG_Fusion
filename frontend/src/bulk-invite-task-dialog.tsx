@@ -488,16 +488,16 @@ export function BulkInviteTaskDialog({
                     </Button>
                     <Button
                       appearance="secondary"
-                      disabled={!selectedContactCount}
+                      disabled={selectedContactCount === 0}
                       onClick={removeSelectedContacts}
                     >
                       批量删除{selectedContactCount ? `（${selectedContactCount}）` : ""}
                     </Button>
                   </div>
 
-                  <div className="group-message-data-table gmt-contact-table">
-                    <div className="group-message-data-table-header">
-                      <span className="group-message-selection-cell">
+                  <div className="customers-table">
+                    <div className="customers-table-header gmt-contact-table-header">
+                      <span className="customers-cell-check">
                         <input
                           aria-label="全选联系人"
                           checked={allContactsSelected}
@@ -509,18 +509,18 @@ export function BulkInviteTaskDialog({
                       <span>联系人</span>
                       <span>操作</span>
                     </div>
-                    <div className="group-message-data-table-body">
+                    <div className="customers-table-body">
                       {contactRows.length === 0 ? (
-                        <div className="group-message-data-table-empty">
+                        <div className="customers-table-empty">
                           暂无联系人，点击"外部导入"或"从联系人库选择"添加。
                         </div>
                       ) : (
                         contactRows.map((item) => (
                           <div
-                            className="group-message-data-table-row"
+                            className="customers-table-row gmt-contact-table-header"
                             key={item.id}
                           >
-                            <span className="group-message-selection-cell">
+                            <span className="customers-cell-check">
                               <input
                                 aria-label={`选择联系人 ${item.username}`}
                                 checked={selectedContactIds.has(item.id)}
@@ -531,19 +531,19 @@ export function BulkInviteTaskDialog({
                               />
                             </span>
                             <span
-                              className="group-message-table-cell-ellipsis"
+                              className="customers-cell-ellipsis"
                               title={item.username}
                             >
                               {item.username}
                             </span>
-                            <div className="group-message-row-actions">
+                            <div className="customers-cell-actions">
                               <button
-                                className="group-message-table-icon delete"
+                                className="customers-action-btn delete"
                                 onClick={() => removeContactRow(item.id)}
                                 title="删除"
                                 type="button"
                               >
-                                ×
+                                删除
                               </button>
                             </div>
                           </div>

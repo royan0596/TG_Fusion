@@ -6137,13 +6137,9 @@ button {
 }
 
 /* 联系人表格样式 */
-.gmt-contact-table {
-  grid-template-columns: 40px 1fr 80px !important;
-}
-
-.gmt-contact-table .group-message-data-table-header,
-.gmt-contact-table .group-message-data-table-row {
-  grid-template-columns: 40px 1fr 80px !important;
+.gmt-contact-table-header {
+  grid-template-columns: 36px 1fr 80px !important;
+  min-width: 400px !important;
 }
 
 
