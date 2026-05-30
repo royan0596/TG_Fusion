@@ -114,6 +114,11 @@ function formatDuration(seconds: number): string {
   return `${seconds}s`;
 }
 
+function normalizeLibraryText(value: unknown): string {
+  const text = String(value ?? "").trim();
+  return text && text.toLowerCase() !== "none" && text.toLowerCase() !== "null" ? text : "";
+}
+
 export function BulkInviteTaskDialog({
   open,
   apiBase,
@@ -225,10 +230,10 @@ export function BulkInviteTaskDialog({
       const contacts: ContactLibraryRow[] = ((data.items || []) as Array<Record<string, unknown>>).map((item) => ({
         id: Number(item.id || 0),
         source,
-        telegram_user_id: String(item.telegram_user_id || ""),
-        username: String(item.username || ""),
-        display_name: String(item.display_name || ""),
-        created_at: String(item.created_at || ""),
+        telegram_user_id: normalizeLibraryText(item.telegram_user_id),
+        username: normalizeLibraryText(item.username),
+        display_name: normalizeLibraryText(item.display_name),
+        created_at: normalizeLibraryText(item.created_at),
       })).filter((c) => Boolean(c.id) && Boolean(c.username || c.telegram_user_id));
       setLibraryContacts(contacts);
       setLibraryTotal(Number(data.total || contacts.length || 0));
@@ -805,7 +810,7 @@ export function BulkInviteTaskDialog({
               />
               <section
                 aria-label="外部导入联系人"
-                className="task-inline-panel task-inline-panel-wide"
+                className="task-inline-panel task-inline-panel-wide bulk-contact-library-panel"
                 role="dialog"
               >
                 <div className="task-inline-panel-head">
@@ -868,10 +873,10 @@ export function BulkInviteTaskDialog({
                     value={librarySearch}
                     onChange={(_, data) => setLibrarySearch(data.value)}
                   />
-                  <Button onClick={() => { setLibraryPage(1); void loadContactLibrary(librarySearch, librarySource, 1); }}>
+                  <Button size="small" onClick={() => { setLibraryPage(1); void loadContactLibrary(librarySearch, librarySource, 1); }}>
                     搜索
                   </Button>
-                  <Button appearance="secondary" onClick={() => { setLibrarySearch(""); setLibraryPage(1); void loadContactLibrary("", librarySource, 1); }}>
+                  <Button size="small" appearance="secondary" onClick={() => { setLibrarySearch(""); setLibraryPage(1); void loadContactLibrary("", librarySource, 1); }}>
                     重置
                   </Button>
                 </div>

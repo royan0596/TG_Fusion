@@ -6147,8 +6147,48 @@ button {
   grid-template-columns: 36px minmax(180px, 1.35fr) minmax(140px, 1fr) 168px !important;
 }
 
+.bulk-contact-library-panel {
+  width: min(760px, calc(100vw - 120px));
+  max-height: min(620px, calc(100vh - 120px));
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+
+.bulk-contact-library-panel .task-inline-panel-head {
+  padding: 10px 14px;
+  gap: 8px;
+}
+
+.bulk-contact-library-panel .task-inline-panel-head h3 {
+  font-size: 16px;
+}
+
+.bulk-contact-library-panel .task-inline-panel-body {
+  min-height: 0;
+  padding: 10px 14px;
+}
+
+.bulk-contact-library-panel .task-inline-panel-actions {
+  align-items: center;
+  padding: 8px 14px 12px;
+}
+
+.bulk-contact-library-panel .task-resource-picker-search {
+  width: 220px;
+}
+
+.bulk-contact-library-panel .task-resource-picker-filter {
+  width: 140px;
+  height: 34px;
+}
+
+.bulk-contact-library-picker .task-resource-picker-header,
+.bulk-contact-library-picker .task-resource-picker-row {
+  padding: 5px 8px;
+  gap: 8px;
+}
+
 .bulk-contact-library-body {
-  max-height: 420px;
+  max-height: 360px;
 }
 
 .task-inline-panel-note {
