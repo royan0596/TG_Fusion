@@ -397,29 +397,20 @@ export function BulkInviteTaskDialog({
                       </label>
                     </div>
 
-                    <div className="assignment-preview">
-                      <div className="assignment-preview-item">
-                        <span>自动分配：</span>
-                        <span>每个账号邀请 {draft.invites_per_account} 人</span>
-                      </div>
-                      <div className="assignment-preview-item">
-                        <span>需要账号数：</span>
-                        <strong>{neededAccounts} 个</strong>
-                      </div>
-                      <div className="assignment-preview-item">
-                        <span>可用账号数：</span>
-                        <strong
-                          style={{
-                            color:
-                              availableAccountCount >= neededAccounts
-                                ? "#107c10"
-                                : "#d13438",
-                          }}
-                        >
-                          {availableAccountCount} 个{" "}
-                          {availableAccountCount >= neededAccounts ? "✅" : "❌"}
-                        </strong>
-                      </div>
+                    <div className="assignment-preview" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <span>自动分配：每个账号邀请 {draft.invites_per_account} 人</span>
+                      <span>需要账号数：<strong>{neededAccounts} 个</strong></span>
+                      <span>可用账号数：<strong
+                        style={{
+                          color:
+                            availableAccountCount >= neededAccounts
+                              ? "#107c10"
+                              : "#d13438",
+                        }}
+                      >
+                        {availableAccountCount} 个{" "}
+                        {availableAccountCount >= neededAccounts ? "✅" : "❌"}
+                      </strong></span>
                     </div>
                   </div>
                 </section>
