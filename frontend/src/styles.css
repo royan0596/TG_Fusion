@@ -6138,7 +6138,7 @@ button {
 
 /* 联系人表格样式 */
 .gmt-contact-table-header {
-  grid-template-columns: 36px 1fr 80px !important;
+  grid-template-columns: 36px 1fr 80px 80px !important;
   min-width: 400px !important;
 }
 

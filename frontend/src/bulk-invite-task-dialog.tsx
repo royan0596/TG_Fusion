@@ -142,6 +142,7 @@ export function BulkInviteTaskDialog({
         const rows: ContactRow[] = contacts.map((username, index) => ({
           id: Date.now() + index,
           username,
+          status: "pending", // 编辑时默认也是待邀请状态
         }));
         setContactRows(rows);
       } else {
@@ -171,6 +172,9 @@ export function BulkInviteTaskDialog({
   type ContactRow = {
     id: number;
     username: string;
+    status?: string; // pending, success, failed, skipped
+    error_message?: string;
+    invited_at?: string;
   };
 
   const [contactRows, setContactRows] = useState<ContactRow[]>([]);
@@ -181,6 +185,7 @@ export function BulkInviteTaskDialog({
     const newRows: ContactRow[] = contacts.map((username, index) => ({
       id: Date.now() + index,
       username,
+      status: "pending", // 默认状态为待邀请
     }));
     setContactRows([...contactRows, ...newRows]);
     updateDraft({ contact_list: [...contactRows, ...newRows].map(r => r.username) });
@@ -507,6 +512,7 @@ export function BulkInviteTaskDialog({
                         />
                       </span>
                       <span>联系人</span>
+                      <span>状态</span>
                       <span>操作</span>
                     </div>
                     <div className="customers-table-body">
@@ -535,6 +541,28 @@ export function BulkInviteTaskDialog({
                               title={item.username}
                             >
                               {item.username}
+                            </span>
+                            <span>
+                              {item.status === "success" && (
+                                <span className="status-chip account-status-online">
+                                  已邀请
+                                </span>
+                              )}
+                              {item.status === "failed" && (
+                                <span className="status-chip account-status-frozen" title={item.error_message}>
+                                  失败
+                                </span>
+                              )}
+                              {item.status === "skipped" && (
+                                <span className="status-chip account-status-offline">
+                                  已跳过
+                                </span>
+                              )}
+                              {item.status === "pending" && (
+                                <span className="status-chip account-status-connecting">
+                                  待邀请
+                                </span>
+                              )}
                             </span>
                             <div className="customers-cell-actions">
                               <button
