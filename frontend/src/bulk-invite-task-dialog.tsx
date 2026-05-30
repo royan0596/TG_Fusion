@@ -119,6 +119,10 @@ function normalizeLibraryText(value: unknown): string {
   return text && text.toLowerCase() !== "none" && text.toLowerCase() !== "null" ? text : "";
 }
 
+function normalizeContactIdentity(value: string): string {
+  return value.trim().replace(/^@+/, "").toLowerCase();
+}
+
 export function BulkInviteTaskDialog({
   open,
   apiBase,
@@ -220,6 +224,11 @@ export function BulkInviteTaskDialog({
   const loadContactLibrary = async (search = librarySearch, source = librarySource, page = libraryPage) => {
     setLibraryLoading(true);
     try {
+      const existingIdentities = new Set(
+        contactRows
+          .map((row) => normalizeContactIdentity(row.username))
+          .filter(Boolean),
+      );
       const params = new URLSearchParams({
         page: String(page),
         page_size: String(CONTACT_LIBRARY_PAGE_SIZE),
@@ -234,7 +243,12 @@ export function BulkInviteTaskDialog({
         username: normalizeLibraryText(item.username),
         display_name: normalizeLibraryText(item.display_name),
         created_at: normalizeLibraryText(item.created_at),
-      })).filter((c) => Boolean(c.id) && Boolean(c.username || c.telegram_user_id));
+      })).filter((c) => {
+        if (!c.id || (!c.username && !c.telegram_user_id)) return false;
+        const usernameKey = normalizeContactIdentity(c.username);
+        const userIdKey = normalizeContactIdentity(c.telegram_user_id);
+        return !existingIdentities.has(usernameKey) && !existingIdentities.has(userIdKey);
+      });
       setLibraryContacts(contacts);
       setLibraryTotal(Number(data.total || contacts.length || 0));
     } catch (err) {
