@@ -483,7 +483,7 @@ export function BulkInviteTaskDialog({
                     <Button onClick={() => setContactImportOpen(true)}>
                       外部导入
                     </Button>
-                    <Button appearance="secondary" disabled>
+                    <Button appearance="secondary" onClick={() => alert("从联系人库选择功能待实现")}>
                       从联系人库选择
                     </Button>
                     <Button
