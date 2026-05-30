@@ -25,11 +25,11 @@ type AccountGroup = { id: number; name: string };
 type DialogTab = "basic" | "contacts" | "accounts";
 type ContactLibraryRow = {
   id: number;
+  source: "customers" | "contacts";
   telegram_user_id: string;
   username: string;
   display_name: string;
-  message_count?: number;
-  last_seen_at?: string;
+  created_at?: string;
 };
 
 export type BulkInviteTaskPayload = {
@@ -104,6 +104,8 @@ const DEFAULT_PAYLOAD: Omit<BulkInviteTaskPayload, "id"> = {
   status: "draft",
 };
 
+const CONTACT_LIBRARY_PAGE_SIZE = 30;
+
 function formatDuration(seconds: number): string {
   const h = Math.floor(seconds / 3600);
   const m = Math.floor((seconds % 3600) / 60);
@@ -132,9 +134,13 @@ export function BulkInviteTaskDialog({
   const [contactImportText, setContactImportText] = useState("");
   const [contactLibraryOpen, setContactLibraryOpen] = useState(false);
   const [libraryContacts, setLibraryContacts] = useState<ContactLibraryRow[]>([]);
-  const [selectedLibraryIds, setSelectedLibraryIds] = useState<Set<number>>(new Set());
+  const [selectedLibraryKeys, setSelectedLibraryKeys] = useState<Set<string>>(new Set());
+  const [selectedLibraryRows, setSelectedLibraryRows] = useState<Record<string, ContactLibraryRow>>({});
   const [libraryLoading, setLibraryLoading] = useState(false);
   const [librarySearch, setLibrarySearch] = useState("");
+  const [librarySource, setLibrarySource] = useState<"customers" | "contacts">("contacts");
+  const [libraryPage, setLibraryPage] = useState(1);
+  const [libraryTotal, setLibraryTotal] = useState(0);
 
   // 初始化或编辑时加载数据
   useEffect(() => {
@@ -204,25 +210,32 @@ export function BulkInviteTaskDialog({
   };
 
   // 加载联系人库
-  const loadContactLibrary = async (search = "") => {
+  const libraryKey = (row: Pick<ContactLibraryRow, "source" | "id">) => `${row.source}:${row.id}`;
+
+  const loadContactLibrary = async (search = librarySearch, source = librarySource, page = libraryPage) => {
     setLibraryLoading(true);
     try {
-      const params = new URLSearchParams({ page: "1", page_size: "1000" });
+      const params = new URLSearchParams({
+        page: String(page),
+        page_size: String(CONTACT_LIBRARY_PAGE_SIZE),
+      });
       if (search.trim()) params.set("search", search.trim());
-      const res = await fetch(`${apiBase}/api/contacts?${params}`);
+      const res = await fetch(`${apiBase}/api/${source}?${params}`);
       const data = await res.json();
       const contacts: ContactLibraryRow[] = ((data.items || []) as Array<Record<string, unknown>>).map((item) => ({
         id: Number(item.id || 0),
+        source,
         telegram_user_id: String(item.telegram_user_id || ""),
         username: String(item.username || ""),
         display_name: String(item.display_name || ""),
-        message_count: Number(item.message_count || 0),
-        last_seen_at: String(item.last_seen_at || ""),
+        created_at: String(item.created_at || ""),
       })).filter((c) => Boolean(c.id) && Boolean(c.username || c.telegram_user_id));
       setLibraryContacts(contacts);
+      setLibraryTotal(Number(data.total || contacts.length || 0));
     } catch (err) {
       console.error("加载联系人库失败:", err);
       setLibraryContacts([]);
+      setLibraryTotal(0);
     }
     setLibraryLoading(false);
   };
@@ -230,14 +243,17 @@ export function BulkInviteTaskDialog({
   // 打开联系人库选择
   const openContactLibrary = () => {
     setContactLibraryOpen(true);
-    setSelectedLibraryIds(new Set());
+    setSelectedLibraryKeys(new Set());
+    setSelectedLibraryRows({});
     setLibrarySearch("");
-    void loadContactLibrary();
+    setLibrarySource("contacts");
+    setLibraryPage(1);
+    void loadContactLibrary("", "contacts", 1);
   };
 
   // 从联系人库导入选中的联系人
   const importFromLibrary = () => {
-    const selected = libraryContacts.filter(c => selectedLibraryIds.has(c.id));
+    const selected = Object.values(selectedLibraryRows);
     const existing = new Set(contactRows.map((row) => row.username));
     const newRows: ContactRow[] = selected.map((contact, index) => ({
       id: Date.now() + index,
@@ -247,29 +263,48 @@ export function BulkInviteTaskDialog({
     setContactRows([...contactRows, ...newRows]);
     updateDraft({ contact_list: [...contactRows, ...newRows].map(r => r.username) });
     setContactLibraryOpen(false);
-    setSelectedLibraryIds(new Set());
+    setSelectedLibraryKeys(new Set());
+    setSelectedLibraryRows({});
   };
 
-  const allLibraryContactsSelected = libraryContacts.length > 0 && selectedLibraryIds.size === libraryContacts.length;
+  const allLibraryContactsSelected = libraryContacts.length > 0 && libraryContacts.every((row) => selectedLibraryKeys.has(libraryKey(row)));
+  const libraryTotalPages = Math.max(1, Math.ceil(libraryTotal / CONTACT_LIBRARY_PAGE_SIZE));
 
   // 切换联系人库选择
-  const toggleLibrarySelection = (id: number, checked: boolean) => {
-    const newSet = new Set(selectedLibraryIds);
+  const toggleLibrarySelection = (row: ContactLibraryRow, checked: boolean) => {
+    const key = libraryKey(row);
+    const newSet = new Set(selectedLibraryKeys);
+    const newRows = { ...selectedLibraryRows };
     if (checked) {
-      newSet.add(id);
+      newSet.add(key);
+      newRows[key] = row;
     } else {
-      newSet.delete(id);
+      newSet.delete(key);
+      delete newRows[key];
     }
-    setSelectedLibraryIds(newSet);
+    setSelectedLibraryKeys(newSet);
+    setSelectedLibraryRows(newRows);
   };
 
   // 全选/取消全选联系人库
   const toggleAllLibraryContacts = (checked: boolean) => {
+    const newSet = new Set(selectedLibraryKeys);
+    const newRows = { ...selectedLibraryRows };
     if (checked) {
-      setSelectedLibraryIds(new Set(libraryContacts.map(c => c.id)));
+      for (const row of libraryContacts) {
+        const key = libraryKey(row);
+        newSet.add(key);
+        newRows[key] = row;
+      }
     } else {
-      setSelectedLibraryIds(new Set());
+      for (const row of libraryContacts) {
+        const key = libraryKey(row);
+        newSet.delete(key);
+        delete newRows[key];
+      }
     }
+    setSelectedLibraryKeys(newSet);
+    setSelectedLibraryRows(newRows);
   };
 
   // 删除联系人
@@ -814,16 +849,29 @@ export function BulkInviteTaskDialog({
               >
                 <div className="task-inline-panel-head">
                   <h3>从联系人库选择</h3>
+                  <select
+                    className="task-field-select task-resource-picker-filter"
+                    value={librarySource}
+                    onChange={(event) => {
+                      const nextSource = event.target.value as "customers" | "contacts";
+                      setLibrarySource(nextSource);
+                      setLibraryPage(1);
+                      void loadContactLibrary(librarySearch, nextSource, 1);
+                    }}
+                  >
+                    <option value="customers">客户</option>
+                    <option value="contacts">普通联系人</option>
+                  </select>
                   <Input
                     className="task-resource-picker-search"
                     placeholder="搜索用户名、昵称或ID"
                     value={librarySearch}
                     onChange={(_, data) => setLibrarySearch(data.value)}
                   />
-                  <Button onClick={() => void loadContactLibrary(librarySearch)}>
+                  <Button onClick={() => { setLibraryPage(1); void loadContactLibrary(librarySearch, librarySource, 1); }}>
                     搜索
                   </Button>
-                  <Button appearance="secondary" onClick={() => { setLibrarySearch(""); void loadContactLibrary(); }}>
+                  <Button appearance="secondary" onClick={() => { setLibrarySearch(""); setLibraryPage(1); void loadContactLibrary("", librarySource, 1); }}>
                     重置
                   </Button>
                 </div>
@@ -842,8 +890,7 @@ export function BulkInviteTaskDialog({
                       </span>
                       <span>用户名 / ID</span>
                       <span>昵称</span>
-                      <span>消息数</span>
-                      <span>最后活跃</span>
+                      <span>入库时间</span>
                     </div>
                     <div className="task-resource-picker-body bulk-contact-library-body">
                       {libraryLoading ? (
@@ -858,30 +905,60 @@ export function BulkInviteTaskDialog({
                               <span>
                                 <input
                                   aria-label={`选择联系人 ${identity}`}
-                                  checked={selectedLibraryIds.has(item.id)}
-                                  onChange={(event) => toggleLibrarySelection(item.id, event.target.checked)}
+                                  checked={selectedLibraryKeys.has(libraryKey(item))}
+                                  onChange={(event) => toggleLibrarySelection(item, event.target.checked)}
                                   type="checkbox"
                                 />
                               </span>
                               <span className="group-message-table-cell-ellipsis" title={identity}>{identity}</span>
                               <span className="group-message-table-cell-ellipsis" title={item.display_name}>{item.display_name || "-"}</span>
-                              <span>{item.message_count ?? 0}</span>
-                              <span className="group-message-table-cell-ellipsis" title={item.last_seen_at}>{item.last_seen_at || "-"}</span>
+                              <span className="group-message-table-cell-ellipsis" title={item.created_at}>{item.created_at || "-"}</span>
                             </label>
                           );
                         })
                       )}
                     </div>
                   </div>
+                  {libraryTotal > CONTACT_LIBRARY_PAGE_SIZE && (
+                    <div className="task-picker-pagination">
+                      <span>
+                        {libraryTotal} 条 · 第 {libraryPage}/{libraryTotalPages} 页
+                      </span>
+                      <div className="task-picker-pagination-actions">
+                        <button
+                          disabled={libraryPage <= 1 || libraryLoading}
+                          onClick={() => {
+                            const nextPage = Math.max(1, libraryPage - 1);
+                            setLibraryPage(nextPage);
+                            void loadContactLibrary(librarySearch, librarySource, nextPage);
+                          }}
+                          type="button"
+                        >
+                          上一页
+                        </button>
+                        <button
+                          disabled={libraryPage >= libraryTotalPages || libraryLoading}
+                          onClick={() => {
+                            const nextPage = Math.min(libraryTotalPages, libraryPage + 1);
+                            setLibraryPage(nextPage);
+                            void loadContactLibrary(librarySearch, librarySource, nextPage);
+                          }}
+                          type="button"
+                        >
+                          下一页
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
                 <div className="task-inline-panel-actions">
                   <span className="task-inline-panel-note">
-                    已选 {selectedLibraryIds.size} / {libraryContacts.length}
+                    已选 {selectedLibraryKeys.size} 项
                   </span>
                   <Button onClick={() => setContactLibraryOpen(false)}>取消</Button>
                   <Button
                     appearance="primary"
-                    disabled={selectedLibraryIds.size === 0}
+                    disabled={selectedLibraryKeys.size === 0}
                     onClick={importFromLibrary}
                   >
                     导入选中联系人

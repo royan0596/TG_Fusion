@@ -6144,7 +6144,7 @@ button {
 
 .bulk-contact-library-picker .task-resource-picker-header,
 .bulk-contact-library-picker .task-resource-picker-row {
-  grid-template-columns: 36px minmax(150px, 1.2fr) minmax(120px, 1fr) 78px 160px !important;
+  grid-template-columns: 36px minmax(180px, 1.35fr) minmax(140px, 1fr) 168px !important;
 }
 
 .bulk-contact-library-body {
