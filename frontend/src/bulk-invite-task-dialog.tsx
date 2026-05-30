@@ -122,9 +122,9 @@ export function BulkInviteTaskDialog({
     ...DEFAULT_PAYLOAD,
   });
   const [contactInput, setContactInput] = useState("");
-  const [importMode, setImportMode] = useState<"manual" | "file" | "library">(
-    "manual",
-  );
+  const [selectedContactIds, setSelectedContactIds] = useState<Set<number>>(new Set());
+  const [contactImportOpen, setContactImportOpen] = useState(false);
+  const [contactImportText, setContactImportText] = useState("");
 
   // 初始化或编辑时加载数据
   useEffect(() => {
@@ -137,12 +137,20 @@ export function BulkInviteTaskDialog({
           behavior_mode: "bulk_invite",
           contact_list: editingTask.contact_list || [],
         } as BulkInviteTaskPayload);
-        setContactInput((editingTask.contact_list || []).join("\n"));
+        // 初始化联系人行
+        const contacts = editingTask.contact_list || [];
+        const rows: ContactRow[] = contacts.map((username, index) => ({
+          id: Date.now() + index,
+          username,
+        }));
+        setContactRows(rows);
       } else {
         setDraft({ ...DEFAULT_PAYLOAD });
-        setContactInput("");
+        setContactRows([]);
       }
       setActiveTab("basic");
+      setSelectedContactIds(new Set());
+      setContactImportText("");
     }
   }, [open, editingTask]);
 
@@ -159,18 +167,69 @@ export function BulkInviteTaskDialog({
       .filter(Boolean);
   };
 
-  // 更新联系人列表
-  const updateContactList = (text: string) => {
-    setContactInput(text);
-    const contacts = parseContactList(text);
-    updateDraft({ contact_list: contacts });
+  // 联系人行数据
+  type ContactRow = {
+    id: number;
+    username: string;
+  };
+
+  const [contactRows, setContactRows] = useState<ContactRow[]>([]);
+
+  // 从文本导入联系人
+  const importContactsFromText = () => {
+    const contacts = parseContactList(contactImportText);
+    const newRows: ContactRow[] = contacts.map((username, index) => ({
+      id: Date.now() + index,
+      username,
+    }));
+    setContactRows([...contactRows, ...newRows]);
+    updateDraft({ contact_list: [...contactRows, ...newRows].map(r => r.username) });
+    setContactImportText("");
+    setContactImportOpen(false);
+  };
+
+  // 删除联系人
+  const removeContactRow = (id: number) => {
+    const newRows = contactRows.filter(r => r.id !== id);
+    setContactRows(newRows);
+    updateDraft({ contact_list: newRows.map(r => r.username) });
+  };
+
+  // 批量删除联系人
+  const removeSelectedContacts = () => {
+    const newRows = contactRows.filter(r => !selectedContactIds.has(r.id));
+    setContactRows(newRows);
+    updateDraft({ contact_list: newRows.map(r => r.username) });
+    setSelectedContactIds(new Set());
+  };
+
+  // 切换联系人选择
+  const toggleContactSelection = (id: number, checked: boolean) => {
+    const newSet = new Set(selectedContactIds);
+    if (checked) {
+      newSet.add(id);
+    } else {
+      newSet.delete(id);
+    }
+    setSelectedContactIds(newSet);
+  };
+
+  // 全选/取消全选
+  const toggleAllContacts = (checked: boolean) => {
+    if (checked) {
+      setSelectedContactIds(new Set(contactRows.map(r => r.id)));
+    } else {
+      setSelectedContactIds(new Set());
+    }
   };
 
   // 计算统计信息
-  const contactCount = draft.contact_list.length;
-  const uniqueContacts = Array.from(new Set(draft.contact_list));
+  const contactCount = contactRows.length;
+  const uniqueContacts = Array.from(new Set(contactRows.map(r => r.username)));
   const uniqueCount = uniqueContacts.length;
   const duplicateCount = contactCount - uniqueCount;
+  const selectedContactCount = selectedContactIds.size;
+  const allContactsSelected = contactRows.length > 0 && selectedContactIds.size === contactRows.length;
 
   // 计算需要的账号数
   const neededAccounts = Math.ceil(
@@ -239,12 +298,13 @@ export function BulkInviteTaskDialog({
   const showAccountsTab = Boolean(editingTask?.id);
 
   return (
-    <Dialog open={open}>
-      <DialogSurface className="group-message-dialog-surface">
-        <DialogBody className="group-message-dialog-body">
-          <DialogTitle>
-            {editingTask?.id ? "编辑批量邀请建群任务" : "批量邀请建群任务"}
-          </DialogTitle>
+    <>
+      <Dialog open={open}>
+        <DialogSurface className="group-message-dialog-surface">
+          <DialogBody className="group-message-dialog-body">
+            <DialogTitle>
+              {editingTask?.id ? "编辑批量邀请建群任务" : "批量邀请建群任务"}
+            </DialogTitle>
 
           <DialogContent className="group-message-dialog-content gmt-dialog-content-fixed">
             <TabList
@@ -418,71 +478,93 @@ export function BulkInviteTaskDialog({
 
               {/* Tab 2: 联系人列表 */}
               {activeTab === "contacts" && (
-                <section className="gmt-basic-flat">
-                  <div className="gmt-block">
-                    <div className="gmt-block-head">
-                      <h3 className="gmt-block-title">👥 待邀请联系人列表</h3>
-                    </div>
+                <section className="group-message-section group-message-tab-panel group-message-list-panel">
+                  <div className="monitor-task-group-toolbar">
+                    <Button onClick={() => setContactImportOpen(true)}>
+                      外部导入
+                    </Button>
+                    <Button appearance="secondary" disabled>
+                      从联系人库选择
+                    </Button>
+                    <Button
+                      appearance="secondary"
+                      disabled={!selectedContactCount}
+                      onClick={removeSelectedContacts}
+                    >
+                      批量删除{selectedContactCount ? `（${selectedContactCount}）` : ""}
+                    </Button>
+                  </div>
 
-                    <div className="gmt-row">
-                      <label className="gmt-field">
-                        <span className="task-field-label">导入方式</span>
-                        <RadioGroup
-                          layout="horizontal"
-                          value={importMode}
-                          onChange={(_, data) =>
-                            setImportMode(data.value as typeof importMode)
-                          }
-                        >
-                          <Radio value="manual" label="手动输入列表" />
-                          <Radio value="file" label="从文件导入 (.txt, .csv)" />
-                          <Radio value="library" label="从联系人库选择" />
-                        </RadioGroup>
-                      </label>
-                    </div>
-
-                    <div className="gmt-row">
-                      <label className="gmt-field-full">
-                        <span className="task-field-label">
-                          联系人列表（每行一个username或user_id）
-                        </span>
-                        <textarea
-                          className="contact-list-textarea"
-                          value={contactInput}
-                          onChange={(e) => updateContactList(e.target.value)}
-                          placeholder="@user1&#10;@user2&#10;123456789&#10;@user3"
-                          disabled={importMode !== "manual"}
+                  <div className="group-message-data-table">
+                    <div className="group-message-data-table-header">
+                      <span className="group-message-selection-cell">
+                        <input
+                          aria-label="全选联系人"
+                          checked={allContactsSelected}
+                          disabled={contactRows.length === 0}
+                          onChange={(e) => toggleAllContacts(e.target.checked)}
+                          type="checkbox"
                         />
-                      </label>
-                    </div>
-
-                    <div style={{ display: "flex", gap: "8px", marginTop: "8px" }}>
-                      <Button appearance="secondary" disabled>
-                        从联系人库导入
-                      </Button>
-                      <Button appearance="secondary" disabled>
-                        从文件导入
-                      </Button>
-                      <Button
-                        appearance="secondary"
-                        onClick={() => updateContactList("")}
-                      >
-                        清空
-                      </Button>
-                    </div>
-
-                    <div className="contact-stats">
-                      <span>
-                        总计：<strong>{contactCount}</strong>
                       </span>
-                      <span>
-                        有效：<strong>{uniqueCount}</strong>
-                      </span>
-                      <span>
-                        重复：<strong>{duplicateCount}</strong>
-                      </span>
+                      <span>联系人</span>
+                      <span>操作</span>
                     </div>
+                    <div className="group-message-data-table-body">
+                      {contactRows.length === 0 ? (
+                        <div className="group-message-data-table-empty">
+                          暂无联系人，点击"外部导入"或"从联系人库选择"添加。
+                        </div>
+                      ) : (
+                        contactRows.map((item) => (
+                          <div
+                            className="group-message-data-table-row"
+                            key={item.id}
+                          >
+                            <span className="group-message-selection-cell">
+                              <input
+                                aria-label={`选择联系人 ${item.username}`}
+                                checked={selectedContactIds.has(item.id)}
+                                onChange={(e) =>
+                                  toggleContactSelection(item.id, e.target.checked)
+                                }
+                                type="checkbox"
+                              />
+                            </span>
+                            <span
+                              className="group-message-table-cell-ellipsis"
+                              title={item.username}
+                            >
+                              {item.username}
+                            </span>
+                            <div className="group-message-row-actions">
+                              <button
+                                className="group-message-table-icon delete"
+                                onClick={() => removeContactRow(item.id)}
+                                title="删除"
+                                type="button"
+                              >
+                                ×
+                              </button>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
 
+                  <div className="contact-stats" style={{ marginTop: "12px" }}>
+                    <span>
+                      总计：<strong>{contactCount}</strong>
+                    </span>
+                    <span>
+                      有效：<strong>{uniqueCount}</strong>
+                    </span>
+                    <span>
+                      重复：<strong>{duplicateCount}</strong>
+                    </span>
+                  </div>
+
+                  <div className="gmt-block" style={{ marginTop: "16px" }}>
                     <div className="gmt-block-head">
                       <h3 className="gmt-block-title">过滤选项</h3>
                     </div>
@@ -574,5 +656,41 @@ export function BulkInviteTaskDialog({
         </DialogBody>
       </DialogSurface>
     </Dialog>
+
+    {/* 联系人导入对话框 */}
+    <Dialog open={contactImportOpen}>
+      <DialogSurface>
+        <DialogBody>
+          <DialogTitle>外部导入联系人</DialogTitle>
+          <DialogContent>
+            <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+              <label>
+                <span style={{ fontSize: "14px", color: "#605e5c" }}>
+                  联系人列表（每行一个username或user_id）
+                </span>
+                <textarea
+                  className="contact-list-textarea"
+                  value={contactImportText}
+                  onChange={(e) => setContactImportText(e.target.value)}
+                  placeholder="@user1&#10;@user2&#10;123456789&#10;@user3"
+                  style={{ minHeight: "200px", marginTop: "8px" }}
+                />
+              </label>
+            </div>
+          </DialogContent>
+          <DialogActions>
+            <Button onClick={() => setContactImportOpen(false)}>取消</Button>
+            <Button
+              appearance="primary"
+              onClick={importContactsFromText}
+              disabled={!contactImportText.trim()}
+            >
+              导入
+            </Button>
+          </DialogActions>
+        </DialogBody>
+      </DialogSurface>
+    </Dialog>
+  </>
   );
 }
