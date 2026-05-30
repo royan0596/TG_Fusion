@@ -6142,4 +6142,18 @@ button {
   min-width: 400px !important;
 }
 
+.bulk-contact-library-dialog {
+  width: min(920px, calc(100vw - 64px));
+  max-width: min(920px, calc(100vw - 64px));
+}
+
+.bulk-contact-library-row {
+  grid-template-columns: 36px minmax(150px, 1.2fr) minmax(120px, 1fr) 78px 160px !important;
+  min-width: 680px !important;
+}
+
+.bulk-contact-library-body {
+  max-height: 420px;
+}
+
 
