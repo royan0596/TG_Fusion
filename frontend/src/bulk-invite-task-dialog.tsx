@@ -421,15 +421,6 @@ export function BulkInviteTaskDialog({
                         </strong>
                       </div>
                     </div>
-
-                    <div className="gmt-block-head">
-                      <h3 className="gmt-block-title">⚙️ 高级设置</h3>
-                    </div>
-                    <div style={{ fontSize: "14px", color: "#605e5c", lineHeight: "1.8" }}>
-                      <div>✅ 自动设置账号为群管理员（授予邀请权限）</div>
-                      <div>✅ 遇到FloodWait自动切换下一个账号</div>
-                      <div>✅ 失败的邀请自动分配给备用账号</div>
-                    </div>
                   </div>
                 </section>
               )}
