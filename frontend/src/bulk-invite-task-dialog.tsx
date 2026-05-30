@@ -9,7 +9,6 @@ import {
   DialogSurface,
   DialogTitle,
   Input,
-  Label,
   Radio,
   RadioGroup,
   Tab,
@@ -25,7 +24,7 @@ type Account = {
   status?: string;
 };
 type AccountGroup = { id: number; name: string };
-type DialogTab = "basic" | "contacts" | "accounts" | "progress";
+type DialogTab = "basic" | "contacts" | "accounts";
 
 export type BulkInviteTaskPayload = {
   id?: number;
@@ -102,10 +101,9 @@ const DEFAULT_PAYLOAD: Omit<BulkInviteTaskPayload, "id"> = {
 function formatDuration(seconds: number): string {
   const h = Math.floor(seconds / 3600);
   const m = Math.floor((seconds % 3600) / 60);
-  const s = seconds % 60;
-  if (h > 0) return `${h}h ${m}m ${s}s`;
-  if (m > 0) return `${m}m ${s}s`;
-  return `${s}s`;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m`;
+  return `${seconds}s`;
 }
 
 export function BulkInviteTaskDialog({
@@ -237,476 +235,356 @@ export function BulkInviteTaskDialog({
     await onSave(payload, nextStatus);
   };
 
-  const isRunning = editingTask?.status === "running";
-  const progress = draft.progress || 0;
-  const total = uniqueCount;
-  const successCount = draft.success_count || 0;
-  const failedCount = draft.failed_count || 0;
-  const pendingCount = draft.pending_count || 0;
-  const skippedCount = draft.skipped_count || 0;
-  const workingAccounts = draft.working_accounts || 0;
-  const runtimeSeconds = draft.runtime_seconds || 0;
+  const busy = saving || starting;
+  const showAccountsTab = Boolean(editingTask?.id);
 
   return (
-    <Dialog open={open} modalType="modal">
-      <DialogSurface className="task-dialog-surface bulk-invite-dialog">
-        <DialogBody>
+    <Dialog open={open}>
+      <DialogSurface className="group-message-dialog-surface">
+        <DialogBody className="group-message-dialog-body">
           <DialogTitle>
             {editingTask?.id ? "编辑批量邀请建群任务" : "批量邀请建群任务"}
           </DialogTitle>
 
-          <DialogContent className="task-dialog-content">
+          <DialogContent className="group-message-dialog-content gmt-dialog-content-fixed">
             <TabList
+              className="group-message-tab-list"
               selectedValue={activeTab}
               onTabSelect={(_, data) => setActiveTab(data.value as DialogTab)}
             >
               <Tab value="basic">任务配置</Tab>
-              <Tab value="contacts">联系人列表（{contactCount}）</Tab>
-              <Tab value="accounts">执行账号（{neededAccounts}）</Tab>
-              {editingTask?.id && <Tab value="progress">执行详情</Tab>}
+              <Tab value="contacts">联系人列表（{uniqueCount}）</Tab>
+              {showAccountsTab && <Tab value="accounts">执行账号（{neededAccounts}）</Tab>}
             </TabList>
 
-            <div className="task-form-section">
+            <div className="gmt-scroll-body">
               {/* Tab 1: 任务配置 */}
               {activeTab === "basic" && (
-                <div>
-                  <h3>任务基本信息</h3>
+                <section className="gmt-basic-flat">
+                  <div className="gmt-block">
+                    <div className="gmt-row gmt-row-3col">
+                      <label className="gmt-field">
+                        <span className="task-field-label">
+                          任务名称 <span className="required-mark">*</span>
+                        </span>
+                        <Input
+                          className="task-field-input"
+                          value={draft.name}
+                          onChange={(_, data) => updateDraft({ name: data.value })}
+                          placeholder="例如：拉10000人进XX群"
+                        />
+                      </label>
 
-                  <Label required>任务名称</Label>
-                  <Input
-                    value={draft.name}
-                    onChange={(_, data) => updateDraft({ name: data.value })}
-                    placeholder="例如：拉10000人进XX群"
-                  />
+                      <label className="gmt-field">
+                        <span className="task-field-label">
+                          目标群链接 <span className="required-mark">*</span>
+                        </span>
+                        <Input
+                          className="task-field-input"
+                          value={draft.group_link}
+                          onChange={(_, data) =>
+                            updateDraft({ group_link: data.value })
+                          }
+                          placeholder="https://t.me/your_group"
+                        />
+                      </label>
 
-                  <Label required style={{ marginTop: "16px" }}>
-                    目标群链接
-                  </Label>
-                  <Input
-                    value={draft.group_link}
-                    onChange={(_, data) =>
-                      updateDraft({ group_link: data.value })
-                    }
-                    placeholder="https://t.me/your_group"
-                  />
-
-                  {draft.group_name && (
-                    <div className="group-info-banner">
-                      群组信息：{draft.group_name} · {draft.member_count}人 ·
-                      ✅可访问
-                    </div>
-                  )}
-
-                  <Label required style={{ marginTop: "16px" }}>
-                    群主账号（用于设置管理员权限）
-                  </Label>
-                  <select
-                    value={draft.creator_account_id}
-                    onChange={(e) =>
-                      updateDraft({
-                        creator_account_id: Number(e.target.value),
-                      })
-                    }
-                    style={{
-                      width: "100%",
-                      padding: "8px",
-                      borderRadius: "4px",
-                      border: "1px solid #d1d1d1",
-                    }}
-                  >
-                    <option value={0}>选择账号</option>
-                    {accounts.map((acc) => (
-                      <option key={acc.id} value={acc.id}>
-                        {acc.display_name} ({acc.phone})
-                      </option>
-                    ))}
-                  </select>
-
-                  <h3 style={{ marginTop: "24px" }}>⚙️ 风控策略</h3>
-
-                  <div
-                    style={{
-                      display: "grid",
-                      gridTemplateColumns: "1fr 1fr 1fr",
-                      gap: "12px",
-                    }}
-                  >
-                    <div>
-                      <Label>每个账号邀请人数</Label>
-                      <Input
-                        type="number"
-                        value={String(draft.invites_per_account)}
-                        onChange={(_, data) =>
-                          updateDraft({
-                            invites_per_account: Number(data.value),
-                          })
-                        }
-                        contentAfter={<span>人</span>}
-                      />
-                    </div>
-
-                    <div>
-                      <Label>邀请间隔时间</Label>
-                      <Input
-                        type="number"
-                        value={String(draft.invite_interval_seconds)}
-                        onChange={(_, data) =>
-                          updateDraft({
-                            invite_interval_seconds: Number(data.value),
-                          })
-                        }
-                        contentAfter={<span>秒</span>}
-                      />
-                    </div>
-
-                    <div>
-                      <Label>最大并发账号数</Label>
-                      <Input
-                        type="number"
-                        value={String(draft.max_concurrent_accounts)}
-                        onChange={(_, data) =>
-                          updateDraft({
-                            max_concurrent_accounts: Number(data.value),
-                          })
-                        }
-                        contentAfter={<span>个</span>}
-                      />
-                    </div>
-                  </div>
-
-                  {draft.invites_per_account > 10 && (
-                    <div
-                      className="warning-banner"
-                      style={{
-                        padding: "12px",
-                        background: "#fff4ce",
-                        borderLeft: "4px solid #f7b500",
-                        borderRadius: "4px",
-                        marginTop: "12px",
-                      }}
-                    >
-                      ⚠️
-                      每个账号邀请超过10人可能增加风控风险，建议设置为5人以下
-                    </div>
-                  )}
-
-                  <div className="estimate-banner">
-                    💡 预估：需要{neededAccounts}个账号，并发
-                    {draft.max_concurrent_accounts}个时约{estimatedHours}
-                    小时完成
-                  </div>
-
-                  {/* 进度概览（仅运行时显示） */}
-                  {isRunning && (
-                    <>
-                      <h3 style={{ marginTop: "24px" }}>📊 任务进度</h3>
-                      <div className="progress-summary">
-                        <div className="progress-bar">
-                          <div
-                            className="progress-fill"
-                            style={{
-                              width: `${total > 0 ? (progress / total) * 100 : 0}%`,
-                            }}
-                          />
-                        </div>
-                        <div className="progress-text">
-                          {progress}/{total} ·{" "}
-                          {total > 0
-                            ? ((progress / total) * 100).toFixed(2)
-                            : 0}
-                          %
-                        </div>
-                        <div className="progress-stats">
-                          成功{successCount} · 失败{failedCount} · 等待
-                          {pendingCount}
-                        </div>
-                        <div className="progress-runtime">
-                          运行{formatDuration(runtimeSeconds)} · 工作中
-                          {workingAccounts}账号
-                        </div>
-                        <Button
-                          appearance="subtle"
-                          onClick={() => setActiveTab("progress")}
-                          style={{ marginTop: "8px" }}
+                      <label className="gmt-field">
+                        <span className="task-field-label">
+                          群主账号 <span className="required-mark">*</span>
+                        </span>
+                        <select
+                          className="task-field-select"
+                          value={draft.creator_account_id}
+                          onChange={(e) =>
+                            updateDraft({
+                              creator_account_id: Number(e.target.value),
+                            })
+                          }
                         >
-                          查看详细进度 →
-                        </Button>
+                          <option value={0}>选择账号</option>
+                          {accounts.map((acc) => (
+                            <option key={acc.id} value={acc.id}>
+                              {acc.display_name} ({acc.phone})
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="gmt-block">
+                    <div className="gmt-block-head">
+                      <h3 className="gmt-block-title">⚙️ 风控策略</h3>
+                    </div>
+                    <div className="gmt-row gmt-row-3col">
+                      <label className="gmt-field">
+                        <span className="task-field-label">每个账号邀请人数</span>
+                        <Input
+                          className="task-field-input"
+                          type="number"
+                          value={String(draft.invites_per_account)}
+                          onChange={(_, data) =>
+                            updateDraft({
+                              invites_per_account: Number(data.value),
+                            })
+                          }
+                          contentAfter={<span>人</span>}
+                        />
+                      </label>
+
+                      <label className="gmt-field">
+                        <span className="task-field-label">邀请间隔时间</span>
+                        <Input
+                          className="task-field-input"
+                          type="number"
+                          value={String(draft.invite_interval_seconds)}
+                          onChange={(_, data) =>
+                            updateDraft({
+                              invite_interval_seconds: Number(data.value),
+                            })
+                          }
+                          contentAfter={<span>秒</span>}
+                        />
+                      </label>
+
+                      <label className="gmt-field">
+                        <span className="task-field-label">最大并发账号数</span>
+                        <Input
+                          className="task-field-input"
+                          type="number"
+                          value={String(draft.max_concurrent_accounts)}
+                          onChange={(_, data) =>
+                            updateDraft({
+                              max_concurrent_accounts: Number(data.value),
+                            })
+                          }
+                          contentAfter={<span>个</span>}
+                        />
+                      </label>
+                    </div>
+
+                    <div className="estimate-banner">
+                      💡 预估：需要{neededAccounts}个账号，并发
+                      {draft.max_concurrent_accounts}个时约{estimatedHours}
+                      小时完成
+                    </div>
+                  </div>
+
+                  <div className="gmt-block">
+                    <div className="gmt-block-head">
+                      <h3 className="gmt-block-title">🤖 执行账号配置</h3>
+                    </div>
+                    <div className="gmt-row">
+                      <label className="gmt-field">
+                        <span className="task-field-label">
+                          选择账号组 <span className="required-mark">*</span>
+                        </span>
+                        <select
+                          className="task-field-select"
+                          value={draft.account_group_id}
+                          onChange={(e) =>
+                            updateDraft({ account_group_id: Number(e.target.value) })
+                          }
+                        >
+                          <option value={0}>选择账号组</option>
+                          {accountGroups.map((group) => (
+                            <option key={group.id} value={group.id}>
+                              {group.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+
+                    <div className="assignment-preview">
+                      <div className="assignment-preview-item">
+                        <span>自动分配：</span>
+                        <span>每个账号邀请 {draft.invites_per_account} 人</span>
                       </div>
-                    </>
-                  )}
-                </div>
+                      <div className="assignment-preview-item">
+                        <span>需要账号数：</span>
+                        <strong>{neededAccounts} 个</strong>
+                      </div>
+                      <div className="assignment-preview-item">
+                        <span>可用账号数：</span>
+                        <strong
+                          style={{
+                            color:
+                              availableAccountCount >= neededAccounts
+                                ? "#107c10"
+                                : "#d13438",
+                          }}
+                        >
+                          {availableAccountCount} 个{" "}
+                          {availableAccountCount >= neededAccounts ? "✅" : "❌"}
+                        </strong>
+                      </div>
+                    </div>
+
+                    <div className="gmt-block-head">
+                      <h3 className="gmt-block-title">⚙️ 高级设置</h3>
+                    </div>
+                    <div style={{ fontSize: "14px", color: "#605e5c", lineHeight: "1.8" }}>
+                      <div>✅ 自动设置账号为群管理员（授予邀请权限）</div>
+                      <div>✅ 遇到FloodWait自动切换下一个账号</div>
+                      <div>✅ 失败的邀请自动分配给备用账号</div>
+                    </div>
+                  </div>
+                </section>
               )}
 
               {/* Tab 2: 联系人列表 */}
               {activeTab === "contacts" && (
-                <div>
-                  <h3>👥 待邀请联系人列表</h3>
+                <section className="gmt-basic-flat">
+                  <div className="gmt-block">
+                    <div className="gmt-block-head">
+                      <h3 className="gmt-block-title">👥 待邀请联系人列表</h3>
+                    </div>
 
-                  <Label>导入方式</Label>
-                  <RadioGroup
-                    value={importMode}
-                    onChange={(_, data) =>
-                      setImportMode(data.value as typeof importMode)
-                    }
-                  >
-                    <Radio value="manual" label="手动输入列表" />
-                    <Radio value="file" label="从文件导入 (.txt, .csv)" />
-                    <Radio value="library" label="从联系人库选择" />
-                  </RadioGroup>
+                    <div className="gmt-row">
+                      <label className="gmt-field">
+                        <span className="task-field-label">导入方式</span>
+                        <RadioGroup
+                          layout="horizontal"
+                          value={importMode}
+                          onChange={(_, data) =>
+                            setImportMode(data.value as typeof importMode)
+                          }
+                        >
+                          <Radio value="manual" label="手动输入列表" />
+                          <Radio value="file" label="从文件导入 (.txt, .csv)" />
+                          <Radio value="library" label="从联系人库选择" />
+                        </RadioGroup>
+                      </label>
+                    </div>
 
-                  <Label style={{ marginTop: "16px" }}>
-                    联系人列表（每行一个username或user_id）
-                  </Label>
-                  <textarea
-                    className="contact-list-textarea"
-                    value={contactInput}
-                    onChange={(e) => updateContactList(e.target.value)}
-                    placeholder="@user1&#10;@user2&#10;123456789&#10;@user3"
-                    disabled={importMode !== "manual"}
-                  />
+                    <div className="gmt-row">
+                      <label className="gmt-field-full">
+                        <span className="task-field-label">
+                          联系人列表（每行一个username或user_id）
+                        </span>
+                        <textarea
+                          className="contact-list-textarea"
+                          value={contactInput}
+                          onChange={(e) => updateContactList(e.target.value)}
+                          placeholder="@user1&#10;@user2&#10;123456789&#10;@user3"
+                          disabled={importMode !== "manual"}
+                        />
+                      </label>
+                    </div>
 
-                  <div style={{ marginTop: "12px" }}>
-                    <Button appearance="secondary" disabled>
-                      从联系人库导入
-                    </Button>
-                    <Button
-                      appearance="secondary"
-                      style={{ marginLeft: "8px" }}
-                      disabled
-                    >
-                      从文件导入
-                    </Button>
-                    <Button
-                      appearance="secondary"
-                      style={{ marginLeft: "8px" }}
-                      onClick={() => updateContactList("")}
-                    >
-                      清空
-                    </Button>
-                  </div>
+                    <div style={{ display: "flex", gap: "8px", marginTop: "8px" }}>
+                      <Button appearance="secondary" disabled>
+                        从联系人库导入
+                      </Button>
+                      <Button appearance="secondary" disabled>
+                        从文件导入
+                      </Button>
+                      <Button
+                        appearance="secondary"
+                        onClick={() => updateContactList("")}
+                      >
+                        清空
+                      </Button>
+                    </div>
 
-                  <div className="contact-stats">
-                    <span>
-                      总计：<strong>{contactCount}</strong>
-                    </span>
-                    <span>
-                      有效：<strong>{uniqueCount}</strong>
-                    </span>
-                    <span>
-                      重复：<strong>{duplicateCount}</strong>
-                    </span>
-                  </div>
-
-                  <h3 style={{ marginTop: "24px" }}>过滤选项</h3>
-                  <div className="filter-options">
-                    <Checkbox
-                      checked={draft.exclude_in_group}
-                      onChange={(_, data) =>
-                        updateDraft({ exclude_in_group: data.checked as boolean })
-                      }
-                      label="排除已在群内的用户"
-                    />
-                    <Checkbox
-                      checked={draft.exclude_privacy_restricted}
-                      onChange={(_, data) =>
-                        updateDraft({
-                          exclude_privacy_restricted: data.checked as boolean,
-                        })
-                      }
-                      label="排除隐私受限的用户"
-                    />
-                    <Checkbox
-                      checked={draft.require_username}
-                      onChange={(_, data) =>
-                        updateDraft({
-                          require_username: data.checked as boolean,
-                        })
-                      }
-                      label="仅邀请有username的用户"
-                    />
-                  </div>
-                </div>
-              )}
-
-              {/* Tab 3: 执行账号 */}
-              {activeTab === "accounts" && (
-                <div>
-                  <h3>🤖 执行账号配置</h3>
-
-                  <Label required>选择账号组</Label>
-                  <select
-                    value={draft.account_group_id}
-                    onChange={(e) =>
-                      updateDraft({ account_group_id: Number(e.target.value) })
-                    }
-                    style={{
-                      width: "100%",
-                      padding: "8px",
-                      borderRadius: "4px",
-                      border: "1px solid #d1d1d1",
-                    }}
-                  >
-                    <option value={0}>选择账号组</option>
-                    {accountGroups.map((group) => (
-                      <option key={group.id} value={group.id}>
-                        {group.name}
-                      </option>
-                    ))}
-                  </select>
-
-                  <h3 style={{ marginTop: "24px" }}>账号分配策略</h3>
-                  <div className="assignment-preview">
-                    <div className="assignment-preview-item">
-                      <span>自动分配：</span>
+                    <div className="contact-stats">
                       <span>
-                        每个账号邀请 {draft.invites_per_account} 人
+                        总计：<strong>{contactCount}</strong>
+                      </span>
+                      <span>
+                        有效：<strong>{uniqueCount}</strong>
+                      </span>
+                      <span>
+                        重复：<strong>{duplicateCount}</strong>
                       </span>
                     </div>
-                    <div className="assignment-preview-item">
-                      <span>需要账号数：</span>
-                      <strong>{neededAccounts} 个</strong>
+
+                    <div className="gmt-block-head">
+                      <h3 className="gmt-block-title">过滤选项</h3>
                     </div>
-                    <div className="assignment-preview-item">
-                      <span>可用账号数：</span>
-                      <strong
-                        style={{
-                          color:
-                            availableAccountCount >= neededAccounts
-                              ? "#107c10"
-                              : "#d13438",
-                        }}
-                      >
-                        {availableAccountCount} 个{" "}
-                        {availableAccountCount >= neededAccounts ? "✅" : "❌"}
-                      </strong>
-                    </div>
-                  </div>
-
-                  {neededAccounts > availableAccountCount && (
-                    <div
-                      className="error-banner"
-                      style={{
-                        padding: "12px",
-                        background: "#fde7e9",
-                        borderLeft: "4px solid #d13438",
-                        borderRadius: "4px",
-                        marginTop: "12px",
-                      }}
-                    >
-                      ❌ 可用账号不足！需要 {neededAccounts} 个，但只有{" "}
-                      {availableAccountCount} 个可用
-                    </div>
-                  )}
-
-                  <h3 style={{ marginTop: "24px" }}>⚙️ 高级设置</h3>
-                  <div style={{ fontSize: "14px", color: "#605e5c" }}>
-                    <p>✅ 自动设置账号为群管理员（授予邀请权限）</p>
-                    <p>✅ 遇到FloodWait自动切换下一个账号</p>
-                    <p>✅ 失败的邀请自动分配给备用账号</p>
-                  </div>
-                </div>
-              )}
-
-              {/* Tab 4: 执行详情 */}
-              {activeTab === "progress" && editingTask?.id && (
-                <div>
-                  <h3>📈 任务执行详情</h3>
-
-                  <div className="progress-summary">
-                    <div className="progress-bar">
-                      <div
-                        className="progress-fill"
-                        style={{
-                          width: `${total > 0 ? (progress / total) * 100 : 0}%`,
-                        }}
+                    <div className="filter-options">
+                      <Checkbox
+                        checked={draft.exclude_in_group}
+                        onChange={(_, data) =>
+                          updateDraft({ exclude_in_group: data.checked as boolean })
+                        }
+                        label="排除已在群内的用户"
+                      />
+                      <Checkbox
+                        checked={draft.exclude_privacy_restricted}
+                        onChange={(_, data) =>
+                          updateDraft({
+                            exclude_privacy_restricted: data.checked as boolean,
+                          })
+                        }
+                        label="排除隐私受限的用户"
+                      />
+                      <Checkbox
+                        checked={draft.require_username}
+                        onChange={(_, data) =>
+                          updateDraft({
+                            require_username: data.checked as boolean,
+                          })
+                        }
+                        label="仅邀请有username的用户"
                       />
                     </div>
-                    <div className="progress-text">
-                      {progress}/{total} ·{" "}
-                      {total > 0 ? ((progress / total) * 100).toFixed(2) : 0}%
-                      完成
-                    </div>
                   </div>
+                </section>
+              )}
 
-                  <div
-                    style={{
-                      display: "grid",
-                      gridTemplateColumns: "1fr 1fr 1fr 1fr",
-                      gap: "12px",
-                      marginTop: "16px",
-                    }}
-                  >
-                    <div>
-                      <div style={{ fontSize: "12px", color: "#605e5c" }}>
-                        ✅ 成功
-                      </div>
-                      <div style={{ fontSize: "20px", fontWeight: "600" }}>
-                        {successCount}
-                      </div>
+              {/* Tab 3: 执行账号（仅编辑时显示） */}
+              {activeTab === "accounts" && editingTask?.id && (
+                <section className="gmt-basic-flat">
+                  <div className="gmt-block">
+                    <div className="gmt-block-head">
+                      <h3 className="gmt-block-title">🤖 执行账号配置</h3>
                     </div>
-                    <div>
-                      <div style={{ fontSize: "12px", color: "#605e5c" }}>
-                        ⏳ 等待
-                      </div>
-                      <div style={{ fontSize: "20px", fontWeight: "600" }}>
-                        {pendingCount}
-                      </div>
-                    </div>
-                    <div>
-                      <div style={{ fontSize: "12px", color: "#605e5c" }}>
-                        ❌ 失败
-                      </div>
-                      <div style={{ fontSize: "20px", fontWeight: "600" }}>
-                        {failedCount}
-                      </div>
-                    </div>
-                    <div>
-                      <div style={{ fontSize: "12px", color: "#605e5c" }}>
-                        ⏭️ 跳过
-                      </div>
-                      <div style={{ fontSize: "20px", fontWeight: "600" }}>
-                        {skippedCount}
-                      </div>
-                    </div>
-                  </div>
 
-                  <div style={{ marginTop: "16px", fontSize: "14px" }}>
-                    <p>🤖 工作中账号：{workingAccounts} 个</p>
-                    <p>⏱️ 已运行时间：{formatDuration(runtimeSeconds)}</p>
-                  </div>
+                    <div className="assignment-preview">
+                      <div className="assignment-preview-item">
+                        <span>账号组：</span>
+                        <strong>
+                          {accountGroups.find((g) => g.id === draft.account_group_id)
+                            ?.name || "未选择"}
+                        </strong>
+                      </div>
+                      <div className="assignment-preview-item">
+                        <span>已分配账号：</span>
+                        <strong>{draft.account_ids?.length || 0} 个</strong>
+                      </div>
+                      <div className="assignment-preview-item">
+                        <span>每账号邀请：</span>
+                        <strong>{draft.invites_per_account} 人</strong>
+                      </div>
+                    </div>
 
-                  <h3 style={{ marginTop: "24px" }}>详细记录</h3>
-                  <div
-                    style={{
-                      padding: "12px",
-                      background: "#f3f2f1",
-                      borderRadius: "4px",
-                      fontSize: "14px",
-                      color: "#605e5c",
-                    }}
-                  >
-                    详细记录功能待后端实现后显示
+                    <div style={{ marginTop: "16px", fontSize: "14px", color: "#605e5c" }}>
+                      执行账号详情功能待后端实现后显示
+                    </div>
                   </div>
-                </div>
+                </section>
               )}
             </div>
           </DialogContent>
 
           <DialogActions>
-            <Button onClick={onClose} disabled={saving || starting}>
+            <Button onClick={onClose} disabled={busy}>
               取消
             </Button>
             <Button
               appearance="secondary"
               onClick={() => handleSave("draft")}
-              disabled={saving || starting}
+              disabled={busy}
             >
               {saving && !starting ? "保存中..." : "保存草稿"}
             </Button>
             <Button
               appearance="primary"
               onClick={() => handleSave("running")}
-              disabled={saving || starting}
+              disabled={busy}
             >
               {starting ? "启动中..." : "保存并启动"}
             </Button>
