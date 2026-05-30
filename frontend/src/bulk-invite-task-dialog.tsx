@@ -760,126 +760,138 @@ export function BulkInviteTaskDialog({
               {starting ? "启动中..." : "保存并启动"}
             </Button>
           </DialogActions>
-        </DialogBody>
-      </DialogSurface>
-    </Dialog>
+          </DialogBody>
 
-    {/* 联系人导入对话框 */}
-    <Dialog open={contactImportOpen}>
-      <DialogSurface>
-        <DialogBody>
-          <DialogTitle>外部导入联系人</DialogTitle>
-          <DialogContent>
-            <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
-              <label>
-                <span style={{ fontSize: "14px", color: "#605e5c" }}>
-                  联系人列表（每行一个username或user_id）
-                </span>
-                <textarea
-                  className="contact-list-textarea"
-                  value={contactImportText}
-                  onChange={(e) => setContactImportText(e.target.value)}
-                  placeholder="@user1&#10;@user2&#10;123456789&#10;@user3"
-                  style={{ minHeight: "200px", marginTop: "8px" }}
-                />
-              </label>
-            </div>
-          </DialogContent>
-          <DialogActions>
-            <Button onClick={() => setContactImportOpen(false)}>取消</Button>
-            <Button
-              appearance="primary"
-              onClick={importContactsFromText}
-              disabled={!contactImportText.trim()}
-            >
-              导入
-            </Button>
-          </DialogActions>
-        </DialogBody>
-      </DialogSurface>
-    </Dialog>
-
-    <Dialog open={contactLibraryOpen}>
-      <DialogSurface className="bulk-contact-library-dialog">
-        <DialogBody>
-          <DialogTitle>从联系人库选择</DialogTitle>
-          <DialogContent>
-            <div className="customers-toolbar" style={{ marginBottom: "12px" }}>
-              <Input
-                className="customers-search"
-                placeholder="搜索用户名、昵称或ID"
-                value={librarySearch}
-                onChange={(_, data) => setLibrarySearch(data.value)}
+          {contactImportOpen && (
+            <div className="task-inline-layer" role="presentation">
+              <div
+                className="task-inline-backdrop"
+                onClick={() => setContactImportOpen(false)}
               />
-              <Button onClick={() => void loadContactLibrary(librarySearch)}>
-                搜索
-              </Button>
-              <Button appearance="secondary" onClick={() => { setLibrarySearch(""); void loadContactLibrary(); }}>
-                重置
-              </Button>
-              <span style={{ color: "#605e5c", fontSize: "13px" }}>
-                已选 {selectedLibraryIds.size} / {libraryContacts.length}
-              </span>
-            </div>
-
-            <div className="customers-table">
-              <div className="customers-table-header bulk-contact-library-row">
-                <span className="customers-cell-check">
-                  <input
-                    aria-label="全选联系人库"
-                    checked={allLibraryContactsSelected}
-                    disabled={libraryContacts.length === 0}
-                    onChange={(event) => toggleAllLibraryContacts(event.target.checked)}
-                    type="checkbox"
+              <section
+                aria-label="外部导入联系人"
+                className="task-inline-panel task-inline-panel-wide"
+                role="dialog"
+              >
+                <div className="task-inline-panel-head">
+                  <h3>外部导入联系人</h3>
+                </div>
+                <div className="task-inline-panel-body">
+                  <textarea
+                    className="group-message-textarea group-message-import-textarea"
+                    value={contactImportText}
+                    onChange={(e) => setContactImportText(e.target.value)}
+                    placeholder="每行一个 username 或 user_id"
                   />
-                </span>
-                <span>用户名 / ID</span>
-                <span>昵称</span>
-                <span>消息数</span>
-                <span>最后活跃</span>
-              </div>
-              <div className="customers-table-body bulk-contact-library-body">
-                {libraryLoading ? (
-                  <div className="customers-table-empty">正在加载联系人库...</div>
-                ) : libraryContacts.length === 0 ? (
-                  <div className="customers-table-empty">联系人库暂无可选联系人。</div>
-                ) : (
-                  libraryContacts.map((item) => {
-                    const identity = item.username || item.telegram_user_id;
-                    return (
-                      <div className="customers-table-row bulk-contact-library-row" key={item.id}>
-                        <span className="customers-cell-check">
-                          <input
-                            aria-label={`选择联系人 ${identity}`}
-                            checked={selectedLibraryIds.has(item.id)}
-                            onChange={(event) => toggleLibrarySelection(item.id, event.target.checked)}
-                            type="checkbox"
-                          />
-                        </span>
-                        <span className="customers-cell-ellipsis" title={identity}>{identity}</span>
-                        <span className="customers-cell-ellipsis" title={item.display_name}>{item.display_name || "-"}</span>
-                        <span>{item.message_count ?? 0}</span>
-                        <span className="customers-cell-ellipsis" title={item.last_seen_at}>{item.last_seen_at || "-"}</span>
-                      </div>
-                    );
-                  })
-                )}
-              </div>
+                </div>
+                <div className="task-inline-panel-actions">
+                  <Button onClick={() => setContactImportOpen(false)}>取消</Button>
+                  <Button appearance="secondary" onClick={() => setContactImportText("")}>
+                    清空
+                  </Button>
+                  <Button
+                    appearance="primary"
+                    onClick={importContactsFromText}
+                    disabled={!contactImportText.trim()}
+                  >
+                    导入
+                  </Button>
+                </div>
+              </section>
             </div>
-          </DialogContent>
-          <DialogActions>
-            <Button onClick={() => setContactLibraryOpen(false)}>取消</Button>
-            <Button
-              appearance="primary"
-              disabled={selectedLibraryIds.size === 0}
-              onClick={importFromLibrary}
-            >
-              导入选中联系人
-            </Button>
-          </DialogActions>
-        </DialogBody>
-      </DialogSurface>
-    </Dialog>
+          )}
+
+          {contactLibraryOpen && (
+            <div className="task-inline-layer" role="presentation">
+              <div
+                className="task-inline-backdrop"
+                onClick={() => setContactLibraryOpen(false)}
+              />
+              <section
+                aria-label="从联系人库选择"
+                className="task-inline-panel task-inline-panel-wide"
+                role="dialog"
+              >
+                <div className="task-inline-panel-head">
+                  <h3>从联系人库选择</h3>
+                  <Input
+                    className="task-resource-picker-search"
+                    placeholder="搜索用户名、昵称或ID"
+                    value={librarySearch}
+                    onChange={(_, data) => setLibrarySearch(data.value)}
+                  />
+                  <Button onClick={() => void loadContactLibrary(librarySearch)}>
+                    搜索
+                  </Button>
+                  <Button appearance="secondary" onClick={() => { setLibrarySearch(""); void loadContactLibrary(); }}>
+                    重置
+                  </Button>
+                </div>
+
+                <div className="task-inline-panel-body">
+                  <div className="task-resource-picker-table bulk-contact-library-picker">
+                    <div className="task-resource-picker-header">
+                      <span>
+                        <input
+                          aria-label="全选联系人库"
+                          checked={allLibraryContactsSelected}
+                          disabled={libraryContacts.length === 0}
+                          onChange={(event) => toggleAllLibraryContacts(event.target.checked)}
+                          type="checkbox"
+                        />
+                      </span>
+                      <span>用户名 / ID</span>
+                      <span>昵称</span>
+                      <span>消息数</span>
+                      <span>最后活跃</span>
+                    </div>
+                    <div className="task-resource-picker-body bulk-contact-library-body">
+                      {libraryLoading ? (
+                        <div className="group-message-data-table-empty">正在加载联系人库...</div>
+                      ) : libraryContacts.length === 0 ? (
+                        <div className="group-message-data-table-empty">联系人库暂无可选联系人。</div>
+                      ) : (
+                        libraryContacts.map((item) => {
+                          const identity = item.username || item.telegram_user_id;
+                          return (
+                            <label className="task-resource-picker-row" key={item.id}>
+                              <span>
+                                <input
+                                  aria-label={`选择联系人 ${identity}`}
+                                  checked={selectedLibraryIds.has(item.id)}
+                                  onChange={(event) => toggleLibrarySelection(item.id, event.target.checked)}
+                                  type="checkbox"
+                                />
+                              </span>
+                              <span className="group-message-table-cell-ellipsis" title={identity}>{identity}</span>
+                              <span className="group-message-table-cell-ellipsis" title={item.display_name}>{item.display_name || "-"}</span>
+                              <span>{item.message_count ?? 0}</span>
+                              <span className="group-message-table-cell-ellipsis" title={item.last_seen_at}>{item.last_seen_at || "-"}</span>
+                            </label>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                </div>
+                <div className="task-inline-panel-actions">
+                  <span className="task-inline-panel-note">
+                    已选 {selectedLibraryIds.size} / {libraryContacts.length}
+                  </span>
+                  <Button onClick={() => setContactLibraryOpen(false)}>取消</Button>
+                  <Button
+                    appearance="primary"
+                    disabled={selectedLibraryIds.size === 0}
+                    onClick={importFromLibrary}
+                  >
+                    导入选中联系人
+                  </Button>
+                </div>
+              </section>
+            </div>
+          )}
+        </DialogSurface>
+      </Dialog>
   </>
   );
 }

@@ -6142,18 +6142,19 @@ button {
   min-width: 400px !important;
 }
 
-.bulk-contact-library-dialog {
-  width: min(920px, calc(100vw - 64px));
-  max-width: min(920px, calc(100vw - 64px));
-}
-
-.bulk-contact-library-row {
+.bulk-contact-library-picker .task-resource-picker-header,
+.bulk-contact-library-picker .task-resource-picker-row {
   grid-template-columns: 36px minmax(150px, 1.2fr) minmax(120px, 1fr) 78px 160px !important;
-  min-width: 680px !important;
 }
 
 .bulk-contact-library-body {
   max-height: 420px;
+}
+
+.task-inline-panel-note {
+  color: #6b7280;
+  font-size: 13px;
+  margin-right: auto;
 }
 
 
