@@ -1,4 +1,5 @@
 import { type MouseEvent, useEffect, useRef, useState } from "react";
+import { pinyin } from "pinyin-pro";
 import {
   Button,
   DataGrid,
@@ -33,6 +34,7 @@ import starCoreLogo from "./assets/star-core-logo.svg";
 import { ActiveUserCollectTaskDialog, type ActiveUserCollectTaskPayload } from "./active-user-collect-task-dialog";
 import { GroupMessageTaskDialog, type GroupMessageRecord, type GroupMessageTaskPayload } from "./group-message-task-dialog";
 import { BulkInviteTaskDialog, type BulkInviteTaskPayload } from "./bulk-invite-task-dialog";
+import { AccountNurtureTaskDialog, type AccountNurtureTaskPayload } from "./account-nurture-task-dialog";
 import { TaskDialogShell } from "./task-dialog-shell";
 import { TgResourcesView } from "./tg-resources-view";
 import { CustomersView } from "./customers-view";
@@ -40,17 +42,20 @@ import { LicensePanel, type LicenseState } from "./license-view";
 
 type Health = { ok: boolean; app: string; version: string; time: string };
 type Summary = { mode: string; data_dir: string; online_account_count?: number; license?: LicenseState | null; modules: Array<{ name: string; status: string }> };
-type Account = { id: number; group_id: number | null; api_profile_id: number | null; api_source?: string; proxy_id: number | null; proxy_timeout_seconds?: number | null; phone: string; display_name: string; group_name: string; status: string; message_notifications_enabled?: boolean; session_path: string; created_at: string; updated_at: string; api_profile_name?: string; proxy_name?: string; group_proxy_name?: string };
+type Account = { id: number; group_id: number | null; api_profile_id: number | null; api_source?: string; proxy_id: number | null; proxy_timeout_seconds?: number | null; phone: string; display_name: string; group_name: string; status: string; message_notifications_enabled?: boolean; joined_group_count?: number; joined_group_count_synced_at?: string; joined_group_count_error?: string; session_path: string; created_at: string; updated_at: string; api_profile_name?: string; proxy_name?: string; group_proxy_name?: string };
 type AccountLoginDevice = { current: boolean; device_model: string; platform: string; system_version: string; app_name: string; app_version: string; api_id: number; ip: string; country: string; region: string; date_created: string; date_active: string };
 type AccountProfile = { full_name: string; username: string; bio: string; avatar_url: string };
 type AccountProfileDraft = AccountProfile & { avatarFile: File | null; avatarPreviewUrl: string; avatarDataUrl: string };
+type LocalImageItem = { name: string; path: string; data_url: string };
+type BulkProgress = { running: boolean; total: number; done: number; success: number; failed: number; current: string; message: string; errors: string[] };
+type BulkUsernameRule = "random_prefix_sequence" | "random_prefix_phone" | "name_phone" | "random_prefix_digits";
 type AccountGroup = { id: number; name: string; description: string; api_profile_id: number | null; default_proxy_id?: number | null; risk_policy: string; account_count: number; api_profile_name?: string; proxy_name?: string };
 type GroupDraft = { name: string; description: string; api_profile_id: string; default_proxy_source: "inherit" | "manual" | "subscription"; default_proxy_id: string; risk_policy: string };
 type AccountsResponse = { items: Account[]; total: number };
 type LegacyImportResponse = { ok: boolean; imported: number; updated: number; skipped: number; message: string };
 type PageKey = "tasks" | "customers" | "accounts" | "groups" | "proxies" | "knowledge" | "logs" | "settings";
 type ProxyRow = { id: number; name: string; proxy_type: string; proxy_host: string; proxy_port: number; username: string; password: string; secret: string; enabled: number; account_usage_count: number; group_usage_count: number; is_valid: number; last_test_result: string; last_tested_at: string; source_type?: string; source_subscription_id?: number | null; source_node_key?: string; updated_at: string };
-type ProxySubscriptionNodePreview = { name: string; type: string; server: string; port: number; latency_ms?: number | null; test_status?: string; assigned_port?: number | null };
+type ProxySubscriptionNodePreview = { name: string; type: string; server: string; port: number; latency_ms?: number | null; test_status?: string; assigned_port?: number | null; node_key?: string; _node_index?: number | null };
 type ProxySubscriptionRow = { id: number; name: string; subscription_url: string; enabled: number | boolean; listen_start_port: number; port_count: number; nodes_per_group: number; strategy: string; region_filter: string; node_count: number; node_summary: string; nodes: ProxySubscriptionNodePreview[]; preview_nodes: ProxySubscriptionNodePreview[]; last_refresh_at: string; last_error: string; created_at: string; updated_at: string };
 type ProxyRuntimeStatus = { ok: boolean; running: boolean; pid: number | null; message: string; enabled_node_count: number; supported_node_count: number; listen_ports: number[]; config_path: string; binary_path: string; missing_binary: boolean; last_error: string; updated_at: string };
 type LogRow = { id: number; created_at: string; level: string; event_type: string; message: string; details: string };
@@ -110,6 +115,15 @@ type TaskDraft = {
   exclude_in_group?: boolean;
   exclude_privacy_restricted?: boolean;
   require_username?: boolean;
+  account_prepare_strategy?: string;
+  deputy_admin_ids?: number[];
+  join_interval_seconds?: number;
+  admin_setup_interval_seconds?: number;
+  bootstrap_admin_count?: number;
+  enable_prepare_accounts?: boolean;
+  enable_account_rotation?: boolean;
+  account_cooldown_hours?: number;
+  rotation_check_interval_seconds?: number;
   status: string;
 };
 type TaskRow = TaskDraft & {
@@ -134,11 +148,47 @@ type TaskRow = TaskDraft & {
   failed_count?: number;
   pending_count?: number;
   skipped_count?: number;
+  contact_count?: number;
+  preparing_accounts?: number;
   working_accounts?: number;
+  cooling_accounts?: number;
+  // 账号养号任务字段
+  nurture_strategy?: string;
+  nurture_total_accounts?: number;
+  nurture_online_accounts?: number;
+  nurture_completed_accounts?: number;
+  nurture_current_round?: number;
+  nurture_total_rounds?: number;
+  nurture_total_actions?: number;
+  nurture_messages_sent?: number;
+  nurture_reactions_made?: number;
+  nurture_groups_joined?: number;
+};
+type BulkInviteWarmupChoice = "warmup" | "direct" | "continue" | "cancel";
+type BulkInviteWarmupDialogState = {
+  open: boolean;
+  mode: "warmup" | "proxy_preflight";
+  taskName: string;
+  errorMessage: string;
+  invalidProxyAccounts: number;
+  totalAccounts: number;
+  reasonCounts: Record<string, number>;
+};
+
+type BulkInviteCardStats = {
+  total: number;
+  success: number;
+  failed: number;
+  skipped: number;
+  pending: number;
+  running: number;
+  other: number;
+  percent: number;
 };
 type TaskConversation = { id: number; task_id: number; task_name: string; target_display_name: string; status: string; reason: string; updated_at: string; hit_keyword: string; source_group_link: string; source_group_name?: string; reply_mode: string; notifications_enabled: boolean; account_id?: number | null; account_phone?: string; account_display_name?: string; verification_type?: string; group_link?: string };
 type ForwardRecord = { id: number; task_id: number; task_name: string; group_name: string; group_link: string; keyword: string; target_name: string; status: string; error_message: string; updated_at: string };
 type TaskMessage = { id: number; conversation_id: number; role: string; text: string; created_at: string; verification_buttons?: string };
+type VerificationButton = { text?: string; type?: string; url?: string; action_hint?: string };
 type AppUpdate = { version: string; downloadAndInstall: (onEvent?: (event: { event: string; data?: { contentLength?: number; chunkLength?: number } }) => void) => Promise<void> };
 type UpdateNotice = { status: "hidden" | "available" | "downloading" | "installing"; version?: string; progress?: number };
 
@@ -156,7 +206,7 @@ const AI_PROVIDER_DEFAULTS: Record<string, { label: string; baseUrl: string; mod
 declare global {
   interface Window {
     __TAURI_INTERNALS__?: unknown;
-    pywebview?: { api?: { minimize?: () => void; toggle_maximize?: () => void; close?: () => void; choose_session?: () => Promise<string | null>; save_json_file?: (filename: string, content: string) => Promise<boolean> } };
+    pywebview?: { api?: { minimize?: () => void; toggle_maximize?: () => void; close?: () => void; choose_session?: () => Promise<string | null>; choose_directory?: () => Promise<string | null>; save_json_file?: (filename: string, content: string) => Promise<boolean> } };
   }
 }
 
@@ -340,6 +390,7 @@ export function App() {
   const [taskDialogOpen, setTaskDialogOpen] = useState(false);
   const [groupMessageTaskDialogOpen, setGroupMessageTaskDialogOpen] = useState(false);
   const [bulkInviteTaskDialogOpen, setBulkInviteTaskDialogOpen] = useState(false);
+  const [accountNurtureTaskDialogOpen, setAccountNurtureTaskDialogOpen] = useState(false);
   const [riskDialogOpen, setRiskDialogOpen] = useState(false);
   const [riskDeleteDialogOpen, setRiskDeleteDialogOpen] = useState(false);
   const [apiDialogOpen, setApiDialogOpen] = useState(false);
@@ -379,6 +430,7 @@ export function App() {
   const [tasks, setTasks] = useState<TaskRow[]>([]);
   const [taskConversations, setTaskConversations] = useState<TaskConversation[]>([]);
   const [forwardRecords, setForwardRecords] = useState<ForwardRecord[]>([]);
+  const [tgResources, setTgResources] = useState<Array<{ id: number; link: string; display_link: string; title: string; kind: string }>>([]);
   const [logs, setLogs] = useState<LogRow[]>([]);
   const [riskTemplates, setRiskTemplates] = useState<RiskRow[]>([]);
   const [knowledgeBases, setKnowledgeBases] = useState<KnowledgeBase[]>([]);
@@ -389,17 +441,27 @@ export function App() {
   const [taskDraft, setTaskDraft] = useState<TaskDraft>(EMPTY_TASK_DRAFT);
   const [taskSaving, setTaskSaving] = useState(false);
   const [taskStarting, setTaskStarting] = useState(false);
+  const [taskStatusChanging, setTaskStatusChanging] = useState(false);
   const [activeUserCollectTaskDialogOpen, setActiveUserCollectTaskDialogOpen] = useState(false);
   const [activeUserCollectTaskSaving, setActiveUserCollectTaskSaving] = useState(false);
   const [activeUserCollectTaskStarting, setActiveUserCollectTaskStarting] = useState(false);
+  const [activeUserCollectTaskStatusChanging, setActiveUserCollectTaskStatusChanging] = useState(false);
   const [editingActiveUserCollectTask, setEditingActiveUserCollectTask] = useState<TaskRow | null>(null);
   const [groupMessageTaskSaving, setGroupMessageTaskSaving] = useState(false);
   const [groupMessageTaskStarting, setGroupMessageTaskStarting] = useState(false);
+  const [groupMessageTaskStatusChanging, setGroupMessageTaskStatusChanging] = useState(false);
   const [editingGroupMessageTask, setEditingGroupMessageTask] = useState<TaskRow | null>(null);
   const [groupMessageRecords, setGroupMessageRecords] = useState<GroupMessageRecord[]>([]);
   const [bulkInviteTaskSaving, setBulkInviteTaskSaving] = useState(false);
   const [bulkInviteTaskStarting, setBulkInviteTaskStarting] = useState(false);
+  const [bulkInviteTaskStatusChanging, setBulkInviteTaskStatusChanging] = useState(false);
   const [editingBulkInviteTask, setEditingBulkInviteTask] = useState<TaskRow | null>(null);
+  const [bulkInviteWarmupDialog, setBulkInviteWarmupDialog] = useState<BulkInviteWarmupDialogState>({ open: false, mode: "warmup", taskName: "", errorMessage: "", invalidProxyAccounts: 0, totalAccounts: 0, reasonCounts: {} });
+  const bulkInviteWarmupResolverRef = useRef<((choice: BulkInviteWarmupChoice) => void) | null>(null);
+  const [accountNurtureTaskSaving, setAccountNurtureTaskSaving] = useState(false);
+  const [accountNurtureTaskStarting, setAccountNurtureTaskStarting] = useState(false);
+  const [accountNurtureTaskStatusChanging, setAccountNurtureTaskStatusChanging] = useState(false);
+  const [editingAccountNurtureTask, setEditingAccountNurtureTask] = useState<TaskRow | null>(null);
   const [refreshingTaskGroupIndex, setRefreshingTaskGroupIndex] = useState<number | null>(null);
   const [taskPreviewOpen, setTaskPreviewOpen] = useState(false);
   const [taskPreviewLoading, setTaskPreviewLoading] = useState(false);
@@ -424,6 +486,87 @@ export function App() {
 
   function showFeedback(tone: "success" | "error", text: string) {
     setFeedback({ tone, text });
+  }
+
+  function closeBulkInviteWarmupDialog(choice: BulkInviteWarmupChoice) {
+    const resolver = bulkInviteWarmupResolverRef.current;
+    bulkInviteWarmupResolverRef.current = null;
+    setBulkInviteWarmupDialog({ open: false, mode: "warmup", taskName: "", errorMessage: "", invalidProxyAccounts: 0, totalAccounts: 0, reasonCounts: {} });
+    resolver?.(choice);
+  }
+
+  function askBulkInviteWarmup(taskName: string, errorMessage = "") {
+    return new Promise<BulkInviteWarmupChoice>((resolve) => {
+      bulkInviteWarmupResolverRef.current = resolve;
+      setBulkInviteWarmupDialog({ open: true, mode: "warmup", taskName, errorMessage, invalidProxyAccounts: 0, totalAccounts: 0, reasonCounts: {} });
+    });
+  }
+
+  function askBulkInviteProxyPreflight(taskName: string, result: { total_accounts?: number; invalid_proxy_accounts?: number; reason_counts?: Record<string, number> }) {
+    return new Promise<BulkInviteWarmupChoice>((resolve) => {
+      bulkInviteWarmupResolverRef.current = resolve;
+      setBulkInviteWarmupDialog({
+        open: true,
+        mode: "proxy_preflight",
+        taskName,
+        errorMessage: "",
+        invalidProxyAccounts: Number(result.invalid_proxy_accounts || 0),
+        totalAccounts: Number(result.total_accounts || 0),
+        reasonCounts: result.reason_counts || {},
+      });
+    });
+  }
+
+  async function startBulkInviteTaskWithProxyWarmupPrompt(taskId: number, taskName = "批量邀请群/频道任务") {
+    const preflightResult = await requestJson<{ ok?: boolean; message?: string; total_accounts?: number; invalid_proxy_accounts?: number; has_invalid_proxy_accounts?: boolean; reason_counts?: Record<string, number> }>(`/api/tasks/${taskId}/proxy-preflight`, {
+      method: "GET",
+    });
+    if (preflightResult?.ok && preflightResult.has_invalid_proxy_accounts) {
+      const preflightChoice = await askBulkInviteProxyPreflight(taskName, preflightResult);
+      if (preflightChoice === "cancel") {
+        setFeedback({ tone: "error", text: "已取消启动批量邀请任务" });
+        return { ok: false, cancelled: true };
+      }
+    } else if (preflightResult && !preflightResult.ok) {
+      setFeedback({ tone: "error", text: preflightResult.message || "执行账号代理配置检查失败" });
+      return { ok: false };
+    }
+
+    let choice = await askBulkInviteWarmup(taskName);
+    if (choice === "cancel") {
+      setFeedback({ tone: "error", text: "已取消启动批量邀请任务" });
+      return { ok: false, cancelled: true };
+    }
+    while (choice === "warmup") {
+      setFeedback({ tone: "success", text: "正在预热本任务绑定的代理节点，请稍候。", sticky: true });
+      const warmupResult = await requestJson<{ ok?: boolean; message?: string; tested?: number; skipped?: number }>(`/api/tasks/${taskId}/proxy-warmup`, {
+        method: "POST",
+      });
+      if (warmupResult?.ok) {
+        setFeedback({ tone: "success", text: `代理预热完成：测速 ${warmupResult.tested || 0} 个，跳过 ${warmupResult.skipped || 0} 个。正在启动任务...`, sticky: true });
+        break;
+      }
+      choice = await askBulkInviteWarmup(taskName, warmupResult?.message || "代理预热失败");
+      if (choice === "cancel") {
+        setFeedback({ tone: "error", text: warmupResult?.message || "代理预热失败，已取消启动" });
+        return { ok: false, cancelled: true };
+      }
+    }
+    const startResult = await requestJson<{ ok?: boolean; license_blocked?: boolean; message?: string }>(`/api/tasks/${taskId}/status`, {
+      method: "POST",
+      body: JSON.stringify({ status: "running" }),
+    });
+    if (startResult?.license_blocked) {
+      setFeedback({ tone: "error", text: startResult.message || "当前套餐运行任务已达上限，升级 PRO 版可并行运行更多任务。" });
+      await refreshTasks();
+      return { ok: false, license_blocked: true };
+    }
+    if (!startResult?.ok) {
+      setFeedback({ tone: "error", text: startResult?.message || "批量邀请群/频道任务启动失败" });
+      await refreshTasks();
+      return { ok: false };
+    }
+    return { ok: true };
   }
 
   useEffect(() => {
@@ -682,8 +825,39 @@ export function App() {
 
   async function openBulkInviteTaskEditor(task: TaskRow) {
     await ensureTaskDependenciesLoaded();
-    setEditingBulkInviteTask(task);
+    try {
+      const detail = await loadJson<{ ok?: boolean; item?: TaskRow; message?: string }>(`/api/tasks/bulk-invite/${task.id}`);
+      setEditingBulkInviteTask(detail.item || task);
+    } catch {
+      setEditingBulkInviteTask(task);
+    }
     setBulkInviteTaskDialogOpen(true);
+  }
+
+  async function openNewAccountNurtureTask() {
+    await ensureTaskDependenciesLoaded();
+    // 加载群组资源
+    try {
+      const resources = await loadJson<{ items: Array<{ id: number; link: string; display_link: string; title: string; kind: string }> }>("/api/tg-resources");
+      setTgResources(resources.items || []);
+    } catch {
+      setTgResources([]);
+    }
+    setEditingAccountNurtureTask(null);
+    setAccountNurtureTaskDialogOpen(true);
+  }
+
+  async function openAccountNurtureTaskEditor(task: TaskRow) {
+    await ensureTaskDependenciesLoaded();
+    // 加载群组资源
+    try {
+      const resources = await loadJson<{ items: Array<{ id: number; link: string; display_link: string; title: string; kind: string }> }>("/api/tg-resources");
+      setTgResources(resources.items || []);
+    } catch {
+      setTgResources([]);
+    }
+    setEditingAccountNurtureTask(task);
+    setAccountNurtureTaskDialogOpen(true);
   }
 
   async function saveActiveUserCollectTask(draft: ActiveUserCollectTaskPayload, nextStatus: "draft" | "running") {
@@ -736,26 +910,148 @@ export function App() {
     if (bulkInviteTaskSaving) return { ok: false };
     setBulkInviteTaskSaving(true);
     setBulkInviteTaskStarting(nextStatus === "running");
-    setFeedback({ tone: "success", text: "批量邀请建群任务UI已创建（后端功能待实现）", sticky: true });
+    setFeedback({ tone: "success", text: nextStatus === "running" ? "批量邀请群/频道任务正在保存并启动，请勿重复点击。" : "批量邀请群/频道任务正在保存。", sticky: true });
     
     try {
-      // 暂时只是模拟保存，不实际调用后端API
-      console.log("保存批量邀请建群任务（暂未实现）:", draft, nextStatus);
+      const isEditing = Boolean(editingBulkInviteTask?.id || draft.id);
+      const taskId = editingBulkInviteTask?.id || draft.id || null;
       
-      // 模拟延迟
-      await new Promise(resolve => setTimeout(resolve, 500));
+      // 编辑详情可能只回填前 10000 条联系人，截断回填时保留后端真实联系人池。
+      const preserveExistingContacts = Boolean(draft.preserve_existing_contacts);
+      const contacts = preserveExistingContacts ? [] : draft.contact_list.map(identity => ({
+        source: "manual",
+        target_identity: identity,
+        telegram_user_id: identity,
+        username: "",
+        display_name: "",
+        access_hash: "",
+      }));
+      
+      const payload = { 
+        ...draft, 
+        contacts,
+        preserve_existing_contacts: preserveExistingContacts,
+        status: nextStatus === "running" ? "draft" : nextStatus 
+      };
+      
+      let savedTaskId: number | undefined = taskId || undefined;
+      
+      if (taskId) {
+        // 更新现有任务
+        const updated = await requestJson<{ ok?: boolean; message?: string }>(`/api/tasks/bulk-invite/${taskId}`, { 
+          method: "PUT", 
+          body: JSON.stringify(payload) 
+        });
+        if (!updated?.ok) {
+          setFeedback({ tone: "error", text: updated?.message || "批量邀请群/频道任务更新失败" });
+          return { ok: false };
+        }
+      } else {
+        // 创建新任务
+        const created = await requestJson<{ ok?: boolean; id?: number; message?: string }>("/api/tasks/bulk-invite", { 
+          method: "POST", 
+          body: JSON.stringify(payload) 
+        });
+        if (!created?.ok) {
+          setFeedback({ tone: "error", text: created?.message || "批量邀请群/频道任务创建失败" });
+          return { ok: false };
+        }
+        savedTaskId = created.id;
+      }
+       
+      // 如果需要启动任务
+      if (nextStatus === "running" && savedTaskId) {
+        const startResult = await startBulkInviteTaskWithProxyWarmupPrompt(savedTaskId, draft.name || "批量邀请群/频道任务");
+        if (!startResult.ok) {
+          return { ok: false };
+        }
+      }
       
       setBulkInviteTaskDialogOpen(false);
       setEditingBulkInviteTask(null);
-      setFeedback({ tone: "success", text: nextStatus === "running" ? "批量邀请建群任务已创建（后端功能待实现）" : "批量邀请建群任务草稿已保存" });
+      setFeedback({ tone: "success", text: nextStatus === "running" ? "批量邀请群/频道任务已创建并启动" : "批量邀请群/频道任务草稿已保存" });
       
-      return { ok: true };
+      // 刷新任务列表
+      if (activePage === "tasks") {
+        loadJson<{ items: TaskRow[] }>("/api/tasks").then((data) => setTasks(data.items)).catch(() => setTasks([]));
+      }
+      
+      return { ok: true, id: savedTaskId };
     } catch (exc) {
-      setFeedback({ tone: "error", text: exc instanceof Error ? exc.message : "批量邀请建群任务保存失败" });
+      setFeedback({ tone: "error", text: exc instanceof Error ? exc.message : "批量邀请群/频道任务保存失败" });
       return { ok: false };
     } finally {
       setBulkInviteTaskSaving(false);
       setBulkInviteTaskStarting(false);
+    }
+  }
+
+  async function saveAccountNurtureTask(payload: AccountNurtureTaskPayload, nextStatus: "draft" | "running") {
+    if (accountNurtureTaskSaving) return { ok: false };
+    setAccountNurtureTaskSaving(true);
+    setAccountNurtureTaskStarting(nextStatus === "running");
+    setFeedback({ tone: "success", text: nextStatus === "running" ? "账号养号任务正在保存并启动，请勿重复点击。" : "账号养号任务正在保存。", sticky: true });
+    try {
+      const isEditing = Boolean(editingAccountNurtureTask?.id || payload.id);
+      const taskId = editingAccountNurtureTask?.id || payload.id || null;
+      const finalPayload = { ...payload, status: isEditing ? (editingAccountNurtureTask?.status || payload.status || "draft") : (nextStatus === "running" ? "draft" : nextStatus) };
+      let savedTaskId = taskId;
+      
+      if (taskId) {
+        const updated = await requestJson<{ ok?: boolean; license_blocked?: boolean; message?: string }>(`/api/tasks/nurture/${taskId}`, { method: "PUT", body: JSON.stringify(finalPayload) });
+        if (updated?.license_blocked) {
+          setFeedback({ tone: "error", text: updated.message || "当前套餐限制了任务规模，升级后可继续使用。" });
+          return { ok: false };
+        }
+        if (!updated?.ok) {
+          setFeedback({ tone: "error", text: updated?.message || "账号养号任务更新失败" });
+          return { ok: false };
+        }
+      } else {
+        const created = await requestJson<{ ok?: boolean; id?: number; license_blocked?: boolean; message?: string }>("/api/tasks/nurture", { method: "POST", body: JSON.stringify(finalPayload) });
+        if (created?.license_blocked) {
+          setFeedback({ tone: "error", text: created.message || "当前套餐限制了任务规模，升级后可继续使用。" });
+          return { ok: false };
+        }
+        if (!created?.ok || !created.id) {
+          setFeedback({ tone: "error", text: created?.message || "账号养号任务创建失败" });
+          return { ok: false };
+        }
+        savedTaskId = created.id;
+      }
+      
+      if (nextStatus === "running" && savedTaskId) {
+        const startResult = await requestJson<{ ok?: boolean; license_blocked?: boolean; message?: string }>(`/api/tasks/${savedTaskId}/status`, {
+          method: "POST",
+          body: JSON.stringify({ status: "running" }),
+        });
+        if (startResult?.license_blocked) {
+          setFeedback({ tone: "error", text: startResult.message || "当前套餐运行任务已达上限，升级 PRO 版可并行运行更多任务。" });
+          await refreshTasks();
+          return { ok: false };
+        }
+        if (!startResult?.ok) {
+          setFeedback({ tone: "error", text: startResult?.message || "账号养号任务启动失败" });
+          await refreshTasks();
+          return { ok: false };
+        }
+      }
+      
+      setAccountNurtureTaskDialogOpen(false);
+      setEditingAccountNurtureTask(null);
+      setFeedback({ tone: "success", text: nextStatus === "running" ? "账号养号任务已创建并启动" : "账号养号任务草稿已保存" });
+      
+      if (activePage === "tasks") {
+        loadJson<{ items: TaskRow[] }>("/api/tasks").then((data) => setTasks(data.items)).catch(() => setTasks([]));
+      }
+      
+      return { ok: true, id: savedTaskId };
+    } catch (exc) {
+      setFeedback({ tone: "error", text: exc instanceof Error ? exc.message : "账号养号任务保存失败" });
+      return { ok: false };
+    } finally {
+      setAccountNurtureTaskSaving(false);
+      setAccountNurtureTaskStarting(false);
     }
   }
 
@@ -1040,13 +1336,30 @@ export function App() {
   }
 
   async function changeTaskStatus(id: number, status: string) {
+    const task = tasks.find((item) => item.id === id);
+    if (status === "stopped" && task?.category === "bulk_invite") {
+      setFeedback({ tone: "success", text: `任务「${task.name || id}」正在停止，正在取消执行账号并移除临时管理员权限，请勿重复点击。`, sticky: true });
+    }
+    if (status === "running" && task?.category === "bulk_invite") {
+      const startResult = await startBulkInviteTaskWithProxyWarmupPrompt(id, task.name || "批量邀请群/频道任务");
+      if (startResult.ok) {
+        setFeedback({ tone: "success", text: "批量邀请群/频道任务启动请求已提交，可在任务面板查看进度。" });
+        await refreshTasks();
+      }
+      return;
+    }
     const result = await requestJson<{ ok?: boolean; status?: string; license_blocked?: boolean; message?: string }>(`/api/tasks/${id}/status`, { method: "POST", body: JSON.stringify({ status }) });
     if (result?.license_blocked) {
       setFeedback({ tone: "error", text: result.message || "当前套餐运行任务已达上限，升级 PRO 版可并行运行更多任务。" });
       await refreshTasks();
       return;
     }
-    setFeedback({ tone: "success", text: `任务状态已切换为 ${status}` });
+    if (!result?.ok) {
+      setFeedback({ tone: "error", text: result?.message || `任务${status === "running" ? "启动" : "状态切换"}失败` });
+      await refreshTasks();
+      return;
+    }
+    setFeedback({ tone: "success", text: result?.message || `任务状态已切换为 ${result?.status || status}` });
     await refreshTasks();
   }
 
@@ -1257,6 +1570,61 @@ export function App() {
     }
   }
 
+  async function setBulkInviteTaskStatusFromDialog(taskId: number, status: "running" | "stopped") {
+    if (bulkInviteTaskStatusChanging) return;
+    setBulkInviteTaskStatusChanging(true);
+    try {
+      await changeTaskStatus(taskId, status);
+      setEditingBulkInviteTask((current) => current?.id === taskId ? { ...current, status } : current);
+    } finally {
+      setBulkInviteTaskStatusChanging(false);
+    }
+  }
+
+  async function setActiveUserCollectTaskStatusFromDialog(taskId: number, status: "running" | "stopped") {
+    if (activeUserCollectTaskStatusChanging) return;
+    setActiveUserCollectTaskStatusChanging(true);
+    try {
+      await changeTaskStatus(taskId, status);
+      setEditingActiveUserCollectTask((current) => current?.id === taskId ? { ...current, status } : current);
+    } finally {
+      setActiveUserCollectTaskStatusChanging(false);
+    }
+  }
+
+  async function setMonitorTaskStatusFromDialog(taskId: number, status: "running" | "stopped") {
+    if (taskStatusChanging) return;
+    setTaskStatusChanging(true);
+    try {
+      await changeTaskStatus(taskId, status);
+      setTaskDraft((current) => ({ ...current, status }));
+    } finally {
+      setTaskStatusChanging(false);
+    }
+  }
+
+  async function setGroupMessageTaskStatusFromDialog(taskId: number, status: "running" | "stopped") {
+    if (groupMessageTaskStatusChanging) return;
+    setGroupMessageTaskStatusChanging(true);
+    try {
+      await changeTaskStatus(taskId, status);
+      setEditingGroupMessageTask((current) => current?.id === taskId ? { ...current, status } : current);
+    } finally {
+      setGroupMessageTaskStatusChanging(false);
+    }
+  }
+
+  async function setAccountNurtureTaskStatusFromDialog(taskId: number, status: "running" | "stopped") {
+    if (accountNurtureTaskStatusChanging) return;
+    setAccountNurtureTaskStatusChanging(true);
+    try {
+      await changeTaskStatus(taskId, status);
+      setEditingAccountNurtureTask((current) => current?.id === taskId ? { ...current, status } : current);
+    } finally {
+      setAccountNurtureTaskStatusChanging(false);
+    }
+  }
+
   async function bulkOnlineSelectedAccounts() {
     const accountIds = Array.from(selectedAccountIds);
     if (accountIds.length === 0) return;
@@ -1269,6 +1637,41 @@ export function App() {
       setFeedback({ tone: result.ok ? "success" : "error", text: result.message || `批量上线完成：成功 ${result.updated} / ${accountIds.length}` });
     } catch (exc) {
       setFeedback({ tone: "error", text: exc instanceof Error ? exc.message : "批量上线失败" });
+    } finally {
+      await loadAccounts({ setAccounts, setAccountTotal, setAccountsError, setAccountsLoading, cancelled: () => false });
+    }
+  }
+
+  async function bulkOfflineSelectedAccounts() {
+    const accountIds = Array.from(selectedAccountIds);
+    if (accountIds.length === 0) return;
+    setAccounts((current) => current.map((account) => selectedAccountIds.has(account.id) && account.status === "online" ? { ...account, status: "disconnecting" } : account));
+    try {
+      const result = await requestJson<{ ok: boolean; updated: number; failed: number; message: string }>("/api/accounts/bulk-online", {
+        method: "POST",
+        body: JSON.stringify({ account_ids: accountIds, online: false }),
+      });
+      setFeedback({ tone: result.ok ? "success" : "error", text: result.message || `批量下线完成：成功 ${result.updated} / ${accountIds.length}` });
+    } catch (exc) {
+      setFeedback({ tone: "error", text: exc instanceof Error ? exc.message : "批量下线失败" });
+    } finally {
+      await loadAccounts({ setAccounts, setAccountTotal, setAccountsError, setAccountsLoading, cancelled: () => false });
+    }
+  }
+
+  async function bulkValidateSelectedAccounts() {
+    const accountIds = Array.from(selectedAccountIds);
+    if (accountIds.length === 0) return;
+    setAccounts((current) => current.map((account) => selectedAccountIds.has(account.id) ? { ...account, status: "validating" } : account));
+    setFeedback({ tone: "success", text: "批量验证已开始，请查看状态和日志进度" });
+    try {
+      const result = await requestJson<{ ok: boolean; updated: number; failed: number; message: string }>("/api/accounts/bulk-validate", {
+        method: "POST",
+        body: JSON.stringify({ account_ids: accountIds }),
+      });
+      setFeedback({ tone: result.ok ? "success" : "error", text: result.message || `批量验证完成：成功 ${result.updated} / ${accountIds.length}` });
+    } catch (exc) {
+      setFeedback({ tone: "error", text: exc instanceof Error ? exc.message : "批量验证失败" });
     } finally {
       await loadAccounts({ setAccounts, setAccountTotal, setAccountsError, setAccountsLoading, cancelled: () => false });
     }
@@ -1437,6 +1840,27 @@ export function App() {
     }
   }
 
+  async function speedTestProxySubscriptionNodes(target: ProxySubscriptionRow, nodes: ProxySubscriptionNodePreview[], options?: { prefix?: string; subscriptionIndex?: number; subscriptionTotal?: number; progressOffset?: number; totalNodes?: number }) {
+    let testedCount = 0;
+    let successCount = 0;
+    for (const node of nodes) {
+      const currentNode = (options?.progressOffset ?? 0) + testedCount + 1;
+      const totalNodes = options?.totalNodes ?? nodes.length;
+      const prefix = options?.prefix || "正在测速订阅";
+      const subscriptionText = options?.subscriptionTotal ? ` ${options.subscriptionIndex}/${options.subscriptionTotal}` : "";
+      showProgress(`${prefix}${subscriptionText} ${currentNode}/${totalNodes}: ${target.name} / ${node.name}`);
+      const result = await requestJson<{ ok: boolean; message: string; node?: ProxySubscriptionNodePreview | null }>(`/api/proxy-subscriptions/${target.id}/speed-test-node`, {
+        method: "POST",
+        body: JSON.stringify({ node_key: subscriptionNodeKey(node) }),
+      });
+      if (!result.ok) throw new Error(result.message || "节点测速失败");
+      testedCount += 1;
+      if (result.node?.test_status === "ok") successCount += 1;
+      await refreshProxySubscriptions();
+    }
+    return { testedCount, successCount };
+  }
+
   async function speedTestProxySubscriptionRow(id: number) {
     const target = proxySubscriptions.find((item) => item.id === id);
     const visibleNodes = ((target?.nodes && target.nodes.length > 0 ? target.nodes : target?.preview_nodes) || []).filter((node) => Boolean(node.server) && Number(node.port || 0) > 0);
@@ -1446,21 +1870,54 @@ export function App() {
     }
     showProgress(`正在测速订阅 ${target.name} 0/${visibleNodes.length}...`);
     try {
-      let successCount = 0;
-      for (const [index, node] of visibleNodes.entries()) {
-        showProgress(`正在测速订阅 ${target.name} ${index + 1}/${visibleNodes.length}: ${node.name || node.server || index + 1}`);
-        const result = await requestJson<{ ok: boolean; message: string; node?: ProxySubscriptionNodePreview }>(`/api/proxy-subscriptions/${id}/speed-test-node`, {
-          method: "POST",
-          body: JSON.stringify({ node_key: subscriptionNodeKey(node) }),
-        });
-        if (result.ok && result.node?.test_status === "ok") successCount += 1;
-        await refreshProxySubscriptions();
-      }
-      showFeedback(successCount === visibleNodes.length ? "success" : "error", `测速完成：成功 ${successCount} / ${visibleNodes.length}`);
+      const result = await speedTestProxySubscriptionNodes(target, visibleNodes);
+      showFeedback(result.successCount === result.testedCount ? "success" : "error", `测速完成：成功 ${result.successCount} / ${result.testedCount}`);
     } catch (exc) {
       showFeedback("error", exc instanceof Error ? exc.message : "订阅测速失败");
+      await refreshProxySubscriptions();
     }
   }
+
+
+  async function speedTestAllProxySubscriptions() {
+    const targets = proxySubscriptions
+      .map((item) => ({
+        item,
+        nodes: ((item.nodes && item.nodes.length > 0 ? item.nodes : item.preview_nodes) || [])
+          .filter((node) => Boolean(node.server) && Number(node.port || 0) > 0),
+      }))
+      .filter(({ nodes }) => nodes.length > 0);
+    const totalNodes = targets.reduce((total, target) => total + target.nodes.length, 0);
+    if (targets.length === 0 || totalNodes === 0) {
+      showFeedback("error", "请先刷新订阅，当前没有可测速节点");
+      return;
+    }
+    showProgress(`正在全部测速 0/${targets.length} 个订阅...`);
+    try {
+      let successCount = 0;
+      let testedNodeCount = 0;
+      for (const [index, { item, nodes }] of targets.entries()) {
+        try {
+          const result = await speedTestProxySubscriptionNodes(item, nodes, {
+            prefix: "正在全部测速",
+            subscriptionIndex: index + 1,
+            subscriptionTotal: targets.length,
+            progressOffset: testedNodeCount,
+            totalNodes,
+          });
+          testedNodeCount += result.testedCount;
+          successCount += result.successCount;
+        } catch (nodeError) {
+          console.warn(`订阅测速失败: ${item.name}`, nodeError);
+        }
+      }
+      const summary = `全部测速完成：成功 ${successCount} / ${testedNodeCount || totalNodes}`;
+      showFeedback(successCount === (testedNodeCount || totalNodes) ? "success" : "error", summary);
+    } catch (exc) {
+      showFeedback("error", exc instanceof Error ? exc.message : "全部测速失败");
+    }
+  }
+
 
   async function toggleProxySubscriptionEnabled(id: number, enabled: boolean) {
     const target = proxySubscriptions.find((item) => item.id === id);
@@ -1892,11 +2349,11 @@ export function App() {
           </div>
         </header>
         <section className="content-shell">
-          {activePage === "tasks" && <TasksConsole conversations={taskConversations} forwardRecords={forwardRecords} tasks={tasks} summary={summary} online={online} onAddActiveUserCollect={openNewActiveUserCollectTask} onAddGroupMessage={openNewGroupMessageTask} onAddBulkInvite={openNewBulkInviteTask} onAddMonitor={async () => { await ensureTaskDependenciesLoaded(); setEditingTaskId(null); setTaskDraft({ ...EMPTY_TASK_DRAFT, category: "monitor", behavior_mode: "dm" }); setTaskDialogOpen(true); }} onEdit={(task) => task.category === "bulk_invite" ? openBulkInviteTaskEditor(task) : task.category === "group_message" ? openGroupMessageTaskEditor(task) : task.category === "active_user_collect" ? openActiveUserCollectTaskEditor(task) : openTaskEditor(task)} onDelete={deleteTaskRow} onRefresh={refreshTasks} onSetStatus={changeTaskStatus} onShowFeedback={showFeedback} />}
+          {activePage === "tasks" && <TasksConsole conversations={taskConversations} forwardRecords={forwardRecords} tasks={tasks} summary={summary} online={online} onAddActiveUserCollect={openNewActiveUserCollectTask} onAddGroupMessage={openNewGroupMessageTask} onAddBulkInvite={openNewBulkInviteTask} onAddAccountNurture={openNewAccountNurtureTask} onAddMonitor={async () => { await ensureTaskDependenciesLoaded(); setEditingTaskId(null); setTaskDraft({ ...EMPTY_TASK_DRAFT, category: "monitor", behavior_mode: "dm" }); setTaskDialogOpen(true); }} onEdit={(task) => task.category === "bulk_invite" ? openBulkInviteTaskEditor(task) : task.category === "group_message" ? openGroupMessageTaskEditor(task) : task.category === "active_user_collect" ? openActiveUserCollectTaskEditor(task) : task.category === "account_nurture" ? openAccountNurtureTaskEditor(task) : openTaskEditor(task)} onDelete={deleteTaskRow} onRefresh={refreshTasks} onSetStatus={changeTaskStatus} onShowFeedback={showFeedback} />}
           {activePage === "customers" && <CustomersView apiBase={API_BASE} onShowFeedback={showFeedback} />}
-          {activePage === "accounts" && <AccountsView accounts={accounts} apiProfiles={apiProfiles} groups={accountGroups} proxies={proxies} selectedAccountIds={selectedAccountIds} selectedGroupId={selectedGroupId} total={accountTotal} loading={accountsLoading} error={accountsError} message={accountsMessage} onRefreshAccounts={async () => { await loadAccounts({ setAccounts, setAccountTotal, setAccountsError, setAccountsLoading, cancelled: () => false }); }} onSelectAccounts={setSelectedAccountIds} onSelectGroup={setSelectedGroupId} onAddGroup={() => { setEditingGroupId(null); setGroupDraft({ name: "", description: "", api_profile_id: "", default_proxy_source: "inherit", default_proxy_id: "", risk_policy: "trusted" }); setGroupDialogOpen(true); }} onEditGroup={openGroupEditor} onDeleteGroup={confirmDeleteGroup} onAddAccount={() => { setEditingAccountId(null); setAccountDraft({ ...EMPTY_ACCOUNT_DRAFT, group_id: selectedGroupId ? String(selectedGroupId) : "" }); setAccountDialogOpen(true); }} onLoginAddAccount={() => { setLoginAccountDraft({ ...EMPTY_LOGIN_ACCOUNT_DRAFT, group_id: selectedGroupId ? String(selectedGroupId) : "" }); setLoginAccountDialogOpen(true); }} onBulkAssignProxy={bulkAssignSelectedAccountProxies} onBulkDelete={bulkDeleteSelectedAccounts} onBulkMoveToGroup={bulkMoveSelectedAccountsToGroup} onBulkOnline={bulkOnlineSelectedAccounts} onEditAccount={openAccountEditor} onDeleteAccount={confirmDeleteAccount} onImportSessions={() => { setSessionImportDraft({ directory: "", group_id: "", api_profile_id: "", proxy_source: "inherit", proxy_id: "" }); setSessionImportDialogOpen(true); }} onToggleOnline={toggleAccountOnline} onToggleMessageNotifications={toggleAccountMessageNotifications} onValidate={validateAccountRow} onShowFeedback={showFeedback} />}
+          {activePage === "accounts" && <AccountsView accounts={accounts} apiProfiles={apiProfiles} groups={accountGroups} proxies={proxies} selectedAccountIds={selectedAccountIds} selectedGroupId={selectedGroupId} total={accountTotal} loading={accountsLoading} error={accountsError} message={accountsMessage} onRefreshAccounts={async () => { await loadAccounts({ setAccounts, setAccountTotal, setAccountsError, setAccountsLoading, cancelled: () => false }); }} onSelectAccounts={setSelectedAccountIds} onSelectGroup={setSelectedGroupId} onAddGroup={() => { setEditingGroupId(null); setGroupDraft({ name: "", description: "", api_profile_id: "", default_proxy_source: "inherit", default_proxy_id: "", risk_policy: "trusted" }); setGroupDialogOpen(true); }} onEditGroup={openGroupEditor} onDeleteGroup={confirmDeleteGroup} onAddAccount={() => { setEditingAccountId(null); setAccountDraft({ ...EMPTY_ACCOUNT_DRAFT, group_id: selectedGroupId ? String(selectedGroupId) : "" }); setAccountDialogOpen(true); }} onLoginAddAccount={() => { setLoginAccountDraft({ ...EMPTY_LOGIN_ACCOUNT_DRAFT, group_id: selectedGroupId ? String(selectedGroupId) : "" }); setLoginAccountDialogOpen(true); }} onBulkAssignProxy={bulkAssignSelectedAccountProxies} onBulkDelete={bulkDeleteSelectedAccounts} onBulkMoveToGroup={bulkMoveSelectedAccountsToGroup} onBulkOffline={bulkOfflineSelectedAccounts} onBulkOnline={bulkOnlineSelectedAccounts} onBulkValidate={bulkValidateSelectedAccounts} onEditAccount={openAccountEditor} onDeleteAccount={confirmDeleteAccount} onImportSessions={() => { setSessionImportDraft({ directory: "", group_id: "", api_profile_id: "", proxy_source: "inherit", proxy_id: "" }); setSessionImportDialogOpen(true); }} onToggleOnline={toggleAccountOnline} onToggleMessageNotifications={toggleAccountMessageNotifications} onValidate={validateAccountRow} onShowFeedback={showFeedback} />}
           {activePage === "groups" && <TgResourcesView accounts={accounts} apiBase={API_BASE} onShowFeedback={showFeedback} />}
-          {activePage === "proxies" && <ProxiesView proxies={proxies} proxySubscriptions={proxySubscriptions} selectedProxyIds={selectedProxyIds} onSelectProxies={setSelectedProxyIds} onAdd={() => { setEditingProxyId(null); setProxyDraft(EMPTY_PROXY_DRAFT); setProxyDialogOpen(true); }} onBulkDelete={bulkDeleteSelectedProxies} onBulkImport={() => setProxyBulkDialogOpen(true)} onBulkTest={bulkTestSelectedProxies} onRefresh={refreshProxies} onRestartProxyRuntime={restartProxyRuntimeNow} onStopProxyRuntime={stopProxyRuntimeNow} onToggleEnabled={toggleProxyEnabled} onTest={testProxyRow} onDelete={confirmDeleteProxy} onEdit={openProxyEditor} onProxySubscriptionAdd={() => { setEditingProxySubscriptionId(null); setProxySubscriptionDraft(EMPTY_PROXY_SUBSCRIPTION_DRAFT); setProxySubscriptionDialogOpen(true); }} onProxySubscriptionDelete={confirmDeleteProxySubscription} onProxySubscriptionRefresh={refreshProxySubscriptionRow} onProxySubscriptionSpeedTest={speedTestProxySubscriptionRow} onProxySubscriptionToggleEnabled={toggleProxySubscriptionEnabled} />}
+          {activePage === "proxies" && <ProxiesView proxies={proxies} proxySubscriptions={proxySubscriptions} selectedProxyIds={selectedProxyIds} onSelectProxies={setSelectedProxyIds} onAdd={() => { setEditingProxyId(null); setProxyDraft(EMPTY_PROXY_DRAFT); setProxyDialogOpen(true); }} onBulkDelete={bulkDeleteSelectedProxies} onBulkImport={() => setProxyBulkDialogOpen(true)} onBulkTest={bulkTestSelectedProxies} onRefresh={refreshProxies} onRestartProxyRuntime={restartProxyRuntimeNow} onStopProxyRuntime={stopProxyRuntimeNow} onToggleEnabled={toggleProxyEnabled} onTest={testProxyRow} onDelete={confirmDeleteProxy} onEdit={openProxyEditor} onProxySubscriptionAdd={() => { setEditingProxySubscriptionId(null); setProxySubscriptionDraft(EMPTY_PROXY_SUBSCRIPTION_DRAFT); setProxySubscriptionDialogOpen(true); }} onProxySubscriptionDelete={confirmDeleteProxySubscription} onProxySubscriptionRefresh={refreshProxySubscriptionRow} onProxySubscriptionSpeedTest={speedTestProxySubscriptionRow} onProxySubscriptionSpeedTestAll={speedTestAllProxySubscriptions} onProxySubscriptionToggleEnabled={toggleProxySubscriptionEnabled} />}
           {activePage === "knowledge" && <KnowledgeView items={knowledgeBases} onAdd={() => { setEditingKnowledgeBaseId(null); setKnowledgeDraft(EMPTY_KNOWLEDGE_BASE_DRAFT); setKnowledgeDialogOpen(true); }} onCopy={copyKnowledgeBase} onDelete={confirmDeleteKnowledgeBase} onEdit={openKnowledgeBaseEditor} onSetDefault={setDefaultKnowledgeBase} />}
           {activePage === "logs" && <LogsView logs={logs} onClear={clearLogRows} onRefresh={refreshLogs} />}
           {activePage === "settings" && <SettingsViewClean aiTesting={aiTesting} apiBase={API_BASE} apiProfiles={apiProfiles} draft={settingsDraft} riskTemplates={riskTemplates} onAddApi={() => { setEditingApiProfileId(null); setApiDraft({ name: "", api_id: "", api_hash: "", device_model: "", system_version: "", app_version: "", lang_code: "", system_lang_code: "", lang_pack: "", description: "", is_default: false }); setApiDialogOpen(true); }} onAddRisk={() => { setEditingRiskKey(null); setRiskDraft(EMPTY_RISK_DRAFT); setRiskDialogOpen(true); }} onChange={setSettingsDraft} onCopyRisk={copyRiskTemplate} onDeleteApi={confirmDeleteApiProfile} onDeleteRisk={confirmDeleteRiskTemplate} onEditApi={openApiProfileEditor} onEditRisk={openRiskEditor} onSave={saveSettingsDraft} onShowFeedback={showFeedback} onTestAi={testAiSettingsDraft} onLicenseChanged={setLicense} onToggleApiDefault={toggleApiProfileDefault} />}
@@ -1905,13 +2362,51 @@ export function App() {
       </main>
       <AccountDialogsV2 accountDraft={accountDraft} accountDeleteOpen={accountDeleteDialogOpen} accountEditing={Boolean(editingAccountId)} accountGroups={accountGroups} accountOpen={accountDialogOpen} apiProfiles={apiProfiles} feedback={feedback} groupDeleteOpen={groupDeleteDialogOpen} groupDraft={groupDraft} groupEditing={Boolean(editingGroupId)} groupOpen={groupDialogOpen} onAccountChange={setAccountDraft} onAccountSave={addAccount} onCloseAccount={() => setAccountDialogOpen(false)} onCloseAccountDelete={() => setAccountDeleteDialogOpen(false)} onCloseGroup={() => setGroupDialogOpen(false)} onCloseGroupDelete={() => setGroupDeleteDialogOpen(false)} onConfirmAccountDelete={() => deletingAccountId && deleteAccountRow(deletingAccountId)} onConfirmGroupDelete={() => deletingGroupId && deleteAccountGroupRow(deletingGroupId)} onGroupChange={setGroupDraft} onGroupSave={addAccountGroup} proxies={proxies} proxySubscriptions={proxySubscriptions} riskTemplates={riskTemplates} />
       <LoginAccountDialog accountGroups={accountGroups} apiProfiles={apiProfiles} onChange={setLoginAccountDraft} onClose={() => void closeLoginAccountDialog()} onConfirmCode={() => void confirmLoginAccountCode()} onConfirmPassword={() => void confirmLoginAccountPassword()} onSave={() => void saveLoginAccount()} onStart={() => void startLoginAccount()} open={loginAccountDialogOpen} proxies={proxies} proxySubscriptions={proxySubscriptions} value={loginAccountDraft} />
-      <TaskDialogShell accounts={accounts} accountGroups={accountGroups} apiBase={API_BASE} draft={taskDraft} editing={Boolean(editingTaskId)} knowledgeBases={knowledgeBases} taskId={editingTaskId} taskConversations={taskConversations} forwardRecords={forwardRecords} onChange={setTaskDraft} onClose={() => { if (!taskSaving) setTaskDialogOpen(false); }} onClosePreview={closeTaskPreview} onPreviewFirstReplies={previewTaskFirstReplies} previewError={taskPreviewError} previewItems={taskPreviewItems} previewLoading={taskPreviewLoading} previewOpen={taskPreviewOpen} refreshingGroupIndex={refreshingTaskGroupIndex} onRefreshTaskGroupSnapshot={refreshTaskGroupSnapshot} onSave={saveTask} open={taskDialogOpen} saving={taskSaving} starting={taskStarting} />
-      <ActiveUserCollectTaskDialog apiBase={API_BASE} accounts={accounts} accountGroups={accountGroups} editingTask={editingActiveUserCollectTask} saving={activeUserCollectTaskSaving} starting={activeUserCollectTaskStarting} open={activeUserCollectTaskDialogOpen} onClose={() => { if (!activeUserCollectTaskSaving) { setActiveUserCollectTaskDialogOpen(false); setEditingActiveUserCollectTask(null); } }} onRefreshTaskGroupSnapshot={refreshGroupMessageSnapshot} onSave={(draft) => saveActiveUserCollectTask(draft, "draft")} onSaveAndStart={(draft) => saveActiveUserCollectTask(draft, "running").then(() => undefined)} />
-      <GroupMessageTaskDialog apiBase={API_BASE} accounts={accounts} accountGroups={accountGroups} editingTask={editingGroupMessageTask} knowledgeBases={knowledgeBases} records={groupMessageRecords} saving={groupMessageTaskSaving} starting={groupMessageTaskStarting} open={groupMessageTaskDialogOpen} onClose={() => { if (!groupMessageTaskSaving) { setGroupMessageTaskDialogOpen(false); setEditingGroupMessageTask(null); setGroupMessageRecords([]); } }} onRefreshTaskGroupSnapshot={refreshGroupMessageSnapshot} onRetryFailedRecords={retryGroupMessageFailedRecords} onRetryRecord={retryGroupMessageRecord} onPreviewAi={previewGroupMessageAi} onSave={saveGroupMessageTask} />
-      <BulkInviteTaskDialog apiBase={API_BASE} accounts={accounts} accountGroups={accountGroups} editingTask={editingBulkInviteTask} saving={bulkInviteTaskSaving} starting={bulkInviteTaskStarting} open={bulkInviteTaskDialogOpen} onClose={() => { if (!bulkInviteTaskSaving) { setBulkInviteTaskDialogOpen(false); setEditingBulkInviteTask(null); } }} onSave={saveBulkInviteTask} />
+      <TaskDialogShell accounts={accounts} accountGroups={accountGroups} apiBase={API_BASE} draft={taskDraft} editing={Boolean(editingTaskId)} knowledgeBases={knowledgeBases} taskId={editingTaskId} taskConversations={taskConversations} forwardRecords={forwardRecords} onChange={setTaskDraft} onClose={() => { if (!taskSaving && !taskStatusChanging) setTaskDialogOpen(false); }} onClosePreview={closeTaskPreview} onPreviewFirstReplies={previewTaskFirstReplies} previewError={taskPreviewError} previewItems={taskPreviewItems} previewLoading={taskPreviewLoading} previewOpen={taskPreviewOpen} refreshingGroupIndex={refreshingTaskGroupIndex} onRefreshTaskGroupSnapshot={refreshTaskGroupSnapshot} onSave={saveTask} onSetStatus={setMonitorTaskStatusFromDialog} open={taskDialogOpen} saving={taskSaving} starting={taskStarting} statusChanging={taskStatusChanging} />
+      <ActiveUserCollectTaskDialog apiBase={API_BASE} accounts={accounts} accountGroups={accountGroups} editingTask={editingActiveUserCollectTask} saving={activeUserCollectTaskSaving} starting={activeUserCollectTaskStarting} statusChanging={activeUserCollectTaskStatusChanging} open={activeUserCollectTaskDialogOpen} onClose={() => { if (!activeUserCollectTaskSaving && !activeUserCollectTaskStatusChanging) { setActiveUserCollectTaskDialogOpen(false); setEditingActiveUserCollectTask(null); } }} onRefreshTaskGroupSnapshot={refreshGroupMessageSnapshot} onSave={(draft) => saveActiveUserCollectTask(draft, "draft")} onSaveAndStart={(draft) => saveActiveUserCollectTask(draft, "running").then(() => undefined)} onSetStatus={setActiveUserCollectTaskStatusFromDialog} />
+      <GroupMessageTaskDialog apiBase={API_BASE} accounts={accounts} accountGroups={accountGroups} editingTask={editingGroupMessageTask} knowledgeBases={knowledgeBases} records={groupMessageRecords} saving={groupMessageTaskSaving} starting={groupMessageTaskStarting} statusChanging={groupMessageTaskStatusChanging} open={groupMessageTaskDialogOpen} onClose={() => { if (!groupMessageTaskSaving && !groupMessageTaskStatusChanging) { setGroupMessageTaskDialogOpen(false); setEditingGroupMessageTask(null); setGroupMessageRecords([]); } }} onRefreshTaskGroupSnapshot={refreshGroupMessageSnapshot} onRetryFailedRecords={retryGroupMessageFailedRecords} onRetryRecord={retryGroupMessageRecord} onPreviewAi={previewGroupMessageAi} onSave={saveGroupMessageTask} onSetStatus={setGroupMessageTaskStatusFromDialog} />
+      <BulkInviteTaskDialog apiBase={API_BASE} accounts={accounts} accountGroups={accountGroups} editingTask={editingBulkInviteTask} saving={bulkInviteTaskSaving} starting={bulkInviteTaskStarting} statusChanging={bulkInviteTaskStatusChanging} open={bulkInviteTaskDialogOpen} onClose={() => { if (!bulkInviteTaskSaving && !bulkInviteTaskStatusChanging) { setBulkInviteTaskDialogOpen(false); setEditingBulkInviteTask(null); } }} onSave={saveBulkInviteTask} onSetStatus={setBulkInviteTaskStatusFromDialog} />
+      <AccountNurtureTaskDialog apiBase={API_BASE} open={accountNurtureTaskDialogOpen} accounts={accounts} accountGroups={accountGroups} tgResources={tgResources} editingTask={editingAccountNurtureTask} saving={accountNurtureTaskSaving} starting={accountNurtureTaskStarting} statusChanging={accountNurtureTaskStatusChanging} onClose={() => { if (!accountNurtureTaskSaving && !accountNurtureTaskStatusChanging) { setAccountNurtureTaskDialogOpen(false); setEditingAccountNurtureTask(null); } }} onSave={(draft) => saveAccountNurtureTask(draft, "draft")} onSaveAndStart={(draft) => saveAccountNurtureTask(draft, "running").then(() => undefined)} onSetStatus={setAccountNurtureTaskStatusFromDialog} />
       <SessionImportDialogs accountGroups={accountGroups} apiProfiles={apiProfiles} open={sessionImportDialogOpen} onChange={setSessionImportDraft} onClose={() => setSessionImportDialogOpen(false)} onSave={importSessionFiles} proxies={proxies} proxySubscriptions={proxySubscriptions} value={sessionImportDraft} />
       <ProxyDialogs bulkOpen={proxyBulkDialogOpen} bulkText={proxyBulkText} deleteOpen={proxyDeleteDialogOpen} draft={proxyDraft} editing={Boolean(editingProxyId)} feedback={feedback} onBulkChange={setProxyBulkText} onBulkSave={bulkImportProxies} onChange={setProxyDraft} onCloseBulk={() => setProxyBulkDialogOpen(false)} onCloseDelete={() => setProxyDeleteDialogOpen(false)} onCloseProxy={() => setProxyDialogOpen(false)} onConfirmDelete={() => deletingProxyId && deleteProxyRow(deletingProxyId)} onSave={addProxy} proxyOpen={proxyDialogOpen} />
       <ProxySubscriptionDialogs draft={proxySubscriptionDraft} editing={Boolean(editingProxySubscriptionId)} onChange={setProxySubscriptionDraft} onClose={() => { setProxySubscriptionDialogOpen(false); setEditingProxySubscriptionId(null); }} onSave={saveProxySubscription} open={proxySubscriptionDialogOpen} />
+      <Dialog open={bulkInviteWarmupDialog.open} onOpenChange={(_, data) => { if (!data.open) closeBulkInviteWarmupDialog("cancel"); }}>
+        <DialogSurface>
+          <DialogBody>
+            <DialogTitle>{bulkInviteWarmupDialog.mode === "proxy_preflight" ? "执行账号代理配置风险" : bulkInviteWarmupDialog.errorMessage ? "代理预热未完成" : "启动前代理测速"}</DialogTitle>
+            <DialogContent>
+              {bulkInviteWarmupDialog.mode === "proxy_preflight" ? (
+                <div className="dialog-stack">
+                  <p className="error-text bulk-invite-start-warning">检测到执行账号组中有 {bulkInviteWarmupDialog.invalidProxyAccounts} / {bulkInviteWarmupDialog.totalAccounts} 个账号未绑定有效代理节点。</p>
+                  <p className="error-text bulk-invite-start-warning">这些账号启动后可能直连或上线失败，请先到账号库绑定代理，或使用“智能分配机场订阅代理”。</p>
+                  {Object.keys(bulkInviteWarmupDialog.reasonCounts).length > 0 ? <p>原因汇总：{Object.entries(bulkInviteWarmupDialog.reasonCounts).map(([reason, count]) => `${reason} ${count} 个`).join("；")}</p> : null}
+                  <p>建议取消启动并处理代理配置；如果你确认这些账号允许直连，也可以继续启动。</p>
+                </div>
+              ) : (
+                <div className="dialog-stack">
+                  <p>{bulkInviteWarmupDialog.errorMessage ? `本次代理预热未完成：${bulkInviteWarmupDialog.errorMessage}` : `任务「${bulkInviteWarmupDialog.taskName || "批量邀请群/频道任务"}」即将启动。是否先对本任务账号当前绑定的机场订阅节点进行 TCP 测速？`}</p>
+                  <p>测速可以提前发现明显不通的节点，减少账号上线失败和任务启动后的无效等待。</p>
+                  <p>范围只包含本任务账号当前绑定的订阅节点，不会扫描全部机场节点。</p>
+                </div>
+              )}
+            </DialogContent>
+            <DialogActions>
+              {bulkInviteWarmupDialog.mode === "proxy_preflight" ? (
+                <>
+                  <Button appearance="primary" onClick={() => closeBulkInviteWarmupDialog("cancel")}>取消启动</Button>
+                  <Button onClick={() => closeBulkInviteWarmupDialog("continue")}>仍然继续</Button>
+                </>
+              ) : (
+                <>
+                  <Button onClick={() => closeBulkInviteWarmupDialog("cancel")}>取消启动</Button>
+                  <Button onClick={() => closeBulkInviteWarmupDialog("direct")}>{bulkInviteWarmupDialog.errorMessage ? "仍然启动" : "直接启动"}</Button>
+                  <Button appearance="primary" className="bulk-invite-start-dialog-button" onClick={() => closeBulkInviteWarmupDialog("warmup")}>{bulkInviteWarmupDialog.errorMessage ? "重新测速" : "先测速再启动"}</Button>
+                </>
+              )}
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
       <Dialog open={Boolean(deletingProxySubscriptionId)}><DialogSurface><DialogBody><DialogTitle>删除机场订阅</DialogTitle><DialogContent>确认删除这条机场订阅记录吗？当前只会删除本地保存的订阅配置，不会影响已存在的手动代理。</DialogContent><DialogActions><Button onClick={() => setDeletingProxySubscriptionId(null)}>取消</Button><Button appearance="primary" onClick={() => deletingProxySubscriptionId && deleteProxySubscription(deletingProxySubscriptionId)}>删除</Button></DialogActions></DialogBody></DialogSurface></Dialog>
       <RiskDialogs deleteOpen={riskDeleteDialogOpen} draft={riskDraft} editing={Boolean(editingRiskKey)} onChange={setRiskDraft} onCloseDelete={() => setRiskDeleteDialogOpen(false)} onCloseTemplate={() => setRiskDialogOpen(false)} onConfirmDelete={() => deletingRiskKey && deleteRiskTemplate(deletingRiskKey)} onSave={saveRiskTemplate} templateOpen={riskDialogOpen} />
       <KnowledgeBaseDialogs deleteOpen={knowledgeDeleteDialogOpen} draft={knowledgeDraft} editing={Boolean(editingKnowledgeBaseId)} onChange={setKnowledgeDraft} onCloseDelete={() => setKnowledgeDeleteDialogOpen(false)} onCloseEditor={() => setKnowledgeDialogOpen(false)} onConfirmDelete={() => deletingKnowledgeBaseId && deleteKnowledgeBase(deletingKnowledgeBaseId)} onSave={saveKnowledgeBase} open={knowledgeDialogOpen} />
@@ -1993,6 +2488,59 @@ async function processAvatarFile(file: File): Promise<{ file: File; dataUrl: str
   });
   const dataUrl = await fileToDataUrl(new File([blob], "profile-avatar.jpg", { type: "image/jpeg" }));
   return { file: new File([blob], "profile-avatar.jpg", { type: "image/jpeg", lastModified: Date.now() }), dataUrl };
+}
+
+function dataUrlToFile(dataUrl: string, filename: string): File {
+  const [header, payload = ""] = dataUrl.split(",", 2);
+  const mime = header.match(/data:(.*?);base64/)?.[1] || "image/jpeg";
+  const binary = atob(payload);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return new File([bytes], filename, { type: mime, lastModified: Date.now() });
+}
+
+function randomLetters(length: number) {
+  const alphabet = "abcdefghijklmnopqrstuvwxyz";
+  return Array.from({ length: Math.max(1, length) }, () => alphabet[Math.floor(Math.random() * alphabet.length)]).join("");
+}
+
+function randomDigits(length: number) {
+  return Array.from({ length: Math.max(1, length) }, () => String(Math.floor(Math.random() * 10))).join("");
+}
+
+function phoneLastFour(account: Account) {
+  const digits = String(account.phone || "").replace(/\D/g, "");
+  return (digits.slice(-4) || String(account.id).slice(-4)).padStart(4, "0");
+}
+
+function normalizeTelegramUsername(value: string) {
+  let username = value.trim().replace(/^@+/, "").replace(/\s+/g, "_").replace(/[^A-Za-z0-9_]/g, "_").replace(/_+/g, "_").replace(/^_+|_+$/g, "");
+  if (!/^[A-Za-z]/.test(username)) username = `u_${username}`;
+  if (username.length < 5) username = `${username}${randomLetters(5 - username.length)}`;
+  return username.slice(0, 32);
+}
+
+function nameToUsernamePart(value: string) {
+  const spaced = value.trim().replace(/\s+/g, "_");
+  const converted = pinyin(spaced, { toneType: "none", type: "array", nonZh: "consecutive" }).join("");
+  return normalizeTelegramUsername(converted || spaced || `user_${randomLetters(4)}`);
+}
+
+function buildBulkUsername(account: Account, profile: AccountProfile | null, rule: BulkUsernameRule, prefixLength: number, sequenceStart: number, randomDigitLength: number, index: number) {
+  const prefix = randomLetters(prefixLength);
+  if (rule === "random_prefix_sequence") return normalizeTelegramUsername(`${prefix}${sequenceStart + index}`);
+  if (rule === "random_prefix_phone") return normalizeTelegramUsername(`${prefix}${phoneLastFour(account)}`);
+  if (rule === "random_prefix_digits") return normalizeTelegramUsername(`${prefix}${randomDigits(randomDigitLength)}`);
+  const name = profile?.full_name || account.display_name || account.phone || `user${account.id}`;
+  return normalizeTelegramUsername(`${nameToUsernamePart(name)}${phoneLastFour(account)}`);
+}
+
+function emptyBulkProgress(message = ""): BulkProgress {
+  return { running: false, total: 0, done: 0, success: 0, failed: 0, current: "", message, errors: [] };
+}
+
+function accountLabel(account: Account) {
+  return account.display_name || account.phone || `账号 ${account.id}`;
 }
 
 async function requestJson<T>(path: string, init: RequestInit): Promise<T> {
@@ -2097,7 +2645,7 @@ function CollapseChevronIcon({ collapsed }: { collapsed: boolean }) {
  return <svg aria-hidden="true" className={collapsed ? "collapse-chevron collapsed" : "collapse-chevron"} fill="none" height="20" viewBox="0 0 20 20" width="20"><path d="m5.5 7.5 4.5 4.5 4.5-4.5" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" /></svg>;
 }
 
-function TasksConsole({ conversations, forwardRecords, tasks, summary, online, onAddActiveUserCollect, onAddGroupMessage, onAddBulkInvite, onAddMonitor, onEdit, onDelete, onRefresh, onSetStatus, onShowFeedback }: { conversations: TaskConversation[]; forwardRecords: ForwardRecord[]; tasks: TaskRow[]; summary: Summary | null; online: boolean; onAddActiveUserCollect: () => void; onAddGroupMessage: () => void; onAddBulkInvite: () => void; onAddMonitor: () => void; onEdit: (task: TaskRow) => void; onDelete: (id: number) => void; onRefresh: () => Promise<void>; onSetStatus: (id: number, status: string) => Promise<void>; onShowFeedback: (tone: "success" | "error", text: string) => void }) {
+function TasksConsole({ conversations, forwardRecords, tasks, summary, online, onAddActiveUserCollect, onAddGroupMessage, onAddBulkInvite, onAddAccountNurture, onAddMonitor, onEdit, onDelete, onRefresh, onSetStatus, onShowFeedback }: { conversations: TaskConversation[]; forwardRecords: ForwardRecord[]; tasks: TaskRow[]; summary: Summary | null; online: boolean; onAddActiveUserCollect: () => void; onAddGroupMessage: () => void; onAddBulkInvite: () => void; onAddAccountNurture: () => void; onAddMonitor: () => void; onEdit: (task: TaskRow) => void; onDelete: (id: number) => Promise<void> | void; onRefresh: () => Promise<void>; onSetStatus: (id: number, status: string) => Promise<void>; onShowFeedback: (tone: "success" | "error", text: string) => void }) {
   void forwardRecords;
   const [leftTab, setLeftTab] = useState<"running" | "draft">("running");
   const [selectedConversationId, setSelectedConversationId] = useState<number | null>(null);
@@ -2113,6 +2661,7 @@ function TasksConsole({ conversations, forwardRecords, tasks, summary, online, o
   const [deleteConversationConfirmOpen, setDeleteConversationConfirmOpen] = useState(false);
   const [clearConversationsConfirmOpen, setClearConversationsConfirmOpen] = useState(false);
   const [conversationToDelete, setConversationToDelete] = useState<number | null>(null);
+  const [taskToDelete, setTaskToDelete] = useState<TaskRow | null>(null);
   const messagesRef = useRef<HTMLDivElement | null>(null);
 
   const runningTasks = tasks.filter((task) => task.status !== "draft");
@@ -2307,6 +2856,21 @@ function TasksConsole({ conversations, forwardRecords, tasks, summary, online, o
     setClearConversationsConfirmOpen(true);
   }
 
+  function confirmDeleteTask(task: TaskRow) {
+    setTaskToDelete(task);
+  }
+
+  async function deleteTaskAfterConfirm() {
+    if (!taskToDelete) return;
+    const task = taskToDelete;
+    setTaskToDelete(null);
+    try {
+      await onDelete(task.id);
+    } catch (exc) {
+      onShowFeedback("error", exc instanceof Error ? exc.message : "任务删除失败");
+    }
+  }
+
   async function updateTaskStatus(task: TaskRow, status: string) {
     if (taskStatusUpdating) return;
     const actionText = status === "running" ? "启动" : status === "stopped" ? "停止" : "切换";
@@ -2329,10 +2893,11 @@ function TasksConsole({ conversations, forwardRecords, tasks, summary, online, o
         </MenuTrigger>
         <MenuPopover>
           <MenuList>
-            <MenuItem onClick={onAddMonitor}>监控任务</MenuItem>
-            <MenuItem onClick={onAddActiveUserCollect}>联系人采集</MenuItem>
-            <MenuItem onClick={onAddGroupMessage}>发群信息任务</MenuItem>
-            <MenuItem onClick={onAddBulkInvite}>批量邀请建群</MenuItem>
+            <MenuItem onClick={onAddMonitor}>群组信息监控</MenuItem>
+            <MenuItem onClick={onAddActiveUserCollect}>采集联系人</MenuItem>
+            <MenuItem onClick={onAddGroupMessage}>批量群组信息</MenuItem>
+            <MenuItem onClick={onAddBulkInvite}>批量邀请群/频道</MenuItem>
+            <MenuItem onClick={onAddAccountNurture}>账号养号</MenuItem>
           </MenuList>
         </MenuPopover>
       </Menu>
@@ -2358,13 +2923,16 @@ function TasksConsole({ conversations, forwardRecords, tasks, summary, online, o
           {visibleTasks.length === 0 ? <div className="empty-state">当前没有任务，点击“新建任务”开始。</div> : visibleTasks.map((task) => {
             const isUpdating = taskStatusUpdating?.id === task.id;
             const pendingStatus = taskStatusUpdating?.status;
+            const isStopping = task.status === "stopping" || (isUpdating && pendingStatus === "stopped");
+            const taskMeta = formatTaskMeta(task);
+            const taskRuntime = isUpdating ? `${pendingStatus === "running" ? "启动中" : "停止中"}，请稍候...` : formatTaskRuntimeSummary(task);
             return <TaskCard actions={<div className="task-card-actions">
-              {task.status === "running"
-                ? <button className="task-icon-button stop" disabled={isUpdating} onClick={() => void updateTaskStatus(task, "stopped")} title={isUpdating ? "停止中..." : "停止"} type="button">{isUpdating && pendingStatus === "stopped" ? <span className="task-action-pending-text">停</span> : <StopTaskIcon />}</button>
+              {task.status === "running" || task.status === "stopping"
+                ? <button className="task-icon-button stop" disabled={isUpdating || task.status === "stopping"} onClick={() => void updateTaskStatus(task, "stopped")} title={isStopping ? "停止中..." : "停止"} type="button">{isStopping ? <span className="task-action-pending-text">停</span> : <StopTaskIcon />}</button>
                 : <button className="task-icon-button play" disabled={isUpdating} onClick={() => void updateTaskStatus(task, "running")} title={isUpdating ? "启动中..." : "启动"} type="button">{isUpdating && pendingStatus === "running" ? <span className="task-action-pending-text">启</span> : <PlayTaskIcon />}</button>}
-              <button className="task-icon-button edit" disabled={isUpdating} onClick={() => onEdit(task)} title={isUpdating ? "状态切换中" : "编辑"} type="button"><EditTaskIcon /></button>
-              <button className="task-icon-button delete" disabled={isUpdating} onClick={() => onDelete(task.id)} title={isUpdating ? "状态切换中" : "删除"} type="button"><DeleteTaskIcon /></button>
-            </div>} key={task.id} meta={formatTaskMeta(task)} runtime={isUpdating ? `${pendingStatus === "running" ? "启动中" : "停止中"}，请稍候...` : formatTaskRuntimeSummary(task)} status={isUpdating ? "starting" : task.status} title={task.name} />;
+              <button className="task-icon-button edit" disabled={isUpdating || task.status === "stopping"} onClick={() => onEdit(task)} title={isUpdating || task.status === "stopping" ? "状态切换中" : "编辑"} type="button"><EditTaskIcon /></button>
+              <button className="task-icon-button delete" disabled={isUpdating || task.status === "stopping"} onClick={() => confirmDeleteTask(task)} title={isUpdating || task.status === "stopping" ? "状态切换中" : "删除"} type="button"><DeleteTaskIcon /></button>
+            </div>} content={task.category === "bulk_invite" ? <BulkInviteTaskCardContent task={task} meta={taskMeta} runtime={formatTaskRuntime(task.runtime_seconds || 0)} /> : undefined} key={task.id} meta={taskMeta} metaClassName={getTaskTypeClassName(task)} runtime={taskRuntime} status={isUpdating ? "starting" : task.status} title={formatTaskCardTitle(task)} />;
           })}
         </div>
       </section>
@@ -2378,6 +2946,7 @@ function TasksConsole({ conversations, forwardRecords, tasks, summary, online, o
                 <option value="waiting">等待回复</option>
                 <option value="ai">AI续聊中</option>
                 <option value="manual">人工接管</option>
+                <option value="pending_verification">待验证</option>
                 <option value="completed">已完成</option>
                 <option value="exception">异常</option>
               </select>
@@ -2399,7 +2968,7 @@ function TasksConsole({ conversations, forwardRecords, tasks, summary, online, o
               {messages.length === 0 ? <div className="message-bubble incoming">当前还没有消息。</div> : messages.map((message) => {
                 // 验证消息特殊渲染
                 if (message.role === "system" && message.verification_buttons) {
-                  let buttons: Array<{ text: string; data: string }> = [];
+                  let buttons: VerificationButton[] = [];
                   try {
                     buttons = JSON.parse(message.verification_buttons);
                   } catch {}
@@ -2416,7 +2985,7 @@ function TasksConsole({ conversations, forwardRecords, tasks, summary, online, o
                               className="verification-button"
                               onClick={() => handleVerificationButtonClick(message.conversation_id, idx)}
                             >
-                              {btn.text}
+                              {btn.text || (btn.type === "url" ? "打开链接" : "验证按钮")}
                             </button>
                           ))}
                         </div>
@@ -2460,6 +3029,18 @@ function TasksConsole({ conversations, forwardRecords, tasks, summary, online, o
             <DialogActions>
               <Button appearance="secondary" onClick={() => setDeleteConversationConfirmOpen(false)}>取消</Button>
               <Button appearance="primary" onClick={() => conversationToDelete && removeConversation(conversationToDelete)}>确认删除</Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+      <Dialog open={Boolean(taskToDelete)}>
+        <DialogSurface>
+          <DialogBody>
+            <DialogTitle>确认删除任务</DialogTitle>
+            <DialogContent>确定要删除任务「{taskToDelete?.name || "未命名任务"}」吗？删除后无法恢复。</DialogContent>
+            <DialogActions>
+              <Button appearance="secondary" onClick={() => setTaskToDelete(null)}>取消</Button>
+              <Button appearance="primary" onClick={() => void deleteTaskAfterConfirm()}>确认删除</Button>
             </DialogActions>
           </DialogBody>
         </DialogSurface>
@@ -2551,22 +3132,66 @@ function formatTaskMeta(task: TaskRow) {
   if (task.category === "group_message") {
     const config = task.group_message_config || {};
     const mode = config.schedule_mode === "scheduled" ? "定时发送" : config.schedule_mode === "recurring" ? `周期发送 每${config.recurring_minutes || 60}分钟` : "立即发送";
-    return `发群信息任务，${mode}，群:${task.group_total ?? task.task_groups.length}，账号:${task.account_total ?? task.account_ids.length}`;
+    return `批量群组信息，${mode}，群:${task.group_total ?? task.task_groups.length}，账号:${task.account_total ?? task.account_ids.length}`;
   }
   if (task.category === "active_user_collect") {
     const config = task.active_user_collect_config || {};
     const mode = config.schedule_mode === "once" ? "扫描一次" : config.schedule_mode === "recurring" ? `周期采集 每${config.recurring_minutes || 360}分钟` : "持续采集";
-    return `联系人采集，${mode}，群:${task.group_total ?? task.task_groups.length}，账号:${task.account_total ?? task.account_ids.length}`;
+    return `采集联系人，${mode}，群:${task.group_total ?? task.task_groups.length}，账号:${task.account_total ?? task.account_ids.length}`;
   }
   if (task.category === "bulk_invite") {
-    const contactCount = task.contact_list?.length || 0;
+    const contactCount = task.contact_count ?? task.contact_list?.length ?? 0;
     const accountCount = task.account_ids?.length || 0;
-    return `批量邀请建群，目标1群，联系人${contactCount}，账号${accountCount}`;
+    return `批量邀请群/频道，目标1个，联系人${contactCount}，账号${accountCount}`;
   }
-  return `${task.category === "monitor" ? "监控任务" : "养号任务"}，${task.behavior_mode === "forward" ? "转发" : "私聊"}，${formatTaskAccountSummary(task)}`;
+  if (task.category === "account_nurture") {
+    const strategyMap: Record<string, string> = {
+      conservative: "保守模式",
+      moderate: "适度模式",
+      aggressive: "激进模式",
+    };
+    const strategy = strategyMap[task.nurture_strategy || "moderate"] || "适度模式";
+    const groupCount = task.group_links?.length || 0;
+    const accountCount = task.nurture_total_accounts || 0;
+    const currentRound = task.nurture_current_round || 0;
+    const totalRounds = task.nurture_total_rounds || 0;
+    const roundText = totalRounds > 0 ? `，轮次:${currentRound}/${totalRounds}` : "";
+    return `养号任务，${strategy}，群:${groupCount}，账号:${accountCount}${roundText}`;
+  }
+  return `${task.category === "monitor" ? "群组信息监控" : "养号任务"}，${task.behavior_mode === "forward" ? "转发" : "私聊"}，${formatTaskAccountSummary(task)}`;
+}
+
+function formatTaskCardTitle(task: TaskRow) {
+  return `[${task.id}]${task.name || "未命名任务"}`;
+}
+
+function getTaskTypeClassName(task: TaskRow) {
+  return `task-card-type-${task.category || "default"}`;
+}
+
+function splitTaskMeta(meta: string) {
+  const trimmed = meta.trim();
+  if (!trimmed) return { typeLabel: "", detailText: "" };
+  const separatorIndex = trimmed.search(/[，,]/);
+  if (separatorIndex < 0) return { typeLabel: trimmed, detailText: "" };
+  return {
+    typeLabel: trimmed.slice(0, separatorIndex).trim(),
+    detailText: trimmed.slice(separatorIndex + 1).trim(),
+  };
+}
+
+function TaskMetaLine({ meta, typeClassName = "" }: { meta: string; typeClassName?: string }) {
+  const { typeLabel, detailText } = splitTaskMeta(meta);
+  return (
+    <span className="task-card-info-line">
+      {typeLabel ? <span className={`task-card-type-label ${typeClassName}`}>{typeLabel}</span> : null}
+      {detailText ? <span className="task-card-meta-detail">{`${typeLabel ? "，" : ""}${detailText}`}</span> : null}
+    </span>
+  );
 }
 
 function formatTaskRuntimeSummary(task: TaskRow) {
+
   if (task.category === "group_message") {
     return `发送 成功:${task.send_success_count ?? 0} / 失败:${task.send_failed_count ?? 0} / 待处理:${task.send_pending_count ?? 0}`;
   }
@@ -2574,16 +3199,69 @@ function formatTaskRuntimeSummary(task: TaskRow) {
     return `运行 ${formatTaskRuntime(task.runtime_seconds ?? 0)} · 采集 ${task.hit_count ?? 0} 个联系人`;
   }
   if (task.category === "bulk_invite") {
+    if (task.status === "stopping") return "正在停止任务并移除临时管理员权限，请稍候...";
     const successCount = task.success_count || 0;
-    const totalCount = task.contact_list?.length || 0;
+    const failedCount = task.failed_count || 0;
+    const skippedCount = task.skipped_count || 0;
+    const pendingCount = task.pending_count || 0;
+    const preparingAccounts = task.preparing_accounts || 0;
+    const workingAccounts = task.working_accounts || 0;
+    const coolingAccounts = task.cooling_accounts || 0;
+    const exceptionAccounts = task.account_exception_count || 0;
+    const totalCount = task.contact_count ?? task.contact_list?.length ?? 0;
     const runtime = formatTaskRuntime(task.runtime_seconds || 0);
-    return `运行 ${runtime} · 成功 ${successCount}/${totalCount} 次`;
+    return `运行 ${runtime} · 成功:${successCount}/${totalCount} 失败:${failedCount} 跳过:${skippedCount} 待处理:${pendingCount} · 准备中:${preparingAccounts} 邀请中:${workingAccounts} 冷却:${coolingAccounts} 异常:${exceptionAccounts}`;
+  }
+  if (task.category === "account_nurture") {
+    const runtime = formatTaskRuntime(task.runtime_seconds ?? 0);
+    const completedAccounts = task.nurture_completed_accounts || 0;
+    const totalAccounts = task.nurture_total_accounts || 0;
+    const messagesSent = task.nurture_messages_sent || 0;
+    const reactionsMade = task.nurture_reactions_made || 0;
+    const currentRound = task.nurture_current_round || 0;
+    const totalRounds = task.nurture_total_rounds || 0;
+    const roundText = totalRounds > 0 ? ` · 轮次:${currentRound}/${totalRounds}` : "";
+    return `运行 ${runtime} · 进度:${completedAccounts}/${totalAccounts}${roundText} · 消息:${messagesSent} 反应:${reactionsMade}`;
   }
   return `运行 ${formatTaskRuntime(task.runtime_seconds ?? 0)} · 命中 ${task.hit_count ?? 0} 次`;
 }
 
+function getBulkInviteCardStats(task: TaskRow): BulkInviteCardStats {
+  const total = task.contact_count ?? task.contact_list?.length ?? 0;
+  const success = task.success_count || 0;
+  const failed = task.failed_count || 0;
+  const skipped = task.skipped_count || 0;
+  const pending = task.pending_count || 0;
+  const running = Number((task as TaskRow & { running_count?: number }).running_count || 0);
+  const known = success + failed + skipped + pending + running;
+  const other = Math.max(0, total - known);
+  const done = success + failed + skipped;
+  const percent = total > 0 ? Math.min(100, (done / total) * 100) : 0;
+  return { total, success, failed, skipped, pending, running, other, percent };
+}
+
+function BulkInviteTaskCardContent({ task, meta, runtime }: { task: TaskRow; meta: string; runtime: string }) {
+  const stats = getBulkInviteCardStats(task);
+  const otherText = stats.other + stats.skipped + stats.pending + stats.running;
+  return (
+    <div className="task-card-info-block bulk-task-card-progress">
+      <TaskMetaLine meta={meta} typeClassName={getTaskTypeClassName(task)} />
+
+      <div className="bulk-task-card-progress-row">
+        <div className="bulk-task-card-progress-track">
+          <div className="bulk-task-card-progress-fill" style={{ width: `${stats.percent}%` }} />
+        </div>
+        <strong>{stats.percent.toFixed(2)}%</strong>
+      </div>
+      <span className="task-card-info-line muted">
+        {runtime} · 成功{stats.success} · 失败{stats.failed} · 其它:{otherText}
+      </span>
+    </div>
+  );
+}
+
 function formatAccountStatus(status: string) {
- return { online: "在线", offline: "离线", validating: "验证中", connecting: "连接中", disconnecting: "断开中", session_ok: "正常", session_limited: "已登录受限", frozen: "冻结", unauthorized: "未授权", session_unauthorized: "未授权", missing_api_config: "缺API配置", missing_api: "缺API", missing_session: "缺Session", session_not_found: "Session不存在", invalid_session: "Session错误", ready_for_login: "待登录", login_check_failed: "验证失败", connect_failed: "连接失败", exception: "异常", quarantined: "已隔离", error: "异常" }[status] || status.slice(0,4);
+ return { online: "在线", offline: "离线", validating: "验证中", connecting: "连接中", disconnecting: "断开中", session_ok: "正常", session_limited: "已登录受限", session_revoked: "Session作废", frozen: "冻结", unauthorized: "未授权", session_unauthorized: "未授权", missing_api_config: "缺API配置", missing_api: "缺API", missing_session: "缺Session", session_not_found: "Session不存在", invalid_session: "Session错误", ready_for_login: "待登录", login_check_failed: "验证失败", connect_failed: "连接失败", exception: "异常", quarantined: "已隔离", error: "异常" }[status] || status.slice(0,4);
 }
 
 function formatForwardStatus(status: string) {
@@ -2598,8 +3276,8 @@ function formatForwardGroup(groupName: string, groupLink: string) {
   return value.replace(/^https?:\/\//i, "").replace(/^(?:t\.me|telegram\.me)\//i, "@").replace(/^@+/, "@").replace(/\/$/, "");
 }
 
-function TaskCard({ actions, title, meta, runtime = "", status }: { actions?: React.ReactNode; title: string; meta: string; runtime?: string; status: string }) {
-  const statusLabel = { draft: "草稿", running: "运行中", paused: "已暂停", stopped: "已停止" }[status] || status;
+function TaskCard({ actions, title, meta, metaClassName = "", runtime = "", status, content }: { actions?: React.ReactNode; title: string; meta: string; metaClassName?: string; runtime?: string; status: string; content?: React.ReactNode }) {
+  const statusLabel = { draft: "草稿", running: "运行中", stopping: "停止中", paused: "已暂停", stopped: "已停止" }[status] || status;
   return (
     <div className={`task-status-card task-status-card-${status}`}>
       <div className="task-card-topbar">
@@ -2607,10 +3285,13 @@ function TaskCard({ actions, title, meta, runtime = "", status }: { actions?: Re
         <div className="task-card-actions">{actions}</div>
       </div>
       <div className="task-card-body">
-        <div className="task-card-info-block">
-          <span className="task-card-info-line">{meta}</span>
-          <span className="task-card-info-line muted">{runtime}</span>
-        </div>
+        {content || (
+          <div className="task-card-info-block">
+            <TaskMetaLine meta={meta} typeClassName={metaClassName} />
+
+            <span className="task-card-info-line muted">{runtime}</span>
+          </div>
+        )}
         <div className={`task-card-corner-status task-card-corner-status-${status}`}>
           <strong>{statusLabel}</strong>
         </div>
@@ -2741,7 +3422,7 @@ function ConversationCard({ title, meta, onClick, onContextMenu, onToggleNotific
   return <div className={selected ? "conversation-card selected" : "conversation-card"} onClick={onClick} onContextMenu={handleContextMenu}><div className="avatar small">聊</div><div className="conversation-card-copy"><strong>{title}</strong><span title={meta}>{meta}</span></div><div className="conversation-card-side"><small>{status}</small><button aria-label={notificationsEnabled ? "关闭接收消息" : "开启接收消息"} className={notificationsEnabled ? "conversation-notify-button on" : "conversation-notify-button"} disabled={notificationsLoading} onClick={(event) => { event.stopPropagation(); onToggleNotifications?.(); }} title={notificationsEnabled ? "接收中，点击关闭" : "已关闭，点击开启"} type="button">{notificationsEnabled ? <BellOnIcon /> : <BellOffIcon />}</button></div></div>;
 }
 
-function AccountsView({ accounts, apiProfiles, groups, proxies, selectedAccountIds, selectedGroupId, total, loading, error, message, onRefreshAccounts, onSelectAccounts, onSelectGroup, onAddGroup, onEditGroup, onDeleteGroup, onAddAccount, onLoginAddAccount, onBulkAssignProxy, onBulkDelete, onBulkMoveToGroup, onBulkOnline, onEditAccount, onDeleteAccount, onImportSessions, onToggleOnline, onToggleMessageNotifications, onValidate, onShowFeedback }: { accounts: Account[]; apiProfiles: ApiProfile[]; groups: AccountGroup[]; proxies: ProxyRow[]; selectedAccountIds: Set<number>; selectedGroupId: number | null; total: number; loading: boolean; error: string; message: string; onRefreshAccounts: () => Promise<void>; onSelectAccounts: (accountIds: Set<number>) => void; onSelectGroup: (id: number | null) => void; onAddGroup: () => void; onEditGroup: (group: AccountGroup) => void; onDeleteGroup: (id: number) => void; onAddAccount: () => void; onLoginAddAccount: () => void; onBulkAssignProxy: (sourceType: "manual" | "subscription") => void; onBulkDelete: () => void; onBulkMoveToGroup: (groupId: number | null) => void; onBulkOnline: () => void; onEditAccount: (account: Account) => void; onDeleteAccount: (id: number) => void; onImportSessions: () => void; onToggleOnline: (id: number, online: boolean) => void; onToggleMessageNotifications: (id: number, enabled: boolean) => void; onValidate: (id: number) => void; onShowFeedback: (tone: "success" | "error", text: string) => void }) {
+function AccountsView({ accounts, apiProfiles, groups, proxies, selectedAccountIds, selectedGroupId, total, loading, error, message, onRefreshAccounts, onSelectAccounts, onSelectGroup, onAddGroup, onEditGroup, onDeleteGroup, onAddAccount, onLoginAddAccount, onBulkAssignProxy, onBulkDelete, onBulkMoveToGroup, onBulkOffline, onBulkOnline, onBulkValidate, onEditAccount, onDeleteAccount, onImportSessions, onToggleOnline, onToggleMessageNotifications, onValidate, onShowFeedback }: { accounts: Account[]; apiProfiles: ApiProfile[]; groups: AccountGroup[]; proxies: ProxyRow[]; selectedAccountIds: Set<number>; selectedGroupId: number | null; total: number; loading: boolean; error: string; message: string; onRefreshAccounts: () => Promise<void>; onSelectAccounts: (accountIds: Set<number>) => void; onSelectGroup: (id: number | null) => void; onAddGroup: () => void; onEditGroup: (group: AccountGroup) => void; onDeleteGroup: (id: number) => void; onAddAccount: () => void; onLoginAddAccount: () => void; onBulkAssignProxy: (sourceType: "manual" | "subscription") => void; onBulkDelete: () => void; onBulkMoveToGroup: (groupId: number | null) => void; onBulkOffline: () => void; onBulkOnline: () => void; onBulkValidate: () => void; onEditAccount: (account: Account) => void; onDeleteAccount: (id: number) => void; onImportSessions: () => void; onToggleOnline: (id: number, online: boolean) => void; onToggleMessageNotifications: (id: number, enabled: boolean) => void; onValidate: (id: number) => void; onShowFeedback: (tone: "success" | "error", text: string) => void }) {
   const pageSize = 12;
   const [page, setPage] = useState(1);
   const [draggingSelectedAccounts, setDraggingSelectedAccounts] = useState(false);
@@ -2751,6 +3432,14 @@ function AccountsView({ accounts, apiProfiles, groups, proxies, selectedAccountI
   const [twoStepAccount, setTwoStepAccount] = useState<Account | null>(null);
   const [twoStepPassword, setTwoStepPassword] = useState("");
   const [twoStepConfirm, setTwoStepConfirm] = useState("");
+  const [twoStepCurrentPassword, setTwoStepCurrentPassword] = useState("");
+  const [twoStepSaving, setTwoStepSaving] = useState(false);
+  const [bulkTwoStepOpen, setBulkTwoStepOpen] = useState(false);
+  const [bulkTwoStepPassword, setBulkTwoStepPassword] = useState("");
+  const [bulkTwoStepConfirm, setBulkTwoStepConfirm] = useState("");
+  const [bulkTwoStepCurrentPassword, setBulkTwoStepCurrentPassword] = useState("");
+  const [bulkTwoStepAccounts, setBulkTwoStepAccounts] = useState<Account[]>([]);
+  const [bulkTwoStepProgress, setBulkTwoStepProgress] = useState<BulkProgress>({ running: false, total: 0, done: 0, success: 0, failed: 0, current: "", message: "", errors: [] });
   const [devicesAccount, setDevicesAccount] = useState<Account | null>(null);
   const [devicesLoading, setDevicesLoading] = useState(false);
   const [devicesError, setDevicesError] = useState("");
@@ -2761,9 +3450,29 @@ function AccountsView({ accounts, apiProfiles, groups, proxies, selectedAccountI
   const [profileSaving, setProfileSaving] = useState(false);
   const [profileAvatarProcessing, setProfileAvatarProcessing] = useState(false);
   const [profileError, setProfileError] = useState("");
+  const [bulkProfileOpen, setBulkProfileOpen] = useState(false);
+  const [bulkProfileAccounts, setBulkProfileAccounts] = useState<Account[]>([]);
+  const [bulkProfileDirectory, setBulkProfileDirectory] = useState("");
+  const [bulkProfileImages, setBulkProfileImages] = useState<LocalImageItem[]>([]);
+  const [bulkProfileImageLoading, setBulkProfileImageLoading] = useState(false);
+  const [bulkProfileRule, setBulkProfileRule] = useState<BulkUsernameRule>("random_prefix_phone");
+  const [bulkProfilePrefixLength, setBulkProfilePrefixLength] = useState("4");
+  const [bulkProfileSequenceStart, setBulkProfileSequenceStart] = useState("1");
+  const [bulkProfileRandomDigitLength, setBulkProfileRandomDigitLength] = useState("6");
+  const [bulkProfileProgress, setBulkProfileProgress] = useState<BulkProgress>({ running: false, total: 0, done: 0, success: 0, failed: 0, current: "", message: "", errors: [] });
+  const [accountStatusFilter, setAccountStatusFilter] = useState("all");
+  const [accountPhoneDraft, setAccountPhoneDraft] = useState("");
+  const [accountPhoneQuery, setAccountPhoneQuery] = useState("");
   const accountTableRef = useRef<HTMLElement | null>(null);
   const profileAvatarInputRef = useRef<HTMLInputElement | null>(null);
-  const visibleAccounts = selectedGroupId === null ? accounts : accounts.filter((account) => account.group_id === selectedGroupId);
+  const groupFilteredAccounts = selectedGroupId === null ? accounts : accounts.filter((account) => account.group_id === selectedGroupId);
+  const normalizedPhoneQuery = accountPhoneQuery.trim().toLowerCase();
+  const visibleAccounts = groupFilteredAccounts.filter((account) => {
+    if (accountStatusFilter === "missing_proxy_config" && (account.proxy_name || account.group_proxy_name)) return false;
+    if (accountStatusFilter !== "all" && accountStatusFilter !== "missing_proxy_config" && account.status !== accountStatusFilter) return false;
+    if (normalizedPhoneQuery && !account.phone.toLowerCase().includes(normalizedPhoneQuery)) return false;
+    return true;
+  });
   const totalPages = Math.max(1, Math.ceil(visibleAccounts.length / pageSize));
   const currentPage = Math.min(page, totalPages);
   const pagedAccounts = visibleAccounts.slice((currentPage - 1) * pageSize, currentPage * pageSize);
@@ -2771,8 +3480,10 @@ function AccountsView({ accounts, apiProfiles, groups, proxies, selectedAccountI
   const selectedCount = selectedAccountIds.size;
   const columns: TableColumnDefinition<Account>[] = [
     createTableColumn<Account>({ columnId: "select", renderHeaderCell: () => <input aria-label="全选当前页账号" checked={allPageSelected} onChange={() => { const next = new Set(selectedAccountIds); if (allPageSelected) pagedAccounts.forEach((account) => next.delete(account.id)); else pagedAccounts.forEach((account) => next.add(account.id)); onSelectAccounts(next); }} type="checkbox" />, renderCell: (account) => <input checked={selectedAccountIds.has(account.id)} onChange={(event) => { const next = new Set(selectedAccountIds); if (event.target.checked) next.add(account.id); else next.delete(account.id); onSelectAccounts(next); }} type="checkbox" /> }),
+    createTableColumn<Account>({ columnId: "id", renderHeaderCell: () => "ID", renderCell: (account) => <span className="account-id-cell" title={`账号ID: ${account.id}`}>{account.id}</span> }),
     createTableColumn<Account>({ columnId: "phone", renderHeaderCell: () => "手机号", renderCell: (account) => account.phone || "-" }),
     createTableColumn<Account>({ columnId: "group", renderHeaderCell: () => "所属分组", renderCell: (account) => account.group_name || "未分组" }),
+    createTableColumn<Account>({ columnId: "joinedGroups", renderHeaderCell: () => "已加群数", renderCell: (account) => <span title={account.joined_group_count_error || (account.joined_group_count_synced_at ? `同步时间：${account.joined_group_count_synced_at}` : "账号上线或验证后自动同步")}>{account.joined_group_count_synced_at ? account.joined_group_count ?? 0 : "-"}</span> }),
     createTableColumn<Account>({ columnId: "status", renderHeaderCell: () => "状态", renderCell: (account) => <span className={`status-chip account-status-${account.status}`}>{formatAccountStatus(account.status)}</span> }),
     createTableColumn<Account>({ columnId: "proxy", renderHeaderCell: () => "代理", renderCell: (account) => account.proxy_name || account.group_proxy_name || "未配置" }),
     createTableColumn<Account>({ columnId: "api", renderHeaderCell: () => "API", renderCell: (account) => account.api_profile_name || "-" }),
@@ -2781,7 +3492,7 @@ function AccountsView({ accounts, apiProfiles, groups, proxies, selectedAccountI
 
   useEffect(() => {
     setPage(1);
-  }, [selectedGroupId]);
+  }, [selectedGroupId, accountStatusFilter, accountPhoneQuery]);
 
   useEffect(() => {
     setPage((current) => Math.min(current, Math.max(1, Math.ceil(visibleAccounts.length / pageSize))));
@@ -2829,7 +3540,37 @@ function AccountsView({ accounts, apiProfiles, groups, proxies, selectedAccountI
     if (!onlineAccount) return;
     setTwoStepPassword("");
     setTwoStepConfirm("");
+    setTwoStepCurrentPassword("");
     setTwoStepAccount(onlineAccount);
+  }
+
+  function selectedOnlineAccounts() {
+    return accounts.filter((account) => selectedAccountIds.has(account.id) && account.status === "online");
+  }
+
+  function openBulkTwoStepPasswordDialog() {
+    const onlineAccounts = selectedOnlineAccounts();
+    if (onlineAccounts.length === 0) {
+      onShowFeedback("error", "请选择至少一个在线账号");
+      return;
+    }
+    setBulkTwoStepAccounts(onlineAccounts);
+    setBulkTwoStepPassword("");
+    setBulkTwoStepConfirm("");
+    setBulkTwoStepCurrentPassword("");
+    setBulkTwoStepProgress(emptyBulkProgress());
+    setBulkTwoStepOpen(true);
+  }
+
+  function openBulkProfileDialog() {
+    const onlineAccounts = selectedOnlineAccounts();
+    if (onlineAccounts.length === 0) {
+      onShowFeedback("error", "请选择至少一个在线账号");
+      return;
+    }
+    setBulkProfileAccounts(onlineAccounts);
+    setBulkProfileProgress(emptyBulkProgress());
+    setBulkProfileOpen(true);
   }
 
   async function openLoginDevicesDialog(account: Account | null) {
@@ -2944,7 +3685,93 @@ function AccountsView({ accounts, apiProfiles, groups, proxies, selectedAccountI
     }
   }
 
-  function confirmTwoStepPassword() {
+  async function chooseBulkProfileDirectory() {
+    const directory = await window.pywebview?.api?.choose_directory?.();
+    if (!directory) return;
+    setBulkProfileDirectory(directory);
+    await loadBulkProfileImages(directory);
+  }
+
+  async function loadBulkProfileImages(directory: string) {
+    if (!directory.trim()) return;
+    setBulkProfileImageLoading(true);
+    try {
+      const result = await requestJson<{ ok: boolean; items: LocalImageItem[]; total: number; message?: string }>("/api/local-images/list", { method: "POST", body: JSON.stringify({ directory }) });
+      if (!result.ok) throw new Error(result.message || "头像目录读取失败");
+      setBulkProfileImages(result.items || []);
+      onShowFeedback("success", result.message || `已读取 ${result.total} 张头像图片`);
+    } catch (exc) {
+      setBulkProfileImages([]);
+      onShowFeedback("error", exc instanceof Error ? exc.message : "头像目录读取失败");
+    } finally {
+      setBulkProfileImageLoading(false);
+    }
+  }
+
+  async function runBulkTwoStepPassword() {
+    if (!bulkTwoStepPassword.trim()) {
+      onShowFeedback("error", "请输入二级密码");
+      return;
+    }
+    if (bulkTwoStepPassword !== bulkTwoStepConfirm) {
+      onShowFeedback("error", "两次输入的二级密码不一致");
+      return;
+    }
+    const targetAccounts = bulkTwoStepAccounts.filter((account) => account.status === "online");
+    if (targetAccounts.length === 0) {
+      onShowFeedback("error", "请选择至少一个在线账号");
+      return;
+    }
+    setBulkTwoStepProgress({ running: true, total: targetAccounts.length, done: 0, success: 0, failed: 0, current: "", message: "正在批量设置二级密码...", errors: [] });
+    for (const account of targetAccounts) {
+      setBulkTwoStepProgress((current) => ({ ...current, current: accountLabel(account), message: `正在设置 ${accountLabel(account)}` }));
+      try {
+        const result = await requestJson<{ ok: boolean; message?: string }>(`/api/accounts/${account.id}/two-step-password`, { method: "POST", body: JSON.stringify({ password: bulkTwoStepPassword, current_password: bulkTwoStepCurrentPassword }) });
+        if (!result.ok) throw new Error(result.message || "设置失败");
+        setBulkTwoStepProgress((current) => ({ ...current, done: current.done + 1, success: current.success + 1 }));
+      } catch (exc) {
+        const text = `${accountLabel(account)}：${exc instanceof Error ? exc.message : "设置失败"}`;
+        setBulkTwoStepProgress((current) => ({ ...current, done: current.done + 1, failed: current.failed + 1, errors: [text, ...current.errors].slice(0, 8) }));
+      }
+    }
+    setBulkTwoStepProgress((current) => ({ ...current, running: false, current: "", message: `批量设置完成：成功 ${current.success}，失败 ${current.failed}` }));
+    await onRefreshAccounts();
+  }
+
+  async function runBulkProfileUpdate() {
+    const targetAccounts = bulkProfileAccounts.filter((account) => account.status === "online");
+    if (targetAccounts.length === 0) {
+      onShowFeedback("error", "请选择至少一个在线账号");
+      return;
+    }
+    const shouldUpdateAvatar = bulkProfileDirectory.trim() && bulkProfileImages.length > 0;
+    const prefixLength = Math.max(1, Math.min(12, Number(bulkProfilePrefixLength) || 4));
+    const sequenceStart = Math.max(0, Number(bulkProfileSequenceStart) || 1);
+    const randomDigitLength = Math.max(1, Math.min(12, Number(bulkProfileRandomDigitLength) || 6));
+    setBulkProfileProgress({ running: true, total: targetAccounts.length, done: 0, success: 0, failed: 0, current: "", message: "正在批量设置资料...", errors: [] });
+    for (let index = 0; index < targetAccounts.length; index += 1) {
+      const account = targetAccounts[index];
+      setBulkProfileProgress((current) => ({ ...current, current: accountLabel(account), message: `正在设置 ${accountLabel(account)}` }));
+      try {
+        const profileResult = await loadJson<{ ok: boolean; profile?: AccountProfile; message?: string }>(`/api/accounts/${account.id}/profile`);
+        if (!profileResult.ok || !profileResult.profile) throw new Error(profileResult.message || "账号资料读取失败");
+        const image = shouldUpdateAvatar ? bulkProfileImages[index % bulkProfileImages.length] : null;
+        const avatarBase64 = image ? (await processAvatarFile(dataUrlToFile(image.data_url, image.name))).dataUrl : "";
+        const username = buildBulkUsername(account, profileResult.profile, bulkProfileRule, prefixLength, sequenceStart, randomDigitLength, index);
+        const fullName = profileResult.profile.full_name.trim() || account.display_name || account.phone || `Account ${account.id}`;
+        const result = await requestJson<{ ok: boolean; profile?: AccountProfile; message?: string }>(`/api/accounts/${account.id}/profile`, { method: "PUT", body: JSON.stringify({ full_name: fullName, username, bio: profileResult.profile.bio || "", avatar_base64: avatarBase64 }) });
+        if (!result.ok) throw new Error(result.message || "资料设置失败");
+        setBulkProfileProgress((current) => ({ ...current, done: current.done + 1, success: current.success + 1 }));
+      } catch (exc) {
+        const text = `${accountLabel(account)}：${exc instanceof Error ? exc.message : "资料设置失败"}`;
+        setBulkProfileProgress((current) => ({ ...current, done: current.done + 1, failed: current.failed + 1, errors: [text, ...current.errors].slice(0, 8) }));
+      }
+    }
+    setBulkProfileProgress((current) => ({ ...current, running: false, current: "", message: `批量设置完成：成功 ${current.success}，失败 ${current.failed}` }));
+    await onRefreshAccounts();
+  }
+
+  async function confirmTwoStepPassword() {
     if (!twoStepPassword.trim()) {
       onShowFeedback("error", "请输入二级密码");
       return;
@@ -2953,10 +3780,21 @@ function AccountsView({ accounts, apiProfiles, groups, proxies, selectedAccountI
       onShowFeedback("error", "两次输入的二级密码不一致");
       return;
     }
-    setTwoStepAccount(null);
-    setTwoStepPassword("");
-    setTwoStepConfirm("");
-    onShowFeedback("success", "二级密码表单已确认，真实功能待接入");
+    if (!twoStepAccount) return;
+    setTwoStepSaving(true);
+    try {
+      const result = await requestJson<{ ok: boolean; message?: string }>(`/api/accounts/${twoStepAccount.id}/two-step-password`, { method: "POST", body: JSON.stringify({ password: twoStepPassword, current_password: twoStepCurrentPassword }) });
+      if (!result.ok) throw new Error(result.message || "二级密码设置失败");
+      setTwoStepAccount(null);
+      setTwoStepPassword("");
+      setTwoStepConfirm("");
+      setTwoStepCurrentPassword("");
+      onShowFeedback("success", result.message || "二级密码已设置");
+    } catch (exc) {
+      onShowFeedback("error", exc instanceof Error ? exc.message : "二级密码设置失败");
+    } finally {
+      setTwoStepSaving(false);
+    }
   }
 
   function resolveGroupIdFromPoint(clientX: number, clientY: number) {
@@ -3035,6 +3873,50 @@ function AccountsView({ accounts, apiProfiles, groups, proxies, selectedAccountI
     setAccountMenu({ id: account.id, x: event.clientX - (rect?.left ?? 0), y: event.clientY - (rect?.top ?? 0) });
   }
 
+  function handleAccountFilterSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setAccountPhoneQuery(accountPhoneDraft.trim());
+  }
+
+  function renderAddAccountMenu() {
+    return (
+      <Menu>
+        <MenuTrigger disableButtonEnhancement>
+          <Button appearance="primary">新增账号 ▾</Button>
+        </MenuTrigger>
+        <MenuPopover>
+          <MenuList>
+            <MenuItem onClick={onLoginAddAccount}>收验证码添加</MenuItem>
+            <MenuItem onClick={onAddAccount}>Session 添加</MenuItem>
+            <MenuItem onClick={onImportSessions}>批量导入Session</MenuItem>
+          </MenuList>
+        </MenuPopover>
+      </Menu>
+    );
+  }
+
+  function renderBulkActionsMenu() {
+    return (
+      <Menu>
+        <MenuTrigger disableButtonEnhancement>
+          <Button disabled={selectedCount === 0}>批量操作...</Button>
+        </MenuTrigger>
+        <MenuPopover>
+          <MenuList>
+            <MenuItem onClick={onBulkDelete}>批量删除</MenuItem>
+            <MenuItem onClick={() => onBulkAssignProxy("manual")}>智能分配手工代理</MenuItem>
+            <MenuItem onClick={() => onBulkAssignProxy("subscription")}>智能分配机场订阅代理</MenuItem>
+            <MenuItem onClick={onBulkOnline}>批量上线</MenuItem>
+            <MenuItem onClick={onBulkOffline}>批量下线</MenuItem>
+            <MenuItem onClick={onBulkValidate}>批量验证</MenuItem>
+            <MenuItem onClick={openBulkTwoStepPasswordDialog}>批量设置二级密码</MenuItem>
+            <MenuItem onClick={openBulkProfileDialog}>批量设置资料</MenuItem>
+          </MenuList>
+        </MenuPopover>
+      </Menu>
+    );
+  }
+
   return (
     <div className="old-two-pane accounts-layout">
       <section className="panel side-panel">
@@ -3043,14 +3925,16 @@ function AccountsView({ accounts, apiProfiles, groups, proxies, selectedAccountI
         <div className="group-list">{groups.map((group) => <AccountGroupCard count={group.account_count} description={group.description} dragActive={dragOverGroupId === group.id} groupId={group.id} key={group.id} name={group.name} onClick={() => handleGroupClick(group.id)} onDelete={(event) => { event.stopPropagation(); onDeleteGroup(group.id); }} onEdit={(event) => { event.stopPropagation(); onEditGroup(group); }} proxyName={group.proxy_name} apiName={group.api_profile_name} riskPolicy={group.risk_policy} selected={selectedGroupId === group.id} />)}</div>
       </section>
       <section className="panel table-panel" ref={accountTableRef}>
-        <div className="table-toolbar"><div><h2>账号列表</h2><p>{loading ? "正在加载..." : `当前列表，共 ${visibleAccounts.length} 个`}</p></div><div className="hero-actions"><Button onClick={onImportSessions}>导入 Session</Button><Button disabled={selectedCount === 0} onClick={onBulkOnline}>批量上线</Button><Button disabled={selectedCount === 0} onClick={() => onBulkAssignProxy("manual")}>智能分配手工代理</Button><Button disabled={selectedCount === 0} onClick={() => onBulkAssignProxy("subscription")}>智能分配机场订阅代理</Button><Button disabled={selectedCount === 0} onClick={onBulkDelete}>批量删除</Button><Button appearance="primary" onClick={onLoginAddAccount}>登录新增账号</Button><Button appearance="primary" onClick={onAddAccount}>新增账号</Button></div></div>
+        <div className="table-toolbar"><div><h2>账号列表</h2><p>{loading ? "正在加载..." : `当前列表，共 ${visibleAccounts.length} 个`}</p></div><form className="account-toolbar-filter" onSubmit={handleAccountFilterSubmit}><select aria-label="状态筛选" value={accountStatusFilter} onChange={(event) => setAccountStatusFilter(event.target.value)}><option value="all">全部状态</option><option value="online">在线</option><option value="offline">离线</option><option value="validating">验证中</option><option value="connecting">连接中</option><option value="missing_api_config">缺API配置</option><option value="missing_proxy_config">缺代理配置</option><option value="missing_session">缺Session</option><option value="session_revoked">Session作废</option><option value="unauthorized">未授权</option><option value="exception">异常</option></select><Input className="account-toolbar-phone-input" placeholder="手机号搜索" value={accountPhoneDraft} onChange={(_, data) => setAccountPhoneDraft(data.value)} /><Button type="submit">搜索</Button></form><div className="hero-actions">{renderBulkActionsMenu()}{renderAddAccountMenu()}</div></div>
         {message && <strong className="success-text">{message}</strong>}
         {error && <strong className="error-text">{error}</strong>}
         <ResponsiveGrid items={pagedAccounts} columns={columns} getRowId={(account) => account.id} onRowContextMenu={openAccountContextMenu} emptyText="暂无账号记录，点击账号列表中的“新增账号”创建第一条。" />
         <div className="account-pagination"><span>每页 12 条 · 第 {currentPage} / {totalPages} 页</span><div><Button disabled={currentPage <= 1} onClick={() => setPage((current) => Math.max(1, current - 1))}>上一页</Button><Button disabled={currentPage >= totalPages} onClick={() => setPage((current) => Math.min(totalPages, current + 1))}>下一页</Button></div></div>
         {accountMenu ? <div className="conversation-context-menu account-context-menu" style={{ left: accountMenu.x, top: accountMenu.y }} onClick={(event) => event.stopPropagation()} role="menu"><button onClick={() => openTwoStepPasswordDialog(contextAccount)} role="menuitem" type="button">设置二级密码</button><button onClick={() => void openLoginDevicesDialog(contextAccount)} role="menuitem" type="button">查看登录设备</button><button onClick={() => void openAccountProfileDialog(contextAccount)} role="menuitem" type="button">修改资料</button></div> : null}
       </section>
-      <Dialog open={Boolean(twoStepAccount)}><DialogSurface><DialogBody><DialogTitle>设置二级密码</DialogTitle><DialogContent><div className="dialog-form"><p>当前账号：{twoStepAccount?.display_name || twoStepAccount?.phone || "-"}</p><Label>二级密码</Label><Input type="password" value={twoStepPassword} onChange={(_, data) => setTwoStepPassword(data.value)} /><Label>确认二级密码</Label><Input type="password" value={twoStepConfirm} onChange={(_, data) => setTwoStepConfirm(data.value)} /><small className="account-dialog-hint">当前窗口仅做表单确认，暂不执行真实 Telegram 二级密码设置。</small></div></DialogContent><DialogActions><Button onClick={() => setTwoStepAccount(null)}>取消</Button><Button appearance="primary" onClick={confirmTwoStepPassword}>确认</Button></DialogActions></DialogBody></DialogSurface></Dialog>
+      <Dialog open={Boolean(twoStepAccount)}><DialogSurface><DialogBody><DialogTitle>设置二级密码</DialogTitle><DialogContent><div className="dialog-form"><p>当前账号：{twoStepAccount?.display_name || twoStepAccount?.phone || "-"}</p><Label>旧二级密码（已有二级密码时填写）</Label><Input disabled={twoStepSaving} type="password" value={twoStepCurrentPassword} onChange={(_, data) => setTwoStepCurrentPassword(data.value)} /><Label>新二级密码</Label><Input disabled={twoStepSaving} type="password" value={twoStepPassword} onChange={(_, data) => setTwoStepPassword(data.value)} /><Label>确认新二级密码</Label><Input disabled={twoStepSaving} type="password" value={twoStepConfirm} onChange={(_, data) => setTwoStepConfirm(data.value)} /><small className="account-dialog-hint">如果账号已有二级密码，Telegram 通常需要旧二级密码才能修改。</small></div></DialogContent><DialogActions><Button disabled={twoStepSaving} onClick={() => setTwoStepAccount(null)}>取消</Button><Button appearance="primary" disabled={twoStepSaving} onClick={() => void confirmTwoStepPassword()}>{twoStepSaving ? "设置中..." : "确认"}</Button></DialogActions></DialogBody></DialogSurface></Dialog>
+      <Dialog open={bulkTwoStepOpen}><DialogSurface className="account-bulk-dialog-surface"><DialogBody><DialogTitle>批量设置二级密码</DialogTitle><DialogContent><div className="dialog-form account-bulk-dialog-form"><p>将对 {bulkTwoStepAccounts.length} 个已选在线账号设置二级密码。</p><Label>旧二级密码（已有二级密码时填写）</Label><Input disabled={bulkTwoStepProgress.running} type="password" value={bulkTwoStepCurrentPassword} onChange={(_, data) => setBulkTwoStepCurrentPassword(data.value)} /><Label>新二级密码</Label><Input disabled={bulkTwoStepProgress.running} type="password" value={bulkTwoStepPassword} onChange={(_, data) => setBulkTwoStepPassword(data.value)} /><Label>确认新二级密码</Label><Input disabled={bulkTwoStepProgress.running} type="password" value={bulkTwoStepConfirm} onChange={(_, data) => setBulkTwoStepConfirm(data.value)} /><BulkProgressPanel progress={bulkTwoStepProgress} /></div></DialogContent><DialogActions><Button disabled={bulkTwoStepProgress.running} onClick={() => setBulkTwoStepOpen(false)}>关闭</Button><Button appearance="primary" disabled={bulkTwoStepProgress.running} onClick={() => void runBulkTwoStepPassword()}>{bulkTwoStepProgress.running ? "设置中..." : "开始设置"}</Button></DialogActions></DialogBody></DialogSurface></Dialog>
+      <Dialog open={bulkProfileOpen}><DialogSurface className="account-bulk-dialog-surface"><DialogBody><DialogTitle>批量设置资料</DialogTitle><DialogContent><div className="dialog-form account-bulk-dialog-form"><p>将对 {bulkProfileAccounts.length} 个已选在线账号设置资料；不选头像目录时只设置用户名。</p><Label>头像文件目录（可选）</Label><div className="account-bulk-inline-row"><Input disabled={bulkProfileProgress.running || bulkProfileImageLoading} value={bulkProfileDirectory} onChange={(_, data) => setBulkProfileDirectory(data.value)} /><Button disabled={bulkProfileProgress.running || bulkProfileImageLoading} onClick={() => void chooseBulkProfileDirectory()}>{bulkProfileImageLoading ? "读取中..." : "选择目录"}</Button><Button disabled={bulkProfileProgress.running || bulkProfileImageLoading || !bulkProfileDirectory.trim()} onClick={() => void loadBulkProfileImages(bulkProfileDirectory)}>读取</Button></div><small className="account-dialog-hint">已读取 {bulkProfileImages.length} 张图片；读取到图片时按账号顺序循环使用并压缩裁剪为 512×512 JPEG。</small><Label>用户名生成规则</Label><select disabled={bulkProfileProgress.running} value={bulkProfileRule} onChange={(event) => setBulkProfileRule(event.target.value as BulkUsernameRule)}><option value="random_prefix_sequence">随机英文前缀 + 序号</option><option value="random_prefix_phone">随机英文前缀 + 手机号后四位</option><option value="name_phone">姓名 + 手机号后四位</option><option value="random_prefix_digits">随机英文前缀 + 随机数字</option></select><div className="account-bulk-rule-grid"><label><span>随机英文位数</span><Input disabled={bulkProfileProgress.running} type="number" value={bulkProfilePrefixLength} onChange={(_, data) => setBulkProfilePrefixLength(data.value)} /></label><label><span>起始序号</span><Input disabled={bulkProfileProgress.running} type="number" value={bulkProfileSequenceStart} onChange={(_, data) => setBulkProfileSequenceStart(data.value)} /></label><label><span>随机数字位数</span><Input disabled={bulkProfileProgress.running} type="number" value={bulkProfileRandomDigitLength} onChange={(_, data) => setBulkProfileRandomDigitLength(data.value)} /></label></div><BulkProgressPanel progress={bulkProfileProgress} /></div></DialogContent><DialogActions><Button disabled={bulkProfileProgress.running} onClick={() => setBulkProfileOpen(false)}>关闭</Button><Button appearance="primary" disabled={bulkProfileProgress.running} onClick={() => void runBulkProfileUpdate()}>{bulkProfileProgress.running ? "设置中..." : "开始设置"}</Button></DialogActions></DialogBody></DialogSurface></Dialog>
       <Dialog open={Boolean(devicesAccount)}><DialogSurface className="account-devices-dialog-surface"><DialogBody><DialogTitle>查看登录设备</DialogTitle><DialogContent><div className="account-devices-dialog"><p>当前账号：{devicesAccount?.display_name || devicesAccount?.phone || "-"}</p>{devicesLoading ? <div className="empty-state">正在读取登录设备...</div> : devicesError ? <strong className="error-text">{devicesError}</strong> : loginDevices.length === 0 ? <div className="empty-state">暂无登录设备。</div> : <div className="account-device-list">{loginDevices.map((device, index) => <div className={device.current ? "account-device-card current" : "account-device-card"} key={`${device.api_id}-${device.ip}-${index}`}><div className="account-device-card-top"><strong>{device.device_model || device.app_name || "未知设备"}</strong>{device.current && <span>当前会话</span>}</div><p>{[device.platform, device.system_version, device.app_name, device.app_version].filter(Boolean).join(" · ") || "设备信息未返回"}</p><small>IP：{device.ip || "-"} · 地区：{[device.country, device.region].filter(Boolean).join(" ") || "-"}</small><small>创建：{device.date_created || "-"} · 活跃：{device.date_active || "-"}</small></div>)}</div>}</div></DialogContent><DialogActions><Button onClick={() => setDevicesAccount(null)}>关闭</Button><Button appearance="primary" disabled={!devicesAccount || devicesLoading} onClick={() => devicesAccount && void openLoginDevicesDialog(devicesAccount)}>刷新</Button></DialogActions></DialogBody></DialogSurface></Dialog>
       <Dialog open={Boolean(profileAccount)}><DialogSurface className="account-profile-dialog-surface"><DialogBody><DialogTitle>修改资料</DialogTitle><DialogContent className="account-profile-dialog-content">{profileLoading ? <div className="empty-state account-profile-loading">正在读取账号资料...</div> : <div className="account-profile-dialog"><section className="account-profile-hero compact"><input accept="image/*" hidden onChange={(event) => void handleProfileAvatarChange(event.target.files?.[0] || null)} ref={profileAvatarInputRef} type="file" /><button className="account-profile-avatar-button" onClick={() => profileAvatarInputRef.current?.click()} type="button"><div className="account-profile-avatar-preview large">{profileDraft.avatarPreviewUrl ? <img alt="头像预览" src={profileDraft.avatarPreviewUrl} /> : <span>暂无头像</span>}</div></button>{profileAvatarProcessing ? <small className="account-profile-avatar-hint">正在裁剪压缩...</small> : profileDraft.avatarFile ? <small className="account-profile-avatar-hint">已裁剪压缩为 512×512 JPEG</small> : <small className="account-profile-avatar-hint">选择图片后会自动裁剪压缩</small>}{profileDraft.avatarFile ? <button className="account-profile-reset-avatar" onClick={() => void handleProfileAvatarChange(null)} type="button">恢复原头像</button> : null}<div className="account-profile-hero-copy"><h3>{profileDraft.full_name || profileAccount?.display_name || profileAccount?.phone || "未命名账号"}</h3><p>{profileAccount ? (profileAccount.status === "online" ? "在线" : formatAccountStatus(profileAccount.status || "")) : "-"}</p></div></section><section className="account-profile-field-list"><label className="account-profile-inline-field"><span>简介</span><textarea className="account-profile-bio" value={profileDraft.bio} onChange={(event) => setProfileDraft((current) => ({ ...current, bio: event.target.value }))} /></label><label className="account-profile-inline-field"><span>姓名</span><Input value={profileDraft.full_name} onChange={(_, data) => setProfileDraft((current) => ({ ...current, full_name: data.value }))} /></label><div className="account-profile-inline-field readonly"><span>手机号</span><div className="account-profile-field-value">{profileAccount?.phone || "-"}</div></div><label className="account-profile-inline-field"><span>用户名</span><Input placeholder="username" value={profileDraft.username} onChange={(_, data) => setProfileDraft((current) => ({ ...current, username: data.value.replace(/^@+/, "") }))} /></label></section></div>}{profileError ? <strong className="error-text">{profileError}</strong> : null}</DialogContent><DialogActions><Button onClick={closeAccountProfileDialog}>取消</Button><Button appearance="primary" disabled={profileLoading || profileSaving || profileAvatarProcessing || !profileAccount} onClick={() => void saveAccountProfile()}>{profileSaving ? "保存中..." : "保存资料"}</Button></DialogActions></DialogBody></DialogSurface></Dialog>
       {draggingSelectedAccounts && dragPointer ? <div className="account-bulk-drag-ghost" style={{ left: dragPointer.x, top: dragPointer.y }}>移动 {selectedCount} 个账号到分组</div> : null}
@@ -3058,9 +3942,25 @@ function AccountsView({ accounts, apiProfiles, groups, proxies, selectedAccountI
   );
 }
 
+function BulkProgressPanel({ progress }: { progress: BulkProgress }) {
+  if (!progress.total && !progress.message && progress.errors.length === 0) return null;
+  const percent = progress.total ? Math.round((progress.done / progress.total) * 100) : 0;
+  return (
+    <div className="account-bulk-progress-panel">
+      <div className="bulk-progress-overview">
+        <div className="bulk-progress-bar-head"><span>{progress.message || "等待开始"}</span><strong>{progress.done} / {progress.total}</strong></div>
+        <div className="bulk-progress-track"><div className="bulk-progress-fill" style={{ width: `${percent}%` }} /></div>
+        <div className="bulk-progress-percent">{percent}%{progress.current ? ` · 当前：${progress.current}` : ""}</div>
+      </div>
+      <div className="bulk-progress-stats-grid"><div><span>成功</span><strong>{progress.success}</strong></div><div><span>失败</span><strong>{progress.failed}</strong></div></div>
+      {progress.errors.length > 0 ? <div className="account-bulk-error-list">{progress.errors.map((item, index) => <div key={`${item}-${index}`}>{item}</div>)}</div> : null}
+    </div>
+  );
+}
+
 function AccountGroupCard({ apiName = "未设置", count, description = "查看所有账号", dragActive = false, groupId, name, onClick, onDelete, onEdit, proxyName = "未设置", riskPolicy = "-", selected = false }: { apiName?: string; count: number; description?: string; dragActive?: boolean; groupId: number; name: string; onClick: () => void; onDelete?: (event: React.MouseEvent) => void; onEdit?: (event: React.MouseEvent) => void; proxyName?: string; riskPolicy?: string; selected?: boolean }) {
   const riskPolicyLabel = riskPolicy || "无风控";
-  return <div className={dragActive ? selected ? "account-group-card selected drag-active" : "account-group-card drag-active" : selected ? "account-group-card selected" : "account-group-card"} data-account-group-id={String(groupId)} onClick={onClick}><div className="account-group-topbar"><strong className="account-group-title">{name}</strong>{(onEdit || onDelete) && <div className="account-group-actions">{onEdit && <button className="task-icon-button edit" onClick={onEdit} title="编辑" type="button"><EditTaskIcon /></button>}{onDelete && <button className="task-icon-button delete" onClick={onDelete} title="删除" type="button"><DeleteTaskIcon /></button>}</div>}</div><div className="account-group-body"><div className="account-group-info-block"><span className="account-group-info-line">代理配置：{proxyName || "未设置"}</span><span className="account-group-info-line muted">API配置：{apiName || "未设置"} · 风控模板：{riskPolicyLabel}</span></div><div className={selected ? "account-group-corner-status selected" : "account-group-corner-status"}><strong>{count}</strong></div></div></div>;
+  return <div className={dragActive ? selected ? "account-group-card selected drag-active" : "account-group-card drag-active" : selected ? "account-group-card selected" : "account-group-card"} data-account-group-id={String(groupId)} onClick={onClick}><div className="account-group-topbar"><strong className="account-group-title">{name}</strong>{(onEdit || onDelete) && <div className="account-group-actions">{onEdit && <button className="task-icon-button edit" onClick={onEdit} title="编辑" type="button"><EditTaskIcon /></button>}{onDelete && <button className="task-icon-button delete" onClick={onDelete} title="删除" type="button"><DeleteTaskIcon /></button>}</div>}</div><div className="account-group-body"><div className="account-group-info-block"><span className="account-group-info-line">代理配置：{proxyName || "未设置"}</span><span className="account-group-info-line muted">API配置：{apiName || "未设置"}</span><span className="account-group-info-line muted">风控模板：{riskPolicyLabel}</span></div><div className={selected ? "account-group-corner-status selected" : "account-group-corner-status"}><strong>{count}</strong></div></div></div>;
 }
 
 function LoginAccountDialog({ accountGroups, apiProfiles, onChange, onClose, onConfirmCode, onConfirmPassword, onSave, onStart, open, proxies, proxySubscriptions, value }: { accountGroups: AccountGroup[]; apiProfiles: ApiProfile[]; onChange: (value: LoginAccountDraft) => void; onClose: () => void; onConfirmCode: () => void; onConfirmPassword: () => void; onSave: () => void; onStart: () => void; open: boolean; proxies: ProxyRow[]; proxySubscriptions: ProxySubscriptionRow[]; value: LoginAccountDraft }) {
@@ -3481,35 +4381,40 @@ function splitProxyOptions(proxies: ProxyRow[]) {
 }
 
 function proxyOptionLabel(proxy: ProxyRow, proxySubscriptions: ProxySubscriptionRow[]) {
+  // 在所有代理下拉中显示端口，避免同名代理难以区分
+  const portSuffix = proxy.proxy_port > 0 ? `:${proxy.proxy_port}` : "";
+  const displayName = `${proxy.name}${portSuffix}`;
+
   if (proxy.source_type === "subscription" && proxy.source_subscription_id) {
     const subscription = proxySubscriptions.find((item) => item.id === proxy.source_subscription_id);
     const node = subscription?.nodes?.find((item) => subscriptionNodeKey(item) === (proxy.source_node_key || ""))
       ?? subscription?.preview_nodes?.find((item) => subscriptionNodeKey(item) === (proxy.source_node_key || ""));
     if (node) {
-      if (node.test_status === "ok" && typeof node.latency_ms === "number") return `${proxy.name} · ${node.latency_ms}ms`;
-      if (node.test_status === "timeout") return `${proxy.name} · 超时`;
-      if (node.test_status === "error") return `${proxy.name} · 异常`;
-      return `${proxy.name} · 未测速`;
+      if (node.test_status === "ok" && typeof node.latency_ms === "number") return `${displayName} · ${node.latency_ms}ms`;
+      if (node.test_status === "timeout") return `${displayName} · 超时`;
+      if (node.test_status === "error") return `${displayName} · 异常`;
+      return `${displayName} · 未测速`;
     }
   }
   const test = (proxy.last_test_result || "").trim();
-  if (!test) return `${proxy.name} · 未测试`;
+  if (!test) return `${displayName} · 未测试`;
   if (proxy.is_valid) {
     const latencyMatch = test.match(/(\d+)ms/i);
-    return `${proxy.name} · ${latencyMatch ? `${latencyMatch[1]}ms` : "可用"}`;
+    return `${displayName} · ${latencyMatch ? `${latencyMatch[1]}ms` : "可用"}`;
   }
   const normalized = test.toLowerCase();
-  if (normalized.includes("timed out") || normalized.includes("timeout")) return `${proxy.name} · 超时`;
-  if (normalized.includes("refused")) return `${proxy.name} · 被拒绝`;
-  if (normalized.includes("authentication failed")) return `${proxy.name} · 认证失败`;
-  return `${proxy.name} · 异常`;
+  if (normalized.includes("timed out") || normalized.includes("timeout")) return `${displayName} · 超时`;
+  if (normalized.includes("refused")) return `${displayName} · 被拒绝`;
+  if (normalized.includes("authentication failed")) return `${displayName} · 认证失败`;
+  return `${displayName} · 异常`;
 }
 
 function subscriptionNodeKey(node: ProxySubscriptionNodePreview) {
-  return [node.name || "", node.type || "", node.server || "", String(node.port || 0)].join("|");
+  if (node.node_key) return node.node_key;
+  return [node.name || "", node.type || "", node.server || "", String(node.port || 0), String(Math.max(0, Number(node._node_index ?? 0) || 0))].join("|");
 }
 
-function SubscriptionProxyPanel({ items, onAdd, onDelete, onRefresh, onRestartRuntime, onSpeedTest, onStopRuntime, onToggleEnabled }: { items: ProxySubscriptionRow[]; onAdd: () => void; onDelete: (id: number) => void; onRefresh: (id: number) => void; onRestartRuntime: () => void; onSpeedTest: (id: number) => void; onStopRuntime: () => void; onToggleEnabled: (id: number, enabled: boolean) => void }) {
+function SubscriptionProxyPanel({ items, onAdd, onDelete, onRefresh, onRestartRuntime, onSpeedTest, onSpeedTestAll, onStopRuntime, onToggleEnabled }: { items: ProxySubscriptionRow[]; onAdd: () => void; onDelete: (id: number) => void; onRefresh: (id: number) => void; onRestartRuntime: () => void; onSpeedTest: (id: number) => void; onSpeedTestAll: () => void; onStopRuntime: () => void; onToggleEnabled: (id: number, enabled: boolean) => void }) {
   const [collapsedIds, setCollapsedIds] = useState<Set<number>>(() => new Set());
 
   const toggleCollapsed = (id: number) => {
@@ -3525,6 +4430,7 @@ function SubscriptionProxyPanel({ items, onAdd, onDelete, onRefresh, onRestartRu
     <div className="table-toolbar proxy-subscription-toolbar">
       <div className="hero-actions">
         <Button appearance="primary" onClick={onAdd}>新建订阅</Button>
+        <Button onClick={onSpeedTestAll}>全部测速</Button>
         <Button onClick={onStopRuntime}>停止核心</Button>
         <Button appearance="primary" onClick={onRestartRuntime}>重启核心</Button>
       </div>
@@ -3540,7 +4446,7 @@ function SubscriptionProxyPanel({ items, onAdd, onDelete, onRefresh, onRestartRu
   </section>;
 }
 
-function ProxiesView({ proxies, proxySubscriptions, selectedProxyIds, onAdd, onBulkDelete, onBulkImport, onBulkTest, onRefresh, onRestartProxyRuntime, onSelectProxies, onStopProxyRuntime, onToggleEnabled, onTest, onDelete, onEdit, onProxySubscriptionAdd, onProxySubscriptionDelete, onProxySubscriptionRefresh, onProxySubscriptionSpeedTest, onProxySubscriptionToggleEnabled }: { proxies: ProxyRow[]; proxySubscriptions: ProxySubscriptionRow[]; selectedProxyIds: Set<number>; onAdd: () => void; onBulkDelete: () => void; onBulkImport: () => void; onBulkTest: () => void; onRefresh: () => void; onRestartProxyRuntime: () => void; onSelectProxies: (proxyIds: Set<number>) => void; onStopProxyRuntime: () => void; onToggleEnabled: (id: number, enabled: boolean) => void; onTest: (id: number) => void; onDelete: (id: number) => void; onEdit: (proxy: ProxyRow) => void; onProxySubscriptionAdd: () => void; onProxySubscriptionDelete: (id: number) => void; onProxySubscriptionRefresh: (id: number) => void; onProxySubscriptionSpeedTest: (id: number) => void; onProxySubscriptionToggleEnabled: (id: number, enabled: boolean) => void }) {
+function ProxiesView({ proxies, proxySubscriptions, selectedProxyIds, onAdd, onBulkDelete, onBulkImport, onBulkTest, onRefresh, onRestartProxyRuntime, onSelectProxies, onStopProxyRuntime, onToggleEnabled, onTest, onDelete, onEdit, onProxySubscriptionAdd, onProxySubscriptionDelete, onProxySubscriptionRefresh, onProxySubscriptionSpeedTest, onProxySubscriptionSpeedTestAll, onProxySubscriptionToggleEnabled }: { proxies: ProxyRow[]; proxySubscriptions: ProxySubscriptionRow[]; selectedProxyIds: Set<number>; onAdd: () => void; onBulkDelete: () => void; onBulkImport: () => void; onBulkTest: () => void; onRefresh: () => void; onRestartProxyRuntime: () => void; onSelectProxies: (proxyIds: Set<number>) => void; onStopProxyRuntime: () => void; onToggleEnabled: (id: number, enabled: boolean) => void; onTest: (id: number) => void; onDelete: (id: number) => void; onEdit: (proxy: ProxyRow) => void; onProxySubscriptionAdd: () => void; onProxySubscriptionDelete: (id: number) => void; onProxySubscriptionRefresh: (id: number) => void; onProxySubscriptionSpeedTest: (id: number) => void; onProxySubscriptionSpeedTestAll: () => void; onProxySubscriptionToggleEnabled: (id: number, enabled: boolean) => void }) {
   const [proxyTab, setProxyTab] = useState<"manual" | "subscription">("subscription");
   const manualProxies = proxies.filter((proxy) => proxy.source_type !== "subscription");
   const columns: TableColumnDefinition<ProxyRow>[] = [
@@ -3552,17 +4458,62 @@ function ProxiesView({ proxies, proxySubscriptions, selectedProxyIds, onAdd, onB
     createTableColumn<ProxyRow>({ columnId: "testedAt", renderHeaderCell: () => "最后测试时间", renderCell: (row) => row.last_tested_at || "-" }),
     createTableColumn<ProxyRow>({ columnId: "actions", renderHeaderCell: () => "操作", renderCell: (row) => <div className="account-row-actions"><button className={row.enabled ? "account-online-switch on" : "account-online-switch"} disabled={row.source_type === "subscription"} onClick={() => onToggleEnabled(row.id, !row.enabled)} title={row.source_type === "subscription" ? "请在机场订阅中统一启停" : row.enabled ? "停用" : "启用"} type="button"><span /></button><button className="account-action-icon validate" onClick={() => onTest(row.id)} title="测试" type="button"><TestProxyIcon /></button><button className="account-action-icon edit" disabled={row.source_type === "subscription"} onClick={() => onEdit(row)} title={row.source_type === "subscription" ? "订阅同步代理不可编辑" : "编辑"} type="button"><EditTaskIcon /></button><button className="account-action-icon delete" disabled={row.source_type === "subscription"} onClick={() => onDelete(row.id)} title={row.source_type === "subscription" ? "订阅同步代理不可删除" : "删除"} type="button"><DeleteTaskIcon /></button></div> }),
   ];
-  return <section className="panel table-panel proxy-panel"><div className="table-toolbar"><div><h2>代理列表</h2></div></div><TabList className="panel-tabs" selectedValue={proxyTab} onTabSelect={(_, data) => setProxyTab(data.value as "manual" | "subscription")}><Tab id="proxy-subscription" value="subscription">机场订阅</Tab><Tab id="proxy-manual" value="manual">手动代理</Tab></TabList>{proxyTab === "manual" ? <><div className="table-toolbar proxy-toolbar"><div className="hero-actions"><Button disabled={selectedProxyIds.size === 0} onClick={onBulkTest}>批量测试</Button><Button disabled={selectedProxyIds.size === 0} onClick={onBulkDelete}>批量删除</Button><Button onClick={onBulkImport}>批量导入</Button><Button onClick={onRefresh}>刷新</Button><Button appearance="primary" onClick={onAdd}>新增代理</Button></div></div><ResponsiveGrid className="proxy-grid-wrap" items={manualProxies} columns={columns} getRowId={(row) => row.id} emptyText="暂无手动代理，点击“新增代理”创建第一条。" /></> : <SubscriptionProxyPanel items={proxySubscriptions} onAdd={onProxySubscriptionAdd} onDelete={onProxySubscriptionDelete} onRefresh={onProxySubscriptionRefresh} onRestartRuntime={onRestartProxyRuntime} onSpeedTest={onProxySubscriptionSpeedTest} onStopRuntime={onStopProxyRuntime} onToggleEnabled={onProxySubscriptionToggleEnabled} />}</section>;
+  return <section className="panel table-panel proxy-panel"><div className="table-toolbar"><div><h2>代理列表</h2></div></div><TabList className="panel-tabs" selectedValue={proxyTab} onTabSelect={(_, data) => setProxyTab(data.value as "manual" | "subscription")}><Tab id="proxy-subscription" value="subscription">机场订阅</Tab><Tab id="proxy-manual" value="manual">手动代理</Tab></TabList>{proxyTab === "manual" ? <><div className="table-toolbar proxy-toolbar"><div className="hero-actions"><Button disabled={selectedProxyIds.size === 0} onClick={onBulkTest}>批量测试</Button><Button disabled={selectedProxyIds.size === 0} onClick={onBulkDelete}>批量删除</Button><Button onClick={onBulkImport}>批量导入</Button><Button onClick={onRefresh}>刷新</Button><Button appearance="primary" onClick={onAdd}>新增代理</Button></div></div><ResponsiveGrid className="proxy-grid-wrap" items={manualProxies} columns={columns} getRowId={(row) => row.id} emptyText="暂无手动代理，点击“新增代理”创建第一条。" /></> : <SubscriptionProxyPanel items={proxySubscriptions} onAdd={onProxySubscriptionAdd} onDelete={onProxySubscriptionDelete} onRefresh={onProxySubscriptionRefresh} onRestartRuntime={onRestartProxyRuntime} onSpeedTest={onProxySubscriptionSpeedTest} onSpeedTestAll={onProxySubscriptionSpeedTestAll} onStopRuntime={onStopProxyRuntime} onToggleEnabled={onProxySubscriptionToggleEnabled} />}</section>;
 }
 
 function LogsView({ logs, onClear, onRefresh }: { logs: LogRow[]; onClear: () => void; onRefresh: () => void }) {
   const [levelFilter, setLevelFilter] = useState("all");
-  const [eventFilter, setEventFilter] = useState("all");
+  const [categoryFilter, setCategoryFilter] = useState("all");
+  const [eventTypeFilter, setEventTypeFilter] = useState("all");
+  const [keywordFilter, setKeywordFilter] = useState("");
+  const [expandedLogId, setExpandedLogId] = useState<number | null>(null);
   const levels = Array.from(new Set(logs.map((row) => row.level.toLowerCase()).filter(Boolean))).sort();
+  const eventTypes = Array.from(new Set(logs.map((row) => row.event_type).filter(Boolean))).sort();
+  const categoryOptions = [
+    { value: "all", label: "全部大类" },
+    { value: "monitor", label: "群组信息监控" },
+    { value: "group_message", label: "群发任务" },
+    { value: "bulk_invite", label: "批量邀请建群" },
+    { value: "nurture", label: "账号养号" },
+    { value: "active_user_collect", label: "活跃用户采集" },
+    { value: "verification", label: "群验证" },
+    { value: "account", label: "账号操作" },
+    { value: "conversation", label: "私聊/会话" },
+    { value: "proxy", label: "代理/机场" },
+    { value: "resource", label: "资源库/群组资源" },
+    { value: "task", label: "任务管理" },
+    { value: "risk", label: "风控/运行准备" },
+    { value: "other", label: "系统/其它" },
+  ];
+  const matchesCategory = (eventType: string, category: string) => {
+    if (category === "all") return true;
+    const matchers: Record<string, (value: string) => boolean> = {
+      monitor: (value) => value.startsWith("task_worker_") || value.startsWith("task_group_") || value.startsWith("task_listener_") || value.startsWith("keyword_") || value.startsWith("forward_") || value.startsWith("catch_up_") || value.startsWith("pending_first_reply_"),
+      group_message: (value) => value.startsWith("group_message_"),
+      bulk_invite: (value) => value.startsWith("bulk_invite_"),
+      nurture: (value) => value.startsWith("nurture_"),
+      active_user_collect: (value) => value.startsWith("active_user_collect_"),
+      verification: (value) => value.startsWith("group_verification_") || value.startsWith("verification_"),
+      account: (value) => value.startsWith("account_") || value.startsWith("accounts_") || value === "session_import",
+      conversation: (value) => value.startsWith("dm_") || value.startsWith("conversation_"),
+      proxy: (value) => value.startsWith("proxy_") || value.startsWith("task_proxy_warmup_"),
+      resource: (value) => value.startsWith("tg_resource_") || value.startsWith("resource_"),
+      task: (value) => value === "task_saved" || value === "task_deleted" || value === "task_status_changed",
+      risk: (value) => value === "task_account_risk_blocked" || value.startsWith("task_runtime_prepare_") || value.startsWith("task_auto_stopped_") || value.startsWith("risk_"),
+    };
+    if (category === "other") return !Object.keys(matchers).some((key) => matchers[key](eventType));
+    return matchers[category]?.(eventType) || false;
+  };
   const visibleLogs = logs.filter((row) => {
     if (levelFilter !== "all" && row.level.toLowerCase() !== levelFilter) return false;
-    if (eventFilter === "verification" && !row.event_type.startsWith("verification_")) return false;
-    if (eventFilter === "group_message" && !(row.event_type.startsWith("group_message_") || row.event_type === "account_frozen_detected")) return false;
+    if (!matchesCategory(row.event_type, categoryFilter)) return false;
+    if (eventTypeFilter !== "all" && row.event_type !== eventTypeFilter) return false;
+    const keyword = keywordFilter.trim().toLowerCase();
+    if (keyword) {
+      const label = EVENT_LABELS[row.event_type] || "";
+      const haystack = `${row.event_type} ${label} ${row.message || ""} ${row.details || ""}`.toLowerCase();
+      if (!haystack.includes(keyword)) return false;
+    }
     return true;
   });
   
@@ -3578,6 +4529,12 @@ function LogsView({ logs, onClear, onRefresh }: { logs: LogRow[]; onClear: () =>
     verification_complex: "⚠️ 复杂验证待处理",
     verification_pushed_to_chat: "📬 验证已推送聊天",
     verification_handler_error: "❌ 验证处理异常",
+    group_verification_check_started: "开始检测群验证",
+    group_verification_not_detected: "未检测到群验证",
+    group_verification_detected: "检测到群验证",
+    group_verification_auto_failed: "自动处理群验证失败",
+    group_verification_manual_created: "群验证已推送人工处理",
+    group_verification_manual_completed: "人工群验证已完成",
     // 群发任务相关
     group_message_send_success: "✅ 群发成功",
     group_message_send_permission_blocked: "⏭️ 加群前检测到不可发言",
@@ -3588,6 +4545,32 @@ function LogsView({ logs, onClear, onRefresh }: { logs: LogRow[]; onClear: () =>
     group_message_send_group_not_found: "❌ 群不存在",
     group_message_send_group_invalid_link: "❌ 群链接错误",
     group_message_account_consecutive_failures: "⚠️ 账号连续失败",
+    group_message_task_started: "群发任务已启动",
+    group_message_task_finished: "群发任务已完成",
+    group_message_task_stopped: "群发任务已停止",
+    group_message_record_retry: "群发记录已重试",
+    group_message_failed_records_retry: "失败群发记录已重试",
+    group_message_verification_blocked: "群发被群验证阻塞",
+    bulk_invite_contact_success: "批量邀请成功",
+    bulk_invite_contact_skipped: "批量邀请已跳过",
+    bulk_invite_contact_failed: "批量邀请失败",
+    bulk_invite_contact_floodwait: "批量邀请遇限流",
+    bulk_invite_contact_error: "批量邀请异常",
+    bulk_invite_contact_preparing: "批量邀请账号准备中",
+    bulk_invite_contact_running: "批量邀请账号邀请中",
+    bulk_invite_account_states_reset: "批量邀请账号状态已重置",
+    nurture_task_initialized: "养号任务已初始化",
+    nurture_task_stopped: "养号任务已停止",
+    nurture_task_loop_error: "养号运行循环异常",
+    nurture_task_fatal_error: "养号任务致命错误",
+    active_user_collect_started: "活跃用户采集已启动",
+    active_user_collect_stopped: "活跃用户采集已停止",
+    active_user_collect_group_done: "群活跃用户采集完成",
+    active_user_collect_group_error: "群活跃用户采集异常",
+    active_user_collect_error: "活跃用户采集任务异常",
+    task_saved: "任务已保存",
+    task_deleted: "任务已删除",
+    task_status_changed: "任务状态已变更",
     account_frozen_detected: "🥶 账号被冻结",
   };
   
@@ -3603,9 +4586,9 @@ function LogsView({ logs, onClear, onRefresh }: { logs: LogRow[]; onClear: () =>
     createTableColumn<LogRow>({ columnId: "time", renderHeaderCell: () => "时间", renderCell: (row) => <span style={{ fontWeight: 400 }}>{row.created_at}</span> }),
     createTableColumn<LogRow>({ columnId: "level", renderHeaderCell: () => "级别", renderCell: (row) => row.level.toUpperCase() }),
     createTableColumn<LogRow>({ columnId: "event", renderHeaderCell: () => "事件", renderCell: renderEventCell }),
-    createTableColumn<LogRow>({ columnId: "message", renderHeaderCell: () => "执行详情", renderCell: (row) => row.message || row.details || "-" }),
+    createTableColumn<LogRow>({ columnId: "message", renderHeaderCell: () => "执行详情", renderCell: (row) => { const text = row.message || row.details || "-"; return <span className="log-message-cell" title={text}>{text}</span>; } }),
   ];
-  return <section className="panel table-panel"><div className="table-toolbar"><div><h2>系统运行日志</h2><p>集中记录任务、账号连接、队列发送、风控、群验证和异常事件，用于观察内部执行情况。</p></div><div className="hero-actions"><select className="log-level-filter" value={eventFilter} onChange={(event) => setEventFilter(event.target.value)}><option value="all">全部事件</option><option value="verification">🔐 群验证事件</option><option value="group_message">📨 群发任务事件</option></select><select className="log-level-filter" value={levelFilter} onChange={(event) => setLevelFilter(event.target.value)}><option value="all">全部级别</option>{levels.map((level) => <option key={level} value={level}>{level.toUpperCase()}</option>)}</select><Button onClick={onClear}>清空日志</Button><Button onClick={onRefresh}>刷新</Button></div></div><ResponsiveGrid className="logs-grid-wrap" items={visibleLogs} columns={columns} getRowId={(row) => row.id} emptyText="暂无系统运行日志。" /></section>;
+  return <section className="panel table-panel"><div className="table-toolbar"><div><h2>系统运行日志</h2></div><div className="hero-actions"><select className="log-level-filter" value={categoryFilter} onChange={(event) => { setCategoryFilter(event.target.value); setEventTypeFilter("all"); }}><option value="all">全部大类</option>{categoryOptions.filter((option) => option.value !== "all").map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select><select className="log-level-filter" value={eventTypeFilter} onChange={(event) => setEventTypeFilter(event.target.value)}><option value="all">全部具体事件</option>{eventTypes.filter((eventType) => matchesCategory(eventType, categoryFilter)).map((eventType) => <option key={eventType} value={eventType}>{EVENT_LABELS[eventType] || eventType}</option>)}</select><select className="log-level-filter" value={levelFilter} onChange={(event) => setLevelFilter(event.target.value)}><option value="all">全部级别</option>{levels.map((level) => <option key={level} value={level}>{level.toUpperCase()}</option>)}</select><input className="log-level-filter" placeholder="搜索事件/详情/details" value={keywordFilter} onChange={(event) => setKeywordFilter(event.target.value)} /><Button onClick={() => { setCategoryFilter("all"); setEventTypeFilter("all"); setLevelFilter("all"); setKeywordFilter(""); }}>重置筛选</Button><Button onClick={onClear}>清空日志</Button><Button onClick={onRefresh}>刷新</Button></div></div><ResponsiveGrid className="logs-grid-wrap" items={visibleLogs} columns={columns} getRowId={(row) => row.id} getRowClassName={(row) => row.id === expandedLogId ? "log-row-expanded" : ""} onRowDoubleClick={(_, row) => setExpandedLogId((current) => current === row.id ? null : row.id)} emptyText="暂无系统运行日志。" /></section>;
 }
 
 function RiskView({ templates, onAdd, onCopy, onDelete, onEdit }: { templates: RiskRow[]; onAdd: () => void; onCopy: (key: string) => void; onDelete: (key: string) => void; onEdit: (item: RiskRow) => void }) {
@@ -3628,7 +4611,7 @@ function KnowledgeBaseDialogs({ deleteOpen, draft, editing, onChange, onCloseDel
   return <><Dialog open={open} modalType="modal"><DialogSurface className="knowledge-dialog"><DialogBody><DialogTitle>{editing ? "编辑知识库" : "新建知识库"}</DialogTitle><DialogContent><div className="dialog-form knowledge-dialog-form"><Label>知识库名称</Label><Input value={draft.name} onChange={(_, data) => onChange({ ...draft, name: data.value })} /><Label>知识库内容</Label><textarea className="monitor-task-flat-textarea knowledge-content-textarea" placeholder="填写产品介绍、价格规则、联系方式、禁答规则、转人工条件等内容。" value={draft.content} onChange={(event) => onChange({ ...draft, content: event.target.value })} /><label className="check-row"><input checked={draft.is_default} onChange={(event) => onChange({ ...draft, is_default: event.target.checked })} type="checkbox" /> <span>设为默认知识库</span></label></div></DialogContent><DialogActions><Button onClick={onCloseEditor}>取消</Button><Button appearance="primary" onClick={onSave}>保存</Button></DialogActions></DialogBody></DialogSurface></Dialog><Dialog open={deleteOpen}><DialogSurface><DialogBody><DialogTitle>删除知识库</DialogTitle><DialogContent>确认删除这个知识库吗？已配置任务后续可能无法引用该知识库。</DialogContent><DialogActions><Button onClick={onCloseDelete}>取消</Button><Button appearance="primary" onClick={onConfirmDelete}>删除</Button></DialogActions></DialogBody></DialogSurface></Dialog></>;
 }
 
-function ResponsiveGrid<T>({ className = "", items, columns, getRowId, onRowContextMenu, emptyText = "暂无数据。" }: { className?: string; items: T[]; columns: TableColumnDefinition<T>[]; getRowId: (item: T) => string | number; onRowContextMenu?: (event: React.MouseEvent, item: T) => void; emptyText?: string }) {
-  return <div className={`account-grid-wrap copyable-grid ${className}`.trim()}>{items.length === 0 ? <div className="empty-state">{emptyText}</div> : <DataGrid items={items} columns={columns} sortable getRowId={getRowId} focusMode="composite"><DataGridHeader><DataGridRow>{({ renderHeaderCell }) => <DataGridHeaderCell>{renderHeaderCell()}</DataGridHeaderCell>}</DataGridRow></DataGridHeader><DataGridBody<T>>{({ item, rowId }) => <DataGridRow<T> key={rowId} onContextMenu={(event: React.MouseEvent) => { if (!onRowContextMenu) return; event.preventDefault(); onRowContextMenu(event, item); }}>{({ renderCell }) => <DataGridCell>{renderCell(item)}</DataGridCell>}</DataGridRow>}</DataGridBody></DataGrid>}</div>;
+function ResponsiveGrid<T>({ className = "", items, columns, getRowId, getRowClassName, onRowContextMenu, onRowDoubleClick, emptyText = "暂无数据。" }: { className?: string; items: T[]; columns: TableColumnDefinition<T>[]; getRowId: (item: T) => string | number; getRowClassName?: (item: T) => string; onRowContextMenu?: (event: React.MouseEvent, item: T) => void; onRowDoubleClick?: (event: React.MouseEvent, item: T) => void; emptyText?: string }) {
+  return <div className={`account-grid-wrap copyable-grid ${className}`.trim()}>{items.length === 0 ? <div className="empty-state">{emptyText}</div> : <DataGrid items={items} columns={columns} sortable getRowId={getRowId} focusMode="composite"><DataGridHeader><DataGridRow>{({ renderHeaderCell }) => <DataGridHeaderCell>{renderHeaderCell()}</DataGridHeaderCell>}</DataGridRow></DataGridHeader><DataGridBody<T>>{({ item, rowId }) => <DataGridRow<T> className={getRowClassName?.(item) || undefined} key={rowId} onContextMenu={(event: React.MouseEvent) => { if (!onRowContextMenu) return; event.preventDefault(); onRowContextMenu(event, item); }} onDoubleClick={(event: React.MouseEvent) => onRowDoubleClick?.(event, item)}>{({ renderCell }) => <DataGridCell>{renderCell(item)}</DataGridCell>}</DataGridRow>}</DataGridBody></DataGrid>}</div>;
 }
 

@@ -66,6 +66,7 @@ export type GroupMessageRecord = {
   account_phone?: string;
   group_name?: string;
   group_link?: string;
+  message_text?: string;
   status: string;
   reason?: string;
   error_message?: string;
@@ -83,6 +84,10 @@ export type GroupMessageTaskPayload = {
     member_count: number;
     account_ids: number[];
     assigned_account_id?: number | null;
+    group_status?: string;
+    sentCount?: string;
+    failCount?: string;
+    lastSentAt?: string;
   }>;
   group_links: string[];
   account_ids: number[];
@@ -108,6 +113,7 @@ type Props = {
   records?: GroupMessageRecord[];
   saving?: boolean;
   starting?: boolean;
+  statusChanging?: boolean;
   onClose: () => void;
   onRefreshTaskGroupSnapshot?: (
     index: number,
@@ -128,6 +134,7 @@ type Props = {
     draft: GroupMessageTaskPayload,
     nextStatus: "draft" | "running",
   ) => Promise<void>;
+  onSetStatus?: (taskId: number, status: "running" | "stopped") => Promise<void>;
   knowledgeBases?: KnowledgeBase[];
 };
 
@@ -164,6 +171,7 @@ function formatAccountStatus(status?: string) {
     exception: "异常",
     frozen: "冻结",
     session_limited: "已登录受限",
+    session_revoked: "Session作废",
     session_unauthorized: "未授权",
     invalid: "不可用",
   };
@@ -307,12 +315,14 @@ export function GroupMessageTaskDialog({
   records = [],
   saving = false,
   starting = false,
+  statusChanging = false,
   onClose,
   onRefreshTaskGroupSnapshot,
   onRetryFailedRecords,
   onRetryRecord,
   onPreviewAi,
   onSave,
+  onSetStatus,
   knowledgeBases = [],
 }: Props) {
   const [activeTab, setActiveTab] = useState<DialogTab>("basic");
@@ -564,23 +574,27 @@ export function GroupMessageTaskDialog({
       link: group.group_link,
       group_name: group.group_name || inferGroupName(group.group_link),
       member_count: Number(group.member_count || 0),
-      group_status: "not_joined",
+      group_status: group.group_status || "not_joined",
       sentCount: String(
-        records.filter(
+        group.sentCount ||
+          records.filter(
           (r) =>
             r.group_link === group.group_link &&
             normalizeRecordStatus(r.status) === "success",
-        ).length,
+          ).length,
       ),
       failCount: String(
-        records.filter(
+        group.failCount ||
+          records.filter(
           (r) =>
             r.group_link === group.group_link &&
             normalizeRecordStatus(r.status) === "failed",
-        ).length,
+          ).length,
       ),
       lastSentAt:
-        records.find((r) => r.group_link === group.group_link)?.time || "",
+        group.lastSentAt ||
+        records.find((r) => r.group_link === group.group_link)?.time ||
+        "",
       assigned_account_id: group.assigned_account_id || group.account_ids?.[0],
     }));
     setGroupRows(groups);
@@ -976,6 +990,13 @@ export function GroupMessageTaskDialog({
     setConfirmOpen(false);
     await save("running");
   }
+  function handleToggleStatus() {
+    if (editingTask?.id && onSetStatus) {
+      void onSetStatus(editingTask.id, editingTask.status === "running" ? "stopped" : "running");
+      return;
+    }
+    handleSaveAndStart();
+  }
   async function previewAiMessages() {
     setPreviewOpen(true);
     setPreviewLoading(true);
@@ -1004,7 +1025,12 @@ export function GroupMessageTaskDialog({
   const volumeSummary = `每群 ${messagesPerGroup} 条${dedupePerGroup ? " · 同任务内不重复" : ""}`;
   const failureSummary = `重试 ${retryMax} 次 · 遇 FloodWait ${floodwaitStrategy === "respect" ? "等待" : floodwaitStrategy === "skip" ? "跳过" : "暂停任务"} · 未加群${notInGroupStrategy === "auto_join" ? "自动加入" : notInGroupStrategy === "skip" ? "跳过" : "失败"}`;
   const assignSummary = `${assignStrategy === "even" ? "均分" : assignStrategy === "round_robin" ? "轮转" : assignStrategy === "random" ? "随机" : "指定绑定"} · ${allowMultiAccount ? "多账号同群" : "单群单账号"} · 失联${offlineStrategy === "pause_group" ? "暂停" : "顶替"}`;
-  const busy = saving || starting;
+  const busy = saving || starting || statusChanging;
+  const statusButtonLabel = editingTask?.id
+    ? editingTask.status === "running"
+      ? statusChanging ? "停止中..." : "停止"
+      : statusChanging ? "启动中..." : "启动"
+    : starting ? "启动中..." : "启动";
   const showRecordsTab = Boolean(editingTask?.id);
 
   return (
@@ -1013,7 +1039,7 @@ export function GroupMessageTaskDialog({
         <DialogSurface className="group-message-dialog-surface">
           <DialogBody className="group-message-dialog-body">
             <DialogTitle>
-              {editingTask ? "编辑发群信息任务" : "发群信息任务"}
+              {editingTask ? "编辑批量群组信息" : "批量群组信息"}
             </DialogTitle>
             <DialogContent className="group-message-dialog-content gmt-dialog-content-fixed">
               <TabList
@@ -1886,8 +1912,9 @@ export function GroupMessageTaskDialog({
                         <span>时间</span>
                         <span>账号</span>
                         <span>群名</span>
+                        <span>发送内容</span>
                         <span>状态</span>
-                        <span>原因 / 消息ID</span>
+                        <span>消息ID / 失败原因</span>
                         <span>操作</span>
                       </div>
                       <div className="group-message-data-table-body">
@@ -1909,6 +1936,12 @@ export function GroupMessageTaskDialog({
                                 </span>
                                 <span className="group-message-table-cell-ellipsis">
                                   {item.group_name || item.group_link || "-"}
+                                </span>
+                                <span
+                                  className="group-message-table-cell-ellipsis"
+                                  title={item.message_text || ""}
+                                >
+                                  {item.message_text || "-"}
                                 </span>
                                 <span>
                                   <span
@@ -1965,14 +1998,14 @@ export function GroupMessageTaskDialog({
                 disabled={busy}
                 onClick={() => void save("draft")}
               >
-                {saving && !starting ? "保存中..." : "保存草稿"}
+                {saving && !starting ? "保存中..." : "保存"}
               </Button>
               <Button
                 appearance="primary"
                 disabled={busy}
-                onClick={handleSaveAndStart}
+                onClick={handleToggleStatus}
               >
-                {starting ? "正在启动..." : "保存并启动"}
+                {statusButtonLabel}
               </Button>
             </DialogActions>
           </DialogBody>

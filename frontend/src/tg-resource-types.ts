@@ -19,6 +19,9 @@ export type TgResource = {
   can_send_messages: boolean;
   slow_mode_seconds: number;
   last_checked_at: string;
+  channel_links_collected_at: string;
+  channel_links_collect_count: number;
+  channel_links_collect_error: string;
   source: string;
   created_at: string;
   updated_at: string;
@@ -29,6 +32,9 @@ export type TgResource = {
   profile_activity_level?: string;
   profile_summary?: string;
   profile_analyzed_at?: string;
+  ai_suggested_category_name?: string;
+  ai_classified_at?: string;
+  ai_classification_reason?: string;
 };
 
 export type TgResourceCategory = {

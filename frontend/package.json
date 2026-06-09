@@ -1,7 +1,7 @@
 {
   "name": "tg-fusion-tauri-frontend",
   "private": true,
-  "version": "1.0.3",
+  "version": "2.0.4",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 1420",
@@ -15,6 +15,7 @@
     "@tauri-apps/plugin-process": "latest",
     "@tauri-apps/plugin-updater": "latest",
     "@vitejs/plugin-react": "latest",
+    "pinyin-pro": "^3.28.1",
     "react": "latest",
     "react-dom": "latest",
     "typescript": "latest",

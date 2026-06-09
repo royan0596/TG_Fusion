@@ -6,6 +6,7 @@
 !/docs/
 /docs/*
 !/docs/github-publish.md
+!/docs/logging-event-standard.md
 !/frontend/
 
 /frontend/*

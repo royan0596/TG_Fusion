@@ -24,9 +24,11 @@ type EndCondition = "never" | "until_count" | "until_time";
 type DialogTab = "basic" | "groups" | "accounts" | "results";
 
 export type ActiveUserCollectConfig = {
+  collection_mode: "activity" | "last_seen";
   lookback_hours: number;
   min_messages: number;
   sampled_messages_per_user: number;
+  last_seen_within_hours: number;
   exclude_bots: number;
   require_username: number;
   exclude_premium: number;
@@ -76,16 +78,20 @@ type Props = {
   editingTask?: InitialTask | null;
   saving?: boolean;
   starting?: boolean;
+  statusChanging?: boolean;
   onClose: () => void;
   onRefreshTaskGroupSnapshot?: (index: number, groupLink: string, accountIds: number[]) => Promise<{ group_name: string; member_count: number } | null>;
   onSave: (payload: ActiveUserCollectTaskPayload) => Promise<{ ok: boolean; id?: number }>;
   onSaveAndStart?: (payload: ActiveUserCollectTaskPayload) => Promise<void>;
+  onSetStatus?: (taskId: number, status: "running" | "stopped") => Promise<void>;
 };
 
 const DEFAULT_CONFIG: ActiveUserCollectConfig = {
+  collection_mode: "activity",
   lookback_hours: 24,
   min_messages: 3,
   sampled_messages_per_user: 3,
+  last_seen_within_hours: 24,
   exclude_bots: 1,
   require_username: 0,
   exclude_premium: 0,
@@ -159,6 +165,7 @@ export function ActiveUserCollectTaskDialog({
   const [resourcePickerItems, setResourcePickerItems] = useState<ResourceItem[]>([]);
   const [resourcePickerSearch, setResourcePickerSearch] = useState("");
   const [resourcePickerCategory, setResourcePickerCategory] = useState("");
+  const [resourcePickerLanguage, setResourcePickerLanguage] = useState("");
   const [resourcePickerCategories, setResourcePickerCategories] = useState<{ id: number; name: string }[]>([]);
   const [resourcePickerSelected, setResourcePickerSelected] = useState<Set<number>>(new Set());
   const [resourcePickerPage, setResourcePickerPage] = useState(1);
@@ -236,6 +243,7 @@ export function ActiveUserCollectTaskDialog({
     setResourcePickerOpen(true);
     setResourcePickerSearch("");
     setResourcePickerCategory("");
+    setResourcePickerLanguage("");
     setResourcePickerSelected(new Set());
     setResourcePickerPage(1);
     try {
@@ -254,10 +262,11 @@ export function ActiveUserCollectTaskDialog({
   const filteredResourcePickerItems = useMemo(() => {
     let list = resourcePickerItems;
     if (resourcePickerCategory) list = list.filter((item) => String(item.category_id ?? "") === resourcePickerCategory);
+    if (resourcePickerLanguage) list = list.filter((item) => (item.language || "").toLowerCase() === resourcePickerLanguage.toLowerCase());
     const term = resourcePickerSearch.trim().toLowerCase();
     if (term) list = list.filter((item) => (item.display_link || item.link || "").toLowerCase().includes(term) || (item.title || "").toLowerCase().includes(term));
     return list;
-  }, [resourcePickerItems, resourcePickerSearch, resourcePickerCategory]);
+  }, [resourcePickerItems, resourcePickerSearch, resourcePickerCategory, resourcePickerLanguage]);
   const resourcePickerTotalPages = Math.max(1, Math.ceil(filteredResourcePickerItems.length / PICKER_PAGE_SIZE));
   const resourcePickerCurrentPage = Math.min(resourcePickerPage, resourcePickerTotalPages);
   const pagedResourcePickerItems = filteredResourcePickerItems.slice((resourcePickerCurrentPage - 1) * PICKER_PAGE_SIZE, resourcePickerCurrentPage * PICKER_PAGE_SIZE);
@@ -367,7 +376,7 @@ export function ActiveUserCollectTaskDialog({
           </DialogBody>
           {groupImportOpen && <InlineImportPanel groupImportText={groupImportText} setGroupImportText={setGroupImportText} onApply={applyGroupImport} onClose={() => setGroupImportOpen(false)} />}
           {accountPickerOpen && <AccountPicker accountFilter={accountFilter} accountGroups={accountGroups} allVisibleSelected={allVisibleSelected} draftSelectedAccountIds={draftSelectedAccountIds} filteredAccounts={filteredAccounts} page={accountPickerCurrentPage} pagedAccounts={pagedFilteredAccounts} totalPages={accountPickerTotalPages} onClose={() => setAccountPickerOpen(false)} onConfirm={confirmAccountPicker} onFilterChange={(value) => { setAccountFilter(value); setAccountPickerPage(1); }} onPageChange={setAccountPickerPage} onToggleAccount={toggleAccount} onToggleVisible={toggleVisibleAccounts} />}
-          {resourcePickerOpen && <ResourcePicker categories={resourcePickerCategories} category={resourcePickerCategory} currentPage={resourcePickerCurrentPage} items={pagedResourcePickerItems} selected={resourcePickerSelected} search={resourcePickerSearch} totalItems={filteredResourcePickerItems.length} totalPages={resourcePickerTotalPages} onCategoryChange={(value) => { setResourcePickerCategory(value); setResourcePickerPage(1); }} onClose={() => setResourcePickerOpen(false)} onConfirm={confirmResourcePicker} onPageChange={setResourcePickerPage} onSearchChange={(value) => { setResourcePickerSearch(value); setResourcePickerPage(1); }} onSelectedChange={setResourcePickerSelected} />}
+          {resourcePickerOpen && <ResourcePicker categories={resourcePickerCategories} category={resourcePickerCategory} currentPage={resourcePickerCurrentPage} items={pagedResourcePickerItems} selected={resourcePickerSelected} search={resourcePickerSearch} language={resourcePickerLanguage} languages={Array.from(new Set(resourcePickerItems.map((item) => item.language).filter((lang): lang is string => Boolean(lang))))} totalItems={filteredResourcePickerItems.length} totalPages={resourcePickerTotalPages} onCategoryChange={(value) => { setResourcePickerCategory(value); setResourcePickerPage(1); }} onLanguageChange={(value) => { setResourcePickerLanguage(value); setResourcePickerPage(1); }} onClose={() => setResourcePickerOpen(false)} onConfirm={confirmResourcePicker} onPageChange={setResourcePickerPage} onSearchChange={(value) => { setResourcePickerSearch(value); setResourcePickerPage(1); }} onSelectedChange={setResourcePickerSelected} />}
         </DialogSurface>
       </Dialog>
     </>
@@ -400,22 +409,43 @@ function BasicTab({ config, description, name, setDescription, setName, updateCo
         <div className="active-user-basic-section">
           <div className="active-user-basic-section-head">
             <h3>活跃判定</h3>
-            <span className="active-user-basic-section-hint">在最近时间窗内发言达到阈值才入选</span>
+            <span className="active-user-basic-section-hint">{config.collection_mode === "activity" ? "在最近时间窗内发言达到阈值才入选" : "采集最近上线过的用户"}</span>
           </div>
-          <div className="active-user-basic-grid active-user-basic-grid-3 active-user-metric-grid">
-            <label className="gmt-field">
-              <span className="task-field-label">观测窗口（小时）</span>
-              <Input className="task-field-input" type="number" value={String(config.lookback_hours)} onChange={(_, data) => updateConfig("lookback_hours", Number(data.value) || 24)} />
-            </label>
-            <label className="gmt-field">
-              <span className="task-field-label">最少发言数</span>
-              <Input className="task-field-input" type="number" value={String(config.min_messages)} onChange={(_, data) => updateConfig("min_messages", Number(data.value) || 1)} />
-            </label>
-            <label className="gmt-field">
-              <span className="task-field-label">采样消息数</span>
-              <Input className="task-field-input" type="number" value={String(config.sampled_messages_per_user)} onChange={(_, data) => updateConfig("sampled_messages_per_user", Number(data.value) || 1)} />
-            </label>
+          <div className="active-user-schedule-row" style={{ marginBottom: "12px", display: "flex", gap: "16px", flexWrap: "nowrap" }}>
+            <RadioGroup className="active-user-schedule-radio" layout="horizontal" value={config.collection_mode} onChange={(_, data) => updateConfig("collection_mode", data.value as "activity" | "last_seen")}>
+              <Radio value="activity" label="按活跃度" />
+              <Radio value="last_seen" label="按最近上线时间" />
+            </RadioGroup>
           </div>
+          {config.collection_mode === "activity" ? (
+            <div className="active-user-basic-grid active-user-basic-grid-3 active-user-metric-grid">
+              <label className="gmt-field">
+                <span className="task-field-label">观测窗口（小时）</span>
+                <Input className="task-field-input" type="number" value={String(config.lookback_hours)} onChange={(_, data) => updateConfig("lookback_hours", Number(data.value) || 24)} />
+              </label>
+              <label className="gmt-field">
+                <span className="task-field-label">最少发言数</span>
+                <Input className="task-field-input" type="number" value={String(config.min_messages)} onChange={(_, data) => updateConfig("min_messages", Number(data.value) || 1)} />
+              </label>
+              <label className="gmt-field">
+                <span className="task-field-label">采样消息数</span>
+                <Input className="task-field-input" type="number" value={String(config.sampled_messages_per_user)} onChange={(_, data) => updateConfig("sampled_messages_per_user", Number(data.value) || 1)} />
+              </label>
+            </div>
+          ) : (
+            <div className="active-user-basic-grid active-user-basic-grid-3 active-user-metric-grid">
+              <label className="gmt-field">
+                <span className="task-field-label">最近上线时间</span>
+                <select className="task-field-select" value={String(config.last_seen_within_hours)} onChange={(event) => updateConfig("last_seen_within_hours", Number(event.target.value))}>
+                  <option value="24">一天内（24小时）</option>
+                  <option value="72">三天内（72小时）</option>
+                  <option value="168">一周内（168小时）</option>
+                  <option value="720">一个月内（720小时）</option>
+                  <option value="2160">三个月内（2160小时）</option>
+                </select>
+              </label>
+            </div>
+          )}
         </div>
 
         <div className="active-user-basic-section">
@@ -449,7 +479,7 @@ function BasicTab({ config, description, name, setDescription, setName, updateCo
         <div className="active-user-basic-grid active-user-basic-grid-3">
           <label className="gmt-field">
             <span className="task-field-label">入池标签</span>
-            <Input className="task-field-input" placeholder="例如 crypto-active" value={config.pool_tag} onChange={(_, data) => updateConfig("pool_tag", data.value)} />
+            <Input className="task-field-input" placeholder="例如 crypto-active,高价值,telegram （多个标签用逗号分隔）" value={config.pool_tag} onChange={(_, data) => updateConfig("pool_tag", data.value)} />
           </label>
           <label className="gmt-field">
             <span className="task-field-label">单群单轮上限</span>
@@ -494,17 +524,64 @@ function AccountPicker({ accountFilter, accountGroups, allVisibleSelected, draft
   return <div className="task-inline-layer" role="presentation"><div className="task-inline-backdrop" onClick={onClose} /><section aria-label="选择账号" className="task-inline-panel task-inline-panel-wide" role="dialog"><div className="task-inline-panel-head"><h3>选择账号</h3><select className="task-field-select task-resource-picker-filter" value={accountFilter} onChange={(event) => onFilterChange(event.target.value)}><option value="all">全部目录</option><option value="none">未分组</option>{accountGroups.map((group) => <option key={group.id} value={String(group.id)}>{group.name}</option>)}</select></div><div className="task-inline-panel-body"><div className="task-resource-picker-table"><div className="task-resource-picker-header"><span><input checked={allVisibleSelected} disabled={!filteredAccounts.length} onChange={(event) => onToggleVisible(event.target.checked)} type="checkbox" /></span><span>手机号</span><span>状态</span><span>所在组</span></div><div className="task-resource-picker-body">{pagedAccounts.length === 0 ? <div className="group-message-data-table-empty">该分组下没有账号。</div> : pagedAccounts.map((account) => <label className="task-resource-picker-row" key={account.id}><span><input checked={draftSelectedAccountIds.includes(account.id)} onChange={(event) => onToggleAccount(account.id, event.target.checked)} type="checkbox" /></span><span>{account.phone || account.display_name || account.id}</span><span>{formatAccountStatus(account.status)}</span><span>{account.group_name || "未分组"}</span></label>)}</div></div>{filteredAccounts.length > PICKER_PAGE_SIZE && <div className="task-picker-pagination"><span>{filteredAccounts.length} 条 · 第 {page}/{totalPages} 页</span><div className="task-picker-pagination-actions"><button disabled={page <= 1} onClick={() => onPageChange((v) => v - 1)} type="button">上一页</button><button disabled={page >= totalPages} onClick={() => onPageChange((v) => v + 1)} type="button">下一页</button></div></div>}</div><div className="task-inline-panel-actions"><span className="task-resource-picker-count">已选 {draftSelectedAccountIds.length} 个</span><Button onClick={onClose}>取消</Button><Button appearance="primary" onClick={onConfirm}>确认选择</Button></div></section></div>;
 }
 
-function ResourcePicker({ categories, category, currentPage, items, selected, search, totalItems, totalPages, onCategoryChange, onClose, onConfirm, onPageChange, onSearchChange, onSelectedChange }: { categories: { id: number; name: string }[]; category: string; currentPage: number; items: ResourceItem[]; selected: Set<number>; search: string; totalItems: number; totalPages: number; onCategoryChange: (value: string) => void; onClose: () => void; onConfirm: () => void; onPageChange: (fn: (value: number) => number) => void; onSearchChange: (value: string) => void; onSelectedChange: (value: Set<number>) => void }) {
-  return <div className="task-inline-layer" role="presentation"><div className="task-inline-backdrop" onClick={onClose} /><section aria-label="从库里选择群" className="task-inline-panel task-inline-panel-wide" role="dialog"><div className="task-inline-panel-head"><h3>从库里选择群</h3><select className="task-field-select task-resource-picker-filter" value={category} onChange={(event) => onCategoryChange(event.target.value)}><option value="">全部分类</option>{categories.map((cat) => <option key={cat.id} value={String(cat.id)}>{cat.name}</option>)}</select><Input className="task-resource-picker-search" placeholder="搜索链接/名称" value={search} onChange={(_, data) => onSearchChange(data.value)} /></div><div className="task-inline-panel-body"><div className="task-resource-picker-table task-resource-picker-table-groups"><div className="task-resource-picker-header"><span><input checked={items.length > 0 && items.every((item) => selected.has(item.id))} onChange={(event) => { const next = new Set(selected); for (const item of items) event.target.checked ? next.add(item.id) : next.delete(item.id); onSelectedChange(next); }} type="checkbox" /></span><span>链接</span><span>名称</span><span>语言</span><span>成员数</span></div><div className="task-resource-picker-body">{items.length === 0 ? <div className="group-message-data-table-empty">没有找到群资源</div> : items.map((item) => <label className="task-resource-picker-row" key={item.id}><span><input checked={selected.has(item.id)} onChange={(event) => { const next = new Set(selected); event.target.checked ? next.add(item.id) : next.delete(item.id); onSelectedChange(next); }} type="checkbox" /></span><span className="group-message-table-cell-ellipsis" title={item.display_link || item.link}>{item.display_link || item.link}</span><span className="group-message-table-cell-ellipsis" title={item.title}>{item.title || "-"}</span><span>{item.language || "-"}</span><span>{item.member_count || 0}</span></label>)}</div></div>{totalItems > PICKER_PAGE_SIZE && <div className="task-picker-pagination"><span>{totalItems} 条 · 第 {currentPage}/{totalPages} 页</span><div className="task-picker-pagination-actions"><button disabled={currentPage <= 1} onClick={() => onPageChange((v) => v - 1)} type="button">上一页</button><button disabled={currentPage >= totalPages} onClick={() => onPageChange((v) => v + 1)} type="button">下一页</button></div></div>}</div><div className="task-inline-panel-actions"><span className="task-resource-picker-count">已选 {selected.size} 个</span><Button onClick={onClose}>取消</Button><Button appearance="primary" onClick={onConfirm}>确认添加</Button></div></section></div>;
+function ResourcePicker({ categories, category, currentPage, items, selected, search, language, languages, totalItems, totalPages, onCategoryChange, onLanguageChange, onClose, onConfirm, onPageChange, onSearchChange, onSelectedChange }: { categories: { id: number; name: string }[]; category: string; currentPage: number; items: ResourceItem[]; selected: Set<number>; search: string; language: string; languages: string[]; totalItems: number; totalPages: number; onCategoryChange: (value: string) => void; onLanguageChange: (value: string) => void; onClose: () => void; onConfirm: () => void; onPageChange: (fn: (value: number) => number) => void; onSearchChange: (value: string) => void; onSelectedChange: (value: Set<number>) => void }) {
+  return <div className="task-inline-layer" role="presentation"><div className="task-inline-backdrop" onClick={onClose} /><section aria-label="从库里选择群" className="task-inline-panel task-inline-panel-wide" role="dialog"><div className="task-inline-panel-head"><h3>从库里选择群</h3><select className="task-field-select task-resource-picker-filter" value={category} onChange={(event) => onCategoryChange(event.target.value)}><option value="">全部分类</option>{categories.map((cat) => <option key={cat.id} value={String(cat.id)}>{cat.name}</option>)}</select><select className="task-field-select task-resource-picker-filter" value={language} onChange={(event) => onLanguageChange(event.target.value)}><option value="">全部语言</option>{languages.sort().map((lang) => <option key={lang} value={lang}>{lang}</option>)}</select><Input className="task-resource-picker-search" placeholder="搜索链接/名称" value={search} onChange={(_, data) => onSearchChange(data.value)} /></div><div className="task-inline-panel-body"><div className="task-resource-picker-table task-resource-picker-table-groups"><div className="task-resource-picker-header"><span><input checked={items.length > 0 && items.every((item) => selected.has(item.id))} onChange={(event) => { const next = new Set(selected); for (const item of items) event.target.checked ? next.add(item.id) : next.delete(item.id); onSelectedChange(next); }} type="checkbox" /></span><span>链接</span><span>名称</span><span>语言</span><span>成员数</span></div><div className="task-resource-picker-body">{items.length === 0 ? <div className="group-message-data-table-empty">没有找到群资源</div> : items.map((item) => <label className="task-resource-picker-row" key={item.id}><span><input checked={selected.has(item.id)} onChange={(event) => { const next = new Set(selected); event.target.checked ? next.add(item.id) : next.delete(item.id); onSelectedChange(next); }} type="checkbox" /></span><span className="group-message-table-cell-ellipsis" title={item.display_link || item.link}>{item.display_link || item.link}</span><span className="group-message-table-cell-ellipsis" title={item.title}>{item.title || "-"}</span><span>{item.language || "-"}</span><span>{item.member_count || 0}</span></label>)}</div></div>{totalItems > PICKER_PAGE_SIZE && <div className="task-picker-pagination"><span>{totalItems} 条 · 第 {currentPage}/{totalPages} 页</span><div className="task-picker-pagination-actions"><button disabled={currentPage <= 1} onClick={() => onPageChange((v) => v - 1)} type="button">上一页</button><button disabled={currentPage >= totalPages} onClick={() => onPageChange((v) => v + 1)} type="button">下一页</button></div></div>}</div><div className="task-inline-panel-actions"><Button appearance="secondary" onClick={onClose}>取消</Button><Button appearance="primary" onClick={onConfirm}>确认添加</Button></div></section></div>;
 }
 
 function ResultsTab({ apiBase, taskId }: { apiBase: string; taskId: number }) {
   const [contacts, setContacts] = useState<any[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(false);
+  const pageSize = 10;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+
   useEffect(() => {
     setLoading(true);
-    fetch(`${apiBase}/api/contacts?source_task_id=${taskId}&page_size=100`).then((r) => r.json()).then((data) => { setContacts(data.items || []); setLoading(false); }).catch(() => setLoading(false));
-  }, [apiBase, taskId]);
-  if (loading) return <div className="group-message-data-table-empty">加载中...</div>;
-  return <section className="group-message-section group-message-tab-panel group-message-list-panel"><div className="monitor-task-hit-summary">本任务已采集 {contacts.length} 个联系人</div><div className="group-message-data-table monitor-task-hit-table"><div className="group-message-data-table-header"><span>昵称</span><span>用户名</span><span>语言</span><span>消息数</span><span>末次活跃</span><span>状态</span></div><div className="group-message-data-table-body">{contacts.length === 0 ? <div className="group-message-data-table-empty">暂无采集结果。</div> : contacts.map((c) => <div className="group-message-data-table-row" key={c.id}><span>{c.display_name || "-"}</span><span>{c.username ? `@${c.username}` : `ID:${c.telegram_user_id}`}</span><span>{c.language_code || "-"}</span><span>{c.message_count}</span><span>{c.last_seen_at?.slice(0, 16).replace("T", " ") || "-"}</span><span>{c.status === "promoted" ? "已提升" : c.status === "excluded" ? "已排除" : "活跃"}</span></div>)}</div></div></section>;
+    fetch(`${apiBase}/api/contacts?source_task_id=${taskId}&page=${page}&page_size=${pageSize}`)
+      .then((r) => r.json())
+      .then((data) => {
+        setContacts(data.items || []);
+        setTotal(data.total || 0);
+        setLoading(false);
+      })
+      .catch(() => setLoading(false));
+  }, [apiBase, taskId, page]);
+
+  return (
+    <section className="group-message-section group-message-tab-panel group-message-list-panel">
+      <div className="monitor-task-hit-summary">本任务已采集 {total} 个联系人</div>
+      <div className="customers-table">
+        <div className="customers-table-header collect-results-table-row">
+          <span>昵称</span>
+          <span>用户名</span>
+          <span>消息数</span>
+          <span>末次活跃</span>
+          <span>状态</span>
+        </div>
+        <div className="customers-table-body">
+          {loading && <div className="customers-table-empty">加载中...</div>}
+          {!loading && contacts.length === 0 && <div className="customers-table-empty">暂无采集结果。</div>}
+          {!loading && contacts.map((c) => (
+            <div className="customers-table-row collect-results-table-row" key={c.id}>
+              <span className="customers-cell-ellipsis">{c.display_name || "-"}</span>
+              <span className="customers-cell-ellipsis">{c.username ? `@${c.username}` : c.telegram_user_id ? `ID:${c.telegram_user_id}` : "-"}</span>
+              <span>{c.message_count}</span>
+              <span>{c.last_seen_at?.slice(0, 16).replace("T", " ") || "-"}</span>
+              <span>{c.status === "promoted" ? "已提升" : c.status === "excluded" ? "已排除" : "活跃"}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+      {total > pageSize && (
+        <div className="task-picker-pagination" style={{ marginTop: "16px" }}>
+          <span>{total} 条 · 第 {page}/{totalPages} 页</span>
+          <div className="task-picker-pagination-actions">
+            <button disabled={page <= 1} onClick={() => setPage((v) => v - 1)} type="button">上一页</button>
+            <button disabled={page >= totalPages} onClick={() => setPage((v) => v + 1)} type="button">下一页</button>
+          </div>
+        </div>
+      )}
+    </section>
+  );
 }

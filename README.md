@@ -4,6 +4,12 @@ TG Fusion 是一套面向 Telegram 私域增长、账号矩阵运营、群组线
 
 官网入口：[https://xinghe.aihop.org/](https://xinghe.aihop.org/)
 
+## 核心原则
+
+账号运行与任务互斥必须遵守：[账号运行核心原则](docs/账号运行核心原则.md)
+
+运行日志写入、事件命名和日志中心分类必须遵守：[日志事件写入规范](docs/logging-event-standard.md)
+
 ## 项目定位
 
 TG Fusion 适合需要在 Telegram 生态中进行规模化运营的团队，例如跨境业务、出海获客、社区增长、Web3 社群、代理渠道管理、私域转化和自动化营销场景。

@@ -113,7 +113,7 @@ fn stop_backend(app: &tauri::AppHandle) {
                 .stderr(Stdio::null())
                 .creation_flags(CREATE_NO_WINDOW)
                 .status();
-            std::thread::sleep(Duration::from_millis(1200));
+            std::thread::sleep(Duration::from_millis(300));
         }
         return;
     };
@@ -129,7 +129,7 @@ fn stop_backend(app: &tauri::AppHandle) {
                 .stderr(Stdio::null())
                 .creation_flags(CREATE_NO_WINDOW)
                 .status();
-            std::thread::sleep(Duration::from_millis(1200));
+            std::thread::sleep(Duration::from_millis(300));
         }
         return;
     };

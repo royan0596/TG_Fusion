@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import base64
+from pathlib import Path
+
 from fastapi import APIRouter
 from fastapi import Request
 from pydantic import BaseModel
@@ -9,12 +12,16 @@ from app.db import DB_PATH
 
 from app.db import bulk_import_proxies
 from app.db import bulk_import_tg_resources
+from app.db import bulk_collect_group_links_from_tg_resource_previews
 from app.db import bulk_delete_tg_resources
 from app.db import bulk_update_tg_resource_category
+from app.db import apply_tg_resource_ai_classification_suggestions
 from app.db import bulk_delete_accounts
 from app.db import bulk_assign_account_proxies
 from app.db import bulk_move_accounts_to_group
 from app.db import bulk_set_accounts_online
+from app.db import bulk_set_account_two_step_passwords
+from app.db import bulk_validate_accounts
 from app.db import clear_logs
 from app.db import cancel_account_login
 from app.db import confirm_account_login_code
@@ -31,6 +38,22 @@ from app.db import create_risk_template
 from app.db import create_task
 from app.db import create_tg_resource
 from app.db import create_tg_resource_category
+from app.db import create_bulk_invite_task
+from app.db import update_bulk_invite_task
+from app.db import fetch_bulk_invite_config
+from app.db import fetch_bulk_invite_contacts
+from app.db import append_bulk_invite_contacts
+from app.db import import_bulk_invite_contacts_by_filter
+from app.db import delete_bulk_invite_contacts
+from app.db import fetch_bulk_invite_task_detail
+from app.db import fetch_bulk_invite_records_summary
+from app.db import prepare_bulk_invite_assignments
+from app.db import prepare_bulk_invite_accounts
+from app.db import retry_bulk_invite_failed_contacts
+from app.db import repair_bulk_invite_unresolved_contacts
+from app.db import rebalance_bulk_invite_assignments
+from app.db import reset_bulk_invite_account_states
+from app.db import setup_bulk_invite_admins
 from app.db import delete_account
 from app.db import delete_account_group
 from app.db import delete_api_profile
@@ -51,10 +74,13 @@ from app.db import fetch_account_login_devices
 from app.db import fetch_proxies
 from app.db import fetch_proxy_subscriptions
 from app.db import fetch_proxy_runtime_status
+from app.db import check_task_account_proxy_preflight
+from app.db import warmup_task_subscription_proxies
 from app.db import fetch_risk_templates
 from app.db import fetch_settings
 from app.db import fetch_tasks
 from app.db import fetch_tg_resources
+from app.db import fetch_tg_resources_by_ids
 from app.db import fetch_tg_resource_categories
 from app.db import fetch_tg_resource_usage
 from app.db import fetch_conversations
@@ -63,6 +89,7 @@ from app.db import fetch_forward_records
 from app.db import fetch_group_message_records
 from app.db import refresh_task_group_snapshot
 from app.db import refresh_tg_resource
+from app.db import collect_group_links_from_tg_resource_preview
 from app.db import import_session_files
 from app.db import import_legacy_api_profiles
 from app.db import import_legacy_accounts
@@ -94,6 +121,7 @@ from app.db import update_tg_resource_category
 from app.db import validate_account
 from app.db import set_account_online
 from app.db import set_account_message_notifications_enabled
+from app.db import set_account_two_step_password
 from app.db import send_conversation_message
 from app.db import set_task_status
 from app.db import set_conversation_status
@@ -124,11 +152,17 @@ from app.db import deactivate_license_state
 from app.db import save_group_profile
 from app.db import fetch_group_profile
 from app.db import clear_group_profiles
+from app.db import clear_tg_resource_ai_classification_suggestions
+from app.db import save_tg_resource_ai_classification_suggestions
 from app.ai_preview import AiQuotaError
+from app.ai_preview import classify_groups_by_name_batch
 from app.ai_preview import generate_first_reply_preview
 from app.ai_preview import generate_group_message_preview
 from app.ai_preview import test_ai_settings
 from app.ai_preview import analyze_group_profile
+from app.group_verification_runtime import click_verification_callback
+from app.group_verification_runtime import finalize_manual_verification
+from app.group_verification_runtime import resolve_verification_peer
 
 
 router = APIRouter(prefix="/api")
@@ -227,6 +261,10 @@ class AccountBatchAssignProxyPayload(BaseModel):
     source_type: str
 
 
+class AccountBatchValidatePayload(BaseModel):
+    account_ids: list[int]
+
+
 class AccountOnlinePayload(BaseModel):
     online: bool
 
@@ -240,6 +278,21 @@ class AccountProfilePayload(BaseModel):
     username: str = ""
     bio: str = ""
     avatar_base64: str = ""
+
+
+class AccountTwoStepPasswordPayload(BaseModel):
+    password: str
+    current_password: str = ""
+
+
+class AccountBatchTwoStepPasswordPayload(BaseModel):
+    account_ids: list[int]
+    password: str
+    current_password: str = ""
+
+
+class LocalImageDirectoryPayload(BaseModel):
+    directory: str
 
 
 class AccountLoginStartPayload(BaseModel):
@@ -341,6 +394,46 @@ class TaskStatusPayload(BaseModel):
     status: str
 
 
+class BulkInviteContactPayload(BaseModel):
+    source: str = "manual"
+    source_id: int | None = None
+    target_identity: str
+    telegram_user_id: str = ""
+    username: str = ""
+    display_name: str = ""
+    access_hash: str = ""
+
+
+class BulkInviteTaskPayload(BaseModel):
+    name: str
+    description: str = ""
+    target_kind: str = "group"
+    group_link: str
+    group_name: str = ""
+    member_count: int = 0
+    creator_account_id: int
+    account_group_id: int = 0
+    account_ids: list[int] = []
+    contacts: list[dict] = []
+    contact_list: list[str] = []
+    invites_per_account: int = 15
+    invite_interval_seconds: int = 60
+    max_concurrent_accounts: int = 30
+    exclude_in_group: bool = True
+    exclude_privacy_restricted: bool = True
+    require_username: bool = False
+    account_prepare_strategy: str = "auto_join_admin"
+    deputy_admin_ids: list[int] = []
+    join_interval_seconds: int = 5
+    admin_setup_interval_seconds: int = 3
+    bootstrap_admin_count: int = 10
+    enable_prepare_accounts: bool = True
+    enable_account_rotation: bool = True
+    account_cooldown_hours: int = 6
+    rotation_check_interval_seconds: int = 1800
+    status: str = "draft"
+
+
 class ConversationMessagePayload(BaseModel):
     text: str
 
@@ -399,8 +492,27 @@ class TgResourceBulkCategoryPayload(BaseModel):
     category_id: int | None = None
 
 
+class TgResourceAiClassifyPayload(BaseModel):
+    resource_ids: list[int]
+    overwrite: bool = False
+
+
+class TgResourceBulkApplyAiPayload(BaseModel):
+    resource_ids: list[int]
+    category_mapping: dict[int, str] | None = None
+
+
 class TgResourceRefreshPayload(BaseModel):
     account_ids: list[int] = []
+
+
+class TgResourceCollectPreviewLinksPayload(BaseModel):
+    force: bool = False
+
+
+class TgResourceBulkCollectPreviewLinksPayload(BaseModel):
+    resource_ids: list[int]
+    force: bool = False
 
 
 class TgResourceCategoryPayload(BaseModel):
@@ -508,7 +620,7 @@ async def click_verification_button(conversation_id: int, request: Request) -> d
     if button_index >= len(buttons):
         return {"ok": False, "message": "按钮索引无效"}
     
-    # 3. 获取 Telegram 客户端并点击按钮
+    # 3. 获取 Telegram 客户端并执行按钮动作
     account_id = conversation["account_id"]
     group_link = str(conversation.get("group_link") or conversation.get("source_group_link") or "")
     risk = await _check_group_reply_risk(account_id, group_link)
@@ -520,53 +632,54 @@ async def click_verification_button(conversation_id: int, request: Request) -> d
         return {"ok": False, "message": "账号客户端未连接"}
     
     try:
-        from telethon.tl.functions.messages import GetBotCallbackAnswerRequest
-        
         button = buttons[button_index]
-        
-        await client(GetBotCallbackAnswerRequest(
-            peer=verification_data["chat_id"],
-            msg_id=int(verification_data["message_id"]),
-            data=button["data"]
-        ))
-        
-        # 4. 更新会话状态
+        button_type = str(button.get("type") or "")
+        action_hint = str(button.get("action_hint") or "")
+
+        if button_type == "url" and action_hint == "join_channel":
+            from telethon.tl.functions.channels import JoinChannelRequest
+            from telethon.tl.functions.messages import ImportChatInviteRequest
+
+            url = str(button.get("url") or "")
+            target = url.replace("https://t.me/", "").replace("http://t.me/", "").replace("t.me/", "").lstrip("@/").strip()
+            invite_hash = ""
+            if "+" in url:
+                invite_hash = url.rsplit("+", 1)[-1].strip("/")
+            elif "joinchat/" in url:
+                invite_hash = url.split("joinchat/", 1)[-1].strip("/")
+            if invite_hash:
+                try:
+                    await client(ImportChatInviteRequest(invite_hash))
+                except Exception as exc:
+                    if "ALREADY" not in str(exc).upper():
+                        raise
+            elif target:
+                try:
+                    await client(JoinChannelRequest(target))
+                except Exception as exc:
+                    if "ALREADY" not in str(exc).upper():
+                        raise
+            else:
+                return {"ok": False, "message": "URL 按钮缺少可加入的频道链接"}
+            action_text = f"已执行按钮：{button.get('text') or '加入频道'}"
+        elif button_type == "callback" or button.get("data"):
+            peer = await resolve_verification_peer(client, verification_data.get("chat_id"), group_link)
+            await click_verification_callback(client, peer, str(verification_data["message_id"]), button, group_link=group_link)
+            action_text = f"已点击按钮：{button.get('text') or '验证按钮'}"
+        else:
+            return {"ok": False, "message": "该按钮无法自动执行，请手动处理"}
+
+        # 4. 添加系统消息
         async with aiosqlite.connect(DB_PATH) as db:
             await db.execute(
-                "UPDATE conversations SET status = 'completed', reason = '人工完成验证', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                (conversation_id,)
-            )
-            
-            # 5. 添加系统消息
-            await db.execute(
                 "INSERT INTO conversation_messages(conversation_id, role, text) VALUES (?, 'system', ?)",
-                (conversation_id, f"✅ 已点击按钮：{button['text']}")
+                (conversation_id, f"✅ {action_text}")
             )
-            
-            # 6. 恢复任务绑定
-            await db.execute(
-                """
-                UPDATE task_runtime_bindings 
-                SET status = 'assigned', in_group = 1, exception_reason = '', updated_at = CURRENT_TIMESTAMP
-                WHERE task_id = ? AND group_link = ? AND account_id = ?
-                """,
-                (conversation["task_id"], conversation["group_link"], account_id)
-            )
-            
-            # 7. 记录验证成功
-            await db.execute(
-                """
-                UPDATE verification_records 
-                SET handled_by = 'manual', success = 1, completed_at = CURRENT_TIMESTAMP
-                WHERE task_id = ? AND account_id = ? AND group_link = ? AND success = 0
-                ORDER BY id DESC LIMIT 1
-                """,
-                (conversation["task_id"], account_id, conversation["group_link"])
-            )
-            
             await db.commit()
-        
-        return {"ok": True, "message": "验证已完成"}
+
+        if action_hint == "join_channel":
+            return {"ok": True, "message": "已加入频道，请继续点击确认验证按钮"}
+        return await finalize_manual_verification(conversation_id, action_text="人工完成验证")
         
     except Exception as exc:
         return {"ok": False, "message": f"点击按钮失败：{str(exc)}"}
@@ -616,6 +729,11 @@ async def answer_verification_text(conversation_id: int, request: Request) -> di
         return {"ok": False, "message": "账号客户端未连接"}
     
     try:
+        group_link = str(conversation.get("group_link") or conversation.get("source_group_link") or "")
+        risk = await _check_group_reply_risk(account_id, group_link)
+        if not risk.get("allow"):
+            return {"ok": False, "message": str(risk.get("reason") or "风控阻止"), "cooldown_seconds": int(risk.get("cooldown_seconds") or 0)}
+
         # 发送回答到群组
         await client.send_message(
             verification_data["chat_id"],
@@ -634,36 +752,9 @@ async def answer_verification_text(conversation_id: int, request: Request) -> di
             import asyncio
             await asyncio.sleep(2)
             
-            # 6. 更新会话状态
-            await db.execute(
-                "UPDATE conversations SET status = 'completed', reason = '人工完成验证', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                (conversation_id,)
-            )
-            
-            # 7. 恢复任务绑定
-            await db.execute(
-                """
-                UPDATE task_runtime_bindings 
-                SET status = 'assigned', in_group = 1, exception_reason = '', updated_at = CURRENT_TIMESTAMP
-                WHERE task_id = ? AND group_link = ? AND account_id = ?
-                """,
-                (conversation["task_id"], conversation["group_link"], account_id)
-            )
-            
-            # 8. 记录验证成功
-            await db.execute(
-                """
-                UPDATE verification_records 
-                SET handled_by = 'manual', success = 1, completed_at = CURRENT_TIMESTAMP
-                WHERE task_id = ? AND account_id = ? AND group_link = ? AND success = 0
-                ORDER BY id DESC LIMIT 1
-                """,
-                (conversation["task_id"], account_id, conversation["group_link"])
-            )
-            
             await db.commit()
-        
-        return {"ok": True, "message": "回答已发送"}
+
+        return await finalize_manual_verification(conversation_id, action_text="人工发送验证回答")
         
     except Exception as exc:
         return {"ok": False, "message": f"发送回答失败：{str(exc)}"}
@@ -715,6 +806,16 @@ async def remove_task(task_id: int) -> dict:
 @router.post("/tasks/{task_id}/status")
 async def change_task_status(task_id: int, payload: TaskStatusPayload) -> dict:
     return await set_task_status(task_id, payload.status)
+
+
+@router.post("/tasks/{task_id}/proxy-warmup")
+async def warmup_task_proxies(task_id: int) -> dict:
+    return await warmup_task_subscription_proxies(task_id)
+
+
+@router.get("/tasks/{task_id}/proxy-preflight")
+async def check_task_proxy_preflight(task_id: int) -> dict:
+    return await check_task_account_proxy_preflight(task_id)
 
 
 @router.post("/tasks/preview-first-replies")
@@ -802,6 +903,53 @@ async def update_tg_resources_category(payload: TgResourceBulkCategoryPayload) -
     return await bulk_update_tg_resource_category(payload.resource_ids, payload.category_id)
 
 
+@router.post("/tg-resources/batch-ai-classify")
+async def batch_ai_classify_tg_resources(payload: TgResourceAiClassifyPayload) -> dict:
+    resources = await fetch_tg_resources_by_ids(payload.resource_ids)
+    if not payload.overwrite:
+        resources = [item for item in resources if not str(item.get("ai_suggested_category_name") or "").strip()]
+    if not resources:
+        return {"ok": True, "total": 0, "classified": 0, "results": []}
+    groups = [
+        {
+            "id": int(item.get("id") or 0),
+            "title": str(item.get("title") or item.get("username") or item.get("display_link") or item.get("link") or ""),
+            "description": str(item.get("description") or ""),
+        }
+        for item in resources
+    ]
+    try:
+        ai_results = await classify_groups_by_name_batch(groups)
+        save_result = await save_tg_resource_ai_classification_suggestions(ai_results)
+        updated = await fetch_tg_resources_by_ids([int(item.get("id") or 0) for item in resources])
+        by_id = {int(item.get("id") or 0): item for item in updated}
+        results = []
+        for result in ai_results:
+            row = by_id.get(int(result.get("id") or 0), {})
+            results.append({
+                "id": result.get("id"),
+                "title": row.get("title") or row.get("display_link") or row.get("link") or "",
+                "current_category": row.get("category_name") or "未分类",
+                "ai_suggested_category": result.get("category") or "可疑",
+                "reason": result.get("reason") or "",
+            })
+        return {"ok": True, "total": len(resources), "classified": int(save_result.get("updated") or len(ai_results)), "results": results}
+    except AiQuotaError as exc:
+        return {"ok": False, "license_blocked": True, "message": str(exc), "ai_usage": exc.ai_usage}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "message": str(exc).strip() or "AI分类失败"}
+
+
+@router.post("/tg-resources/apply-ai-classifications")
+async def apply_tg_resources_ai_classifications(payload: TgResourceBulkApplyAiPayload) -> dict:
+    return await apply_tg_resource_ai_classification_suggestions(payload.resource_ids, payload.category_mapping)
+
+
+@router.post("/tg-resources/clear-ai-classifications")
+async def clear_tg_resources_ai_classifications(payload: TgResourceBulkDeletePayload) -> dict:
+    return await clear_tg_resource_ai_classification_suggestions(payload.resource_ids)
+
+
 @router.post("/tg-resources/bulk-import")
 async def import_tg_resources(payload: TgResourceBulkImportPayload) -> dict:
     return await bulk_import_tg_resources(payload.model_dump())
@@ -810,6 +958,16 @@ async def import_tg_resources(payload: TgResourceBulkImportPayload) -> dict:
 @router.post("/tg-resources/{resource_id}/refresh")
 async def refresh_tg_resource_row(resource_id: int, payload: TgResourceRefreshPayload) -> dict:
     return await refresh_tg_resource(resource_id, payload.account_ids)
+
+
+@router.post("/tg-resources/{resource_id}/collect-preview-group-links")
+async def collect_tg_resource_preview_group_links(resource_id: int, payload: TgResourceCollectPreviewLinksPayload) -> dict:
+    return await collect_group_links_from_tg_resource_preview(resource_id, payload.force)
+
+
+@router.post("/tg-resources/bulk-collect-preview-group-links")
+async def bulk_collect_tg_resource_preview_group_links(payload: TgResourceBulkCollectPreviewLinksPayload) -> dict:
+    return await bulk_collect_group_links_from_tg_resource_previews(payload.resource_ids, payload.force)
 
 
 @router.get("/tg-resources/{resource_id}/usage")
@@ -971,6 +1129,16 @@ async def assign_accounts_proxy(payload: AccountBatchAssignProxyPayload) -> dict
     return await bulk_assign_account_proxies(payload.account_ids, payload.source_type)
 
 
+@router.post("/accounts/bulk-two-step-password")
+async def set_accounts_two_step_password(payload: AccountBatchTwoStepPasswordPayload) -> dict:
+    return await bulk_set_account_two_step_passwords(payload.account_ids, payload.password, payload.current_password)
+
+
+@router.post("/accounts/bulk-validate")
+async def validate_accounts(payload: AccountBatchValidatePayload) -> dict:
+    return await bulk_validate_accounts(payload.account_ids)
+
+
 @router.post("/accounts/{account_id}/online")
 async def toggle_account_online(account_id: int, payload: AccountOnlinePayload) -> dict:
     return await set_account_online(account_id, payload.online)
@@ -996,9 +1164,31 @@ async def edit_account_profile(account_id: int, payload: AccountProfilePayload) 
     return await update_account_profile(account_id, payload.model_dump())
 
 
+@router.post("/accounts/{account_id}/two-step-password")
+async def edit_account_two_step_password(account_id: int, payload: AccountTwoStepPasswordPayload) -> dict:
+    return await set_account_two_step_password(account_id, payload.password, payload.current_password)
+
+
 @router.post("/accounts/{account_id}/validate")
 async def check_account(account_id: int) -> dict:
     return await validate_account(account_id)
+
+
+@router.post("/local-images/list")
+async def list_local_images(payload: LocalImageDirectoryPayload) -> dict:
+    directory = Path(payload.directory).expanduser()
+    if not directory.exists() or not directory.is_dir():
+        return {"ok": False, "items": [], "total": 0, "message": "头像目录不存在"}
+    allowed = {".jpg", ".jpeg", ".png", ".webp"}
+    items = []
+    for path in sorted((item for item in directory.iterdir() if item.is_file() and item.suffix.lower() in allowed), key=lambda item: item.name.lower()):
+        try:
+            mime = "image/png" if path.suffix.lower() == ".png" else "image/webp" if path.suffix.lower() == ".webp" else "image/jpeg"
+            data_url = f"data:{mime};base64,{base64.b64encode(path.read_bytes()).decode('ascii')}"
+            items.append({"name": path.name, "path": str(path), "data_url": data_url})
+        except OSError:
+            continue
+    return {"ok": True, "items": items, "total": len(items), "message": f"已读取 {len(items)} 张头像图片"}
 
 
 @router.post("/accounts/import-sessions")
@@ -1286,8 +1476,10 @@ async def list_customers(
     source_task_id: int | None = None,
     date_from: str = "",
     date_to: str = "",
+    can_message: bool | None = None,
+    can_invite: bool | None = None,
 ) -> dict:
-    return await fetch_customers(page=page, page_size=page_size, search=search, status=status, tag=tag, source=source, source_task_id=source_task_id, date_from=date_from, date_to=date_to)
+    return await fetch_customers(page=page, page_size=page_size, search=search, status=status, tag=tag, source=source, source_task_id=source_task_id, date_from=date_from, date_to=date_to, can_message=can_message, can_invite=can_invite)
 
 
 @router.get("/customers/stats")
@@ -1340,6 +1532,8 @@ async def list_contacts(
     language_code: str = "",
     min_message_count: int = 0,
     has_username: bool | None = None,
+    can_message: bool | None = None,
+    can_invite: bool | None = None,
 ) -> dict:
     return await fetch_contacts(
         page=page,
@@ -1351,6 +1545,8 @@ async def list_contacts(
         language_code=language_code,
         min_message_count=min_message_count,
         has_username=has_username,
+        can_message=can_message,
+        can_invite=can_invite,
     )
 
 
@@ -1423,3 +1619,424 @@ async def license_refresh() -> dict:
 @router.post("/license/deactivate")
 async def license_deactivate() -> dict:
     return await deactivate_license_state()
+
+
+# ============================================================================
+# Bulk Invite Task Routes
+# ============================================================================
+
+
+@router.post("/tasks/bulk-invite")
+async def create_bulk_invite_task_route(payload: BulkInviteTaskPayload) -> dict:
+    """创建批量邀请建群任务"""
+    next_status = payload.status or "draft"
+    return await create_bulk_invite_task(payload.model_dump(), next_status)
+
+
+@router.put("/tasks/bulk-invite/{task_id}")
+async def update_bulk_invite_task_route(task_id: int, payload: BulkInviteTaskPayload) -> dict:
+    """更新批量邀请建群任务"""
+    next_status = payload.status or "draft"
+    return await update_bulk_invite_task(task_id, payload.model_dump(), next_status)
+
+
+@router.get("/tasks/bulk-invite/{task_id}/contacts")
+async def get_bulk_invite_contacts(task_id: int, page: int = 1, page_size: int = 100, status: str = "") -> dict:
+    """获取批量邀请任务联系人列表"""
+    return await fetch_bulk_invite_contacts(task_id, status, page, page_size)
+
+
+class BulkInviteContactsAppendPayload(BaseModel):
+    contact_list: list[str] = []
+    contacts: list[dict] = []
+
+
+class BulkInviteContactsImportFilterPayload(BaseModel):
+    source: str = "contacts"
+    search: str = ""
+    replace_existing: bool = False
+
+
+class BulkInviteContactsDeletePayload(BaseModel):
+    contact_ids: list[int] = []
+    clear_all: bool = False
+
+
+@router.post("/tasks/bulk-invite/{task_id}/contacts")
+async def append_bulk_invite_contacts_route(task_id: int, payload: BulkInviteContactsAppendPayload) -> dict:
+    """追加批量邀请联系人"""
+    return await append_bulk_invite_contacts(task_id, payload.model_dump())
+
+
+@router.post("/tasks/bulk-invite/{task_id}/contacts/import-filter")
+async def import_bulk_invite_contacts_by_filter_route(task_id: int, payload: BulkInviteContactsImportFilterPayload) -> dict:
+    """按联系人库筛选条件在后端直接导入批量邀请联系人。"""
+    return await import_bulk_invite_contacts_by_filter(task_id, payload.model_dump())
+
+
+@router.delete("/tasks/bulk-invite/{task_id}/contacts")
+async def delete_bulk_invite_contacts_route(task_id: int, payload: BulkInviteContactsDeletePayload) -> dict:
+    """删除批量邀请联系人"""
+    return await delete_bulk_invite_contacts(task_id, payload.contact_ids, clear_all=payload.clear_all)
+
+
+@router.get("/tasks/bulk-invite/{task_id}")
+async def get_bulk_invite_task_detail(task_id: int) -> dict:
+    """获取批量邀请任务完整详情"""
+    return await fetch_bulk_invite_task_detail(task_id)
+
+
+@router.get("/tasks/bulk-invite/{task_id}/progress")
+async def get_bulk_invite_progress(task_id: int) -> dict:
+    """获取批量邀请任务进度"""
+    return await fetch_bulk_invite_records_summary(task_id)
+
+
+@router.post("/tasks/bulk-invite/{task_id}/prepare")
+async def prepare_bulk_invite_task(task_id: int) -> dict:
+    """准备批量邀请任务：分配联系人到账号"""
+    return await prepare_bulk_invite_assignments(task_id)
+
+
+@router.post("/tasks/bulk-invite/{task_id}/prepare-accounts")
+async def prepare_bulk_invite_task_accounts(task_id: int) -> dict:
+    """按任务配置准备执行账号入群和管理员邀请权限"""
+    return await prepare_bulk_invite_accounts(task_id)
+
+
+@router.post("/tasks/bulk-invite/{task_id}/retry-failed")
+async def retry_bulk_invite_failed(task_id: int) -> dict:
+    """重试失败的联系人"""
+    return await retry_bulk_invite_failed_contacts(task_id)
+
+
+@router.post("/tasks/bulk-invite/{task_id}/repair-unresolved")
+async def repair_bulk_invite_unresolved(task_id: int) -> dict:
+    """回填无法解析的联系人并重置为待邀请"""
+    return await repair_bulk_invite_unresolved_contacts(task_id, reset_to_pending=True)
+
+
+@router.post("/tasks/bulk-invite/{task_id}/rebalance")
+async def rebalance_bulk_invite(task_id: int) -> dict:
+    """重新分配未完成的联系人"""
+    return await rebalance_bulk_invite_assignments(task_id)
+
+
+@router.post("/tasks/bulk-invite/{task_id}/reset-account-states")
+async def reset_bulk_invite_accounts(task_id: int) -> dict:
+    """重置冷却中和限流中的执行账号状态"""
+    return await reset_bulk_invite_account_states(task_id)
+
+
+@router.post("/tasks/bulk-invite/{task_id}/setup-admins")
+async def setup_bulk_invite_task_admins(task_id: int) -> dict:
+    """设置执行账号为群管理员（仅邀请权限）"""
+    return await setup_bulk_invite_admins(task_id)
+
+
+# ==================== Account Nurture Task APIs ====================
+
+class AccountNurtureTaskPayload(BaseModel):
+    """养号任务配置"""
+    name: str
+    description: str = ""
+    account_group_ids: list[int] = []
+    group_links: list[str] = []
+    nurture_strategy: str = "moderate"
+    nurture_online_batch_size: int = 20
+    nurture_rotation_interval_minutes: int = 60
+    nurture_online_duration_minutes: int = 45
+    nurture_actions_config: dict = {}
+    status: str = "draft"
+
+
+@router.post("/tasks/nurture")
+async def create_nurture_task(payload: AccountNurtureTaskPayload) -> dict:
+    """创建养号任务"""
+    import json
+    
+    # 从账号组展开获取账号列表
+    account_ids = []
+    if payload.account_group_ids:
+        async with aiosqlite.connect(DB_PATH) as db:
+            db.row_factory = aiosqlite.Row
+            for group_id in payload.account_group_ids:
+                cursor = await db.execute(
+                    "SELECT id FROM accounts WHERE group_id = ?",
+                    (group_id,)
+                )
+                rows = await cursor.fetchall()
+                account_ids.extend([row['id'] for row in rows])
+                await cursor.close()
+    
+    # 创建任务
+    task_data = {
+        "name": payload.name,
+        "category": "account_nurture",
+        "behavior_mode": "account_nurture",
+        "description": payload.description,
+        "account_group_ids": json.dumps(payload.account_group_ids),
+        "account_ids": account_ids,
+        "group_links": payload.group_links,
+        "nurture_strategy": payload.nurture_strategy,
+        "nurture_online_batch_size": payload.nurture_online_batch_size,
+        "nurture_rotation_interval_minutes": payload.nurture_rotation_interval_minutes,
+        "nurture_online_duration_minutes": payload.nurture_online_duration_minutes,
+        "nurture_actions_config": json.dumps(payload.nurture_actions_config),
+        "status": payload.status,
+    }
+    
+    return await create_task(task_data)
+
+
+@router.put("/tasks/nurture/{task_id}")
+async def update_nurture_task(task_id: int, payload: AccountNurtureTaskPayload) -> dict:
+    """更新养号任务"""
+    import json
+    
+    # 从账号组展开获取账号列表
+    account_ids = []
+    if payload.account_group_ids:
+        async with aiosqlite.connect(DB_PATH) as db:
+            db.row_factory = aiosqlite.Row
+            for group_id in payload.account_group_ids:
+                cursor = await db.execute(
+                    "SELECT id FROM accounts WHERE group_id = ?",
+                    (group_id,)
+                )
+                rows = await cursor.fetchall()
+                account_ids.extend([row['id'] for row in rows])
+                await cursor.close()
+    
+    # 更新任务
+    task_data = {
+        "name": payload.name,
+        "category": "account_nurture",
+        "behavior_mode": "account_nurture",
+        "description": payload.description,
+        "account_group_ids": json.dumps(payload.account_group_ids),
+        "account_ids": account_ids,
+        "group_links": payload.group_links,
+        "nurture_strategy": payload.nurture_strategy,
+        "nurture_online_batch_size": payload.nurture_online_batch_size,
+        "nurture_rotation_interval_minutes": payload.nurture_rotation_interval_minutes,
+        "nurture_online_duration_minutes": payload.nurture_online_duration_minutes,
+        "nurture_actions_config": json.dumps(payload.nurture_actions_config),
+        "status": payload.status,
+    }
+    
+    return await update_task(task_id, task_data)
+
+
+@router.get("/tasks/nurture/{task_id}/status")
+async def get_nurture_task_status(task_id: int) -> dict:
+    """获取养号任务状态"""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        
+        # 获取任务基本信息
+        cursor = await db.execute(
+            """
+            SELECT id, name, status, account_ids, group_links,
+                   nurture_online_batch_size, nurture_rotation_interval_minutes
+            FROM tasks
+            WHERE id = ? AND category = 'account_nurture'
+            """,
+            (task_id,)
+        )
+        task_row = await cursor.fetchone()
+        await cursor.close()
+        
+        if not task_row:
+            return {"ok": False, "message": "任务不存在"}
+        
+        task = dict(task_row)
+        
+        # 获取运行时统计
+        cursor = await db.execute(
+            """
+            SELECT 
+                COUNT(*) as total_accounts,
+                SUM(CASE WHEN status = 'online' OR (next_rotation_at IS NOT NULL AND status = 'done') THEN 1 ELSE 0 END) as online_accounts,
+                SUM(CASE WHEN status IN ('done', 'error') OR actions_performed > 0 THEN 1 ELSE 0 END) as completed_accounts,
+                COALESCE(MAX(batch_index) + 1, 0) as total_rounds,
+                MIN(CASE WHEN status = 'online' OR (next_rotation_at IS NOT NULL AND status = 'done') THEN batch_index END) as current_round_index,
+                MIN(next_rotation_at) as next_rotation_at
+            FROM account_nurture_runtime
+            WHERE task_id = ?
+            """,
+            (task_id,)
+        )
+        stats_row = await cursor.fetchone()
+        await cursor.close()
+        
+        # 获取行为统计
+        cursor = await db.execute(
+            """
+            SELECT 
+                COUNT(*) as total_actions,
+                SUM(CASE WHEN success = 1 THEN 1 ELSE 0 END) as success_actions,
+                SUM(CASE WHEN action_type = 'send_message_to_group' THEN 1 ELSE 0 END) as messages_sent,
+                SUM(CASE WHEN action_type = 'react' THEN 1 ELSE 0 END) as reactions_made,
+                SUM(CASE WHEN action_type = 'join_group' THEN 1 ELSE 0 END) as groups_joined
+            FROM account_nurture_actions
+            WHERE task_id = ?
+            """,
+            (task_id,)
+        )
+        actions_row = await cursor.fetchone()
+        await cursor.close()
+        
+        # 获取在线账号列表
+        cursor = await db.execute(
+            """
+            SELECT r.account_id, a.phone, r.status, r.actions_performed,
+                   COALESCE(r.online_at, r.updated_at) AS online_at,
+                   r.next_rotation_at,
+                   r.last_action_at,
+                   last_action.action_type AS last_action_type,
+                   last_action.success AS last_action_success,
+                   last_action.error_message AS last_action_error
+            FROM account_nurture_runtime r
+            LEFT JOIN accounts a ON a.id = r.account_id
+            LEFT JOIN account_nurture_actions last_action ON last_action.id = (
+                SELECT id
+                FROM account_nurture_actions
+                WHERE task_id = r.task_id AND account_id = r.account_id
+                ORDER BY created_at DESC, id DESC
+                LIMIT 1
+            )
+            WHERE r.task_id = ? AND (r.status = 'online' OR (r.next_rotation_at IS NOT NULL AND r.status = 'done'))
+            ORDER BY COALESCE(r.online_at, r.updated_at) DESC
+            LIMIT 50
+            """,
+            (task_id,)
+        )
+        online_accounts = [dict(row) for row in await cursor.fetchall()]
+        await cursor.close()
+        online_count = len(online_accounts)
+        next_rotation_at = stats_row['next_rotation_at'] if stats_row else None
+        if not next_rotation_at:
+            rotation_candidates = [item.get('next_rotation_at') for item in online_accounts if item.get('next_rotation_at')]
+            next_rotation_at = min(rotation_candidates) if rotation_candidates else None
+        
+        return {
+            "ok": True,
+            "task": {
+                "id": task['id'],
+                "name": task['name'],
+                "status": task['status'],
+                "online_accounts": online_count,
+                "next_rotation_at": next_rotation_at,
+            },
+            "stats": {
+                "total_accounts": stats_row['total_accounts'] if stats_row else 0,
+                "online_accounts": online_count,
+                "completed_accounts": stats_row['completed_accounts'] if stats_row else 0,
+                "current_round": int(stats_row['current_round_index']) + 1 if stats_row and stats_row['current_round_index'] is not None else 0,
+                "total_rounds": int(stats_row['total_rounds'] or 0) if stats_row else 0,
+                "next_rotation_at": next_rotation_at,
+                "total_actions": actions_row['total_actions'] if actions_row else 0,
+                "messages_sent": actions_row['messages_sent'] if actions_row else 0,
+                "reactions_made": actions_row['reactions_made'] if actions_row else 0,
+                "groups_joined": actions_row['groups_joined'] if actions_row else 0,
+                "errors": actions_row['total_actions'] - actions_row['success_actions'] if actions_row else 0,
+            },
+            "online_accounts": online_accounts,
+        }
+
+
+@router.get("/tasks/nurture/{task_id}/actions")
+async def get_nurture_task_actions(task_id: int, limit: int = 50) -> dict:
+    """获取养号行为日志"""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            """
+            SELECT a.id, a.account_id, acc.phone, a.group_link, a.action_type,
+                   a.action_detail, a.success, a.error_message, a.created_at
+            FROM account_nurture_actions a
+            LEFT JOIN accounts acc ON acc.id = a.account_id
+            WHERE a.task_id = ?
+            ORDER BY a.created_at DESC
+            LIMIT ?
+            """,
+            (task_id, limit)
+        )
+        items = [dict(row) for row in await cursor.fetchall()]
+        await cursor.close()
+        
+        return {"ok": True, "items": items}
+
+
+class NurtureGroupsPayload(BaseModel):
+    """动态管理群组"""
+    group_links: list[str]
+
+
+@router.post("/tasks/nurture/{task_id}/groups/add")
+async def add_nurture_groups(task_id: int, payload: NurtureGroupsPayload) -> dict:
+    """动态添加目标群组"""
+    import json
+    
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        
+        # 获取当前群组列表
+        cursor = await db.execute(
+            "SELECT group_links FROM tasks WHERE id = ?",
+            (task_id,)
+        )
+        row = await cursor.fetchone()
+        await cursor.close()
+        
+        if not row:
+            return {"ok": False, "message": "任务不存在"}
+        
+        current_groups = json.loads(row['group_links'] or '[]')
+        
+        # 添加新群组（去重）
+        new_groups = list(set(current_groups + payload.group_links))
+        
+        # 更新数据库
+        await db.execute(
+            "UPDATE tasks SET group_links = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (json.dumps(new_groups), task_id)
+        )
+        await db.commit()
+        
+        return {"ok": True, "message": f"已添加 {len(payload.group_links)} 个群组"}
+
+
+@router.post("/tasks/nurture/{task_id}/groups/remove")
+async def remove_nurture_groups(task_id: int, payload: NurtureGroupsPayload) -> dict:
+    """动态移除目标群组"""
+    import json
+    
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        
+        # 获取当前群组列表
+        cursor = await db.execute(
+            "SELECT group_links FROM tasks WHERE id = ?",
+            (task_id,)
+        )
+        row = await cursor.fetchone()
+        await cursor.close()
+        
+        if not row:
+            return {"ok": False, "message": "任务不存在"}
+        
+        current_groups = json.loads(row['group_links'] or '[]')
+        
+        # 移除指定群组
+        new_groups = [g for g in current_groups if g not in payload.group_links]
+        
+        # 更新数据库
+        await db.execute(
+            "UPDATE tasks SET group_links = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (json.dumps(new_groups), task_id)
+        )
+        await db.commit()
+        
+        return {"ok": True, "message": f"已移除 {len(payload.group_links)} 个群组"}

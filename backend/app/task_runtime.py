@@ -23,6 +23,7 @@ from app.db import _check_account_risk
 from app.db import _ensure_account_runtime_ready
 from app.db import auto_ingest_task_message_group_links
 from app.db import check_can_start_task
+from app.db import check_task_account_runtime_conflicts
 from app.db import collect_customer
 from app.db import connect_account
 from app.db import extract_tg_group_links
@@ -32,6 +33,8 @@ from app.db import fetch_knowledge_bases
 from app.db import fetch_license_quota
 from app.db import inspect_group_send_permission
 from app.db import mark_tg_resource_availability
+from app.db import update_customer_library_feedback
+from app.db import warmup_task_subscription_proxies
 from app.send_error_analyzer import analyze_send_error
 from app.send_error_analyzer import (
     CATEGORY_PENDING_APPROVAL,
@@ -44,7 +47,23 @@ from app.send_error_analyzer import (
 )
 from app.db import fetch_settings
 from app import license_state as _license_module
+from app.group_verification_runtime import GroupVerificationRequest
+from app.group_verification_runtime import handle_group_verification
 from app.presence_runtime import get_presence_runtime
+
+
+async def _connect_runtime_db() -> aiosqlite.Connection:
+    db = await aiosqlite.connect(DB_PATH, timeout=30.0)
+    await db.execute("PRAGMA busy_timeout=30000")
+    return db
+
+
+def _is_database_locked_error(exc: Exception) -> bool:
+    return "database is locked" in str(exc).lower()
+
+
+async def _sleep_for_db_retry(attempt: int) -> None:
+    await asyncio.sleep(min(2.0, 0.15 * (attempt + 1)))
 
 
 def _split_lines(text: str) -> list[str]:
@@ -131,6 +150,18 @@ def _parse_floodwait_seconds(error_text: str) -> int:
 def _is_non_retryable_peer_error(error_text: str) -> bool:
     normalized = (error_text or "").lower()
     return "invalid peer" in normalized or "bots cannot start conversations" in normalized or "you can't write in this chat" in normalized
+
+
+def _is_dm_target_restricted_error(error_text: str) -> bool:
+    normalized = (error_text or "").lower()
+    upper = (error_text or "").upper()
+    target_markers = (
+        "you can't write in this chat",
+        "USER_PRIVACY_RESTRICTED",
+        "USER_IS_BLOCKED",
+        "USER_NOT_MUTUAL_CONTACT",
+    )
+    return any(marker.lower() in normalized or marker in upper for marker in target_markers)
 
 
 class PendingApprovalError(Exception):
@@ -289,7 +320,7 @@ async def _set_task_status_row(task_id: int, status: str, *, started: bool = Fal
 
 async def _reset_running_tasks_to_paused() -> None:
     async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute("UPDATE tasks SET status = 'paused', updated_at = CURRENT_TIMESTAMP WHERE status = 'running'")
+        await db.execute("UPDATE tasks SET status = 'paused', updated_at = CURRENT_TIMESTAMP WHERE status IN ('running', 'stopping')")
         await db.execute(
             "UPDATE task_runtime_bindings SET status = 'assigned', in_group = 0, updated_at = CURRENT_TIMESTAMP WHERE status = 'monitoring'"
         )
@@ -460,9 +491,18 @@ async def _update_conversation_account(conversation_id: int, account_id: int, *,
 
 
 async def _log_event(level: str, event_type: str, message: str, details: dict[str, Any] | None = None) -> None:
-    async with aiosqlite.connect(DB_PATH) as db:
-        await _append_event_log(db, level=level, event_type=event_type, message=message, details=details or {})
-        await db.commit()
+    for attempt in range(3):
+        db = await _connect_runtime_db()
+        try:
+            await _append_event_log(db, level=level, event_type=event_type, message=message, details=details or {})
+            await db.commit()
+            return
+        except Exception as exc:
+            if not _is_database_locked_error(exc) or attempt >= 2:
+                raise
+            await _sleep_for_db_retry(attempt)
+        finally:
+            await db.close()
 
 
 async def _create_conversation(
@@ -592,68 +632,90 @@ async def _enqueue_dm(conversation_id: int, account_id: int, text: str, kind: st
 
 
 async def _claim_pending_dms(limit: int = 20) -> list[dict[str, Any]]:
-    db = await aiosqlite.connect(DB_PATH)
-    db.row_factory = aiosqlite.Row
-    try:
-        await db.execute("BEGIN IMMEDIATE")
-        cursor = await db.execute(
-            "SELECT id FROM dm_queue WHERE status = 'pending' AND scheduled_at <= CURRENT_TIMESTAMP ORDER BY scheduled_at ASC LIMIT ?",
-            (limit,),
-        )
-        ids = [int(row[0]) for row in await cursor.fetchall()]
-        await cursor.close()
-        if not ids:
+    for attempt in range(5):
+        db = await _connect_runtime_db()
+        db.row_factory = aiosqlite.Row
+        try:
+            await db.execute("BEGIN IMMEDIATE")
+            cursor = await db.execute(
+                "SELECT id FROM dm_queue WHERE status = 'pending' AND scheduled_at <= CURRENT_TIMESTAMP ORDER BY scheduled_at ASC LIMIT ?",
+                (limit,),
+            )
+            ids = [int(row[0]) for row in await cursor.fetchall()]
+            await cursor.close()
+            if not ids:
+                await db.commit()
+                return []
+            placeholders = ",".join("?" for _ in ids)
+            await db.execute(
+                f"UPDATE dm_queue SET status = 'sending' WHERE status = 'pending' AND id IN ({placeholders})",
+                tuple(ids),
+            )
+            cursor = await db.execute(
+                f"""
+                SELECT q.id, q.conversation_id, q.account_id, q.text, q.kind, q.attempts,
+                       c.target_user_id, c.target_access_hash, c.target_username, c.target_display_name, c.reply_mode, c.task_id
+                FROM dm_queue q
+                JOIN conversations c ON c.id = q.conversation_id
+                WHERE q.id IN ({placeholders})
+                ORDER BY q.id ASC
+                """,
+                tuple(ids),
+            )
+            rows = await cursor.fetchall()
+            await cursor.close()
             await db.commit()
-            return []
-        placeholders = ",".join("?" for _ in ids)
-        await db.execute(
-            f"UPDATE dm_queue SET status = 'sending' WHERE status = 'pending' AND id IN ({placeholders})",
-            tuple(ids),
-        )
-        cursor = await db.execute(
-            f"""
-            SELECT q.id, q.conversation_id, q.account_id, q.text, q.kind, q.attempts,
-                   c.target_user_id, c.target_access_hash, c.target_username, c.target_display_name, c.reply_mode, c.task_id
-            FROM dm_queue q
-            JOIN conversations c ON c.id = q.conversation_id
-            WHERE q.id IN ({placeholders})
-            ORDER BY q.id ASC
-            """,
-            tuple(ids),
-        )
-        rows = await cursor.fetchall()
-        await cursor.close()
-        await db.commit()
-        return [dict(row) for row in rows]
-    except Exception:
-        await db.rollback()
-        raise
-    finally:
-        await db.close()
+            return [dict(row) for row in rows]
+        except Exception as exc:
+            await db.rollback()
+            if not _is_database_locked_error(exc) or attempt >= 4:
+                raise
+            await _sleep_for_db_retry(attempt)
+        finally:
+            await db.close()
+    return []
 
 
 async def _update_dm_status(dm_id: int, status: str, error_message: str = "") -> None:
-    async with aiosqlite.connect(DB_PATH) as db:
-        if status == "sent":
-            await db.execute(
-                "UPDATE dm_queue SET status = ?, attempts = attempts + 1, error_message = ?, sent_at = CURRENT_TIMESTAMP WHERE id = ?",
-                (status, error_message[:500], dm_id),
-            )
-        else:
-            await db.execute(
-                "UPDATE dm_queue SET status = ?, attempts = attempts + 1, error_message = ? WHERE id = ?",
-                (status, error_message[:500], dm_id),
-            )
-        await db.commit()
+    for attempt in range(3):
+        db = await _connect_runtime_db()
+        try:
+            if status == "sent":
+                await db.execute(
+                    "UPDATE dm_queue SET status = ?, attempts = attempts + 1, error_message = ?, sent_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    (status, error_message[:500], dm_id),
+                )
+            else:
+                await db.execute(
+                    "UPDATE dm_queue SET status = ?, attempts = attempts + 1, error_message = ? WHERE id = ?",
+                    (status, error_message[:500], dm_id),
+                )
+            await db.commit()
+            return
+        except Exception as exc:
+            if not _is_database_locked_error(exc) or attempt >= 2:
+                raise
+            await _sleep_for_db_retry(attempt)
+        finally:
+            await db.close()
 
 
 async def _release_dm(dm_id: int, error_message: str, delay_seconds: int = 60) -> None:
-    async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute(
-            "UPDATE dm_queue SET status = 'pending', error_message = ?, scheduled_at = datetime('now', ?) WHERE id = ?",
-            (error_message[:500], f"+{max(1, int(delay_seconds))} seconds", dm_id),
-        )
-        await db.commit()
+    for attempt in range(3):
+        db = await _connect_runtime_db()
+        try:
+            await db.execute(
+                "UPDATE dm_queue SET status = 'pending', error_message = ?, scheduled_at = datetime('now', ?) WHERE id = ?",
+                (error_message[:500], f"+{max(1, int(delay_seconds))} seconds", dm_id),
+            )
+            await db.commit()
+            return
+        except Exception as exc:
+            if not _is_database_locked_error(exc) or attempt >= 2:
+                raise
+            await _sleep_for_db_retry(attempt)
+        finally:
+            await db.close()
 
 
 async def _find_forward_record(task_id: int, target_name: str, message_id: str) -> int | None:
@@ -2264,7 +2326,12 @@ class GroupMessageTaskWorker:
             await _update_binding(self.task_id, group["group_link"], account_id, status="sent", in_group=True)
             if int(config.get("enable_dm_reply") or 0):
                 await self.manager.pm_listener.register_account(account_id)
-            await _log_event("info", "group_message_send_success", f"群发任务 {task.get('name') or self.task_id} 发送成功：{group['group_name']}", {"task_id": self.task_id, "record_id": record_id, "account_id": account_id, "group_link": group["group_link"]})
+            await _log_event(
+                "info",
+                "group_message_send_success",
+                f"群发任务 {task.get('name') or self.task_id} 发送成功：{group['group_name']}，内容：{text[:120]}",
+                {"task_id": self.task_id, "record_id": record_id, "account_id": account_id, "group_link": group["group_link"], "message_text": text[:1000]},
+            )
         except Exception as exc:
             await self._handle_send_failure(config, record_id, account_id, str(exc).strip() or type(exc).__name__, group=group)
 
@@ -2298,6 +2365,27 @@ class GroupMessageTaskWorker:
                 entity = await TaskWorker(self.task_id, self.manager)._join_group(client, target)
                 await _record_action(account_id, "join")
                 await _update_binding(self.task_id, group["group_link"], account_id, status="in_group", in_group=True)
+                verification = await handle_group_verification(
+                    GroupVerificationRequest(
+                        task_id=self.task_id,
+                        account_id=account_id,
+                        group_link=group["group_link"],
+                        entity=entity,
+                        client=client,
+                        source="group_message",
+                    )
+                )
+                if not verification.can_continue:
+                    reason = verification.reason or "群验证需要人工处理"
+                    await self._update_latest_record_for_group(group["group_link"], account_id, "skipped", reason)
+                    await _update_binding(self.task_id, group["group_link"], account_id, status="paused" if verification.needs_manual else "exception", in_group=True, reason=reason)
+                    await _log_event(
+                        "warning" if verification.needs_manual else "error",
+                        "group_message_verification_blocked",
+                        f"群发任务 {self.task_id} 在 {group['group_name']} 验证未完成：{reason}",
+                        {"task_id": self.task_id, "account_id": account_id, "group_link": group["group_link"], "verification_status": verification.status, "conversation_id": verification.conversation_id},
+                    )
+                    return None
                 return entity
             entity = await client.get_entity(target)
             await _update_binding(self.task_id, group["group_link"], account_id, status="in_group", in_group=True)
@@ -2808,6 +2896,17 @@ class ActiveUserCollectWorker:
         groups = self._parse_groups(task)
         account_ids = self._parse_account_ids(task)
         
+        collection_mode = str(config.get("collection_mode", "activity"))
+        
+        if collection_mode == "last_seen":
+            # 按最近上线时间采集
+            await self._collect_by_last_seen(task, config, groups, account_ids)
+        else:
+            # 按活跃度采集（原有逻辑）
+            await self._collect_by_activity(task, config, groups, account_ids)
+    
+    async def _collect_by_activity(self, task: dict, config: dict, groups: list, account_ids: list) -> None:
+        """按活跃度采集（原有逻辑）"""
         lookback_hours = int(config.get("lookback_hours", 24))
         min_messages = int(config.get("min_messages", 3))
         max_users_per_group = int(config.get("max_users_per_group_per_run", 200))
@@ -2828,6 +2927,29 @@ class ActiveUserCollectWorker:
             
             try:
                 await self._scan_group(task, config, group_link, account_id, cutoff_time, min_messages, max_users_per_group, remaining_total)
+            except Exception as exc:
+                await _log_event("warning", "active_user_collect_group_error", f"任务 {self.task_id} 扫描群 {group_link} 失败: {exc}", {"task_id": self.task_id, "group_link": group_link, "error": str(exc)})
+    
+    async def _collect_by_last_seen(self, task: dict, config: dict, groups: list, account_ids: list) -> None:
+        """按最近上线时间采集"""
+        last_seen_hours = int(config.get("last_seen_within_hours", 24))
+        max_users_per_group = int(config.get("max_users_per_group_per_run", 200))
+        max_users_total = int(config.get("max_users_total") or 0)
+        
+        cutoff_time = datetime.now(timezone.utc) - timedelta(hours=last_seen_hours)
+        
+        for group in groups:
+            if self.status != "running":
+                break
+            if max_users_total > 0 and await self._count_contacts_for_task() >= max_users_total:
+                break
+            
+            group_link = group["group_link"]
+            account_id = group.get("account_ids", [account_ids[0]])[0] if group.get("account_ids") else account_ids[0]
+            remaining_total = max(0, max_users_total - await self._count_contacts_for_task()) if max_users_total > 0 else 0
+            
+            try:
+                await self._scan_group_by_last_seen(task, config, group_link, account_id, cutoff_time, max_users_per_group, remaining_total)
             except Exception as exc:
                 await _log_event("warning", "active_user_collect_group_error", f"任务 {self.task_id} 扫描群 {group_link} 失败: {exc}", {"task_id": self.task_id, "group_link": group_link, "error": str(exc)})
     
@@ -2929,9 +3051,10 @@ class ActiveUserCollectWorker:
                 break
             if len(activity.get("messages", [])) < min_messages:
                 continue
-            if await self._contact_has_source_task(user_id):
-                continue
-            if config.get("dedupe_pool", 1) and await self._contact_in_pool(user_id, pool_tag):
+            already_in_source_task = await self._contact_has_source_task(user_id)
+            already_in_pool = bool(config.get("dedupe_pool", 1)) and await self._contact_in_pool(user_id, pool_tag)
+            if already_in_source_task or already_in_pool:
+                await self._collect_user(task, config, group_link, activity["user_obj"], activity.get("samples", []), 0)
                 continue
             await self._collect_user(task, config, group_link, activity["user_obj"], activity.get("samples", []), len(activity.get("messages", [])))
             collected_count += 1
@@ -2939,6 +3062,117 @@ class ActiveUserCollectWorker:
         if collected_count > 0:
             await _increment_task_hit(self.task_id, collected_count)
             await _log_event("info", "active_user_collect_group_done", f"任务 {self.task_id} 从群 {group_link} 采集到 {collected_count} 个活跃联系人", {"task_id": self.task_id, "group_link": group_link, "count": collected_count})
+    
+    async def _scan_group_by_last_seen(self, task: dict, config: dict, group_link: str, account_id: int, cutoff_time: datetime, max_users_per_group: int, remaining_total: int = 0) -> None:
+        """按最近上线时间扫描群组"""
+        result = await _ensure_account_runtime_ready(account_id, task_id=self.task_id, action="group_msg_active")
+        if not result.get("ok"):
+            await _update_binding(self.task_id, group_link, account_id, status="exception", in_group=False, reason=str(result.get("message") or "账号不可用"))
+            return
+        client = TELEGRAM_CLIENTS.get(account_id)
+        if client is None:
+            await _update_binding(self.task_id, group_link, account_id, status="exception", in_group=False, reason="未获取到客户端")
+            return
+        
+        try:
+            entity = await client.get_entity(group_link)
+        except Exception as exc:
+            await _log_event("warning", "active_user_collect_get_entity_failed", f"任务 {self.task_id} 获取群实体失败 {group_link}: {exc}", {"task_id": self.task_id, "group_link": group_link, "error": str(exc)})
+            return
+        
+        # Skip channels
+        if hasattr(entity, "broadcast") and entity.broadcast:
+            return
+        
+        language_whitelist = self._parse_language_whitelist(config)
+        pool_tag = str(config.get("pool_tag", "")).strip()
+        
+        try:
+            # 获取群成员列表
+            participants = await client.get_participants(entity, limit=1000)
+            collected_count = 0
+            
+            for user in participants:
+                if self.status != "running":
+                    break
+                if collected_count >= max_users_per_group:
+                    break
+                if remaining_total > 0 and collected_count >= remaining_total:
+                    break
+                
+                # 检查用户在线状态
+                if not hasattr(user, "status"):
+                    continue
+                
+                # 判断最近上线时间
+                was_online = None
+                if hasattr(user.status, "was_online"):
+                    was_online = user.status.was_online
+                elif type(user.status).__name__ == "UserStatusOnline":
+                    was_online = datetime.now(timezone.utc)
+                elif type(user.status).__name__ == "UserStatusRecently":
+                    # 最近在线（1-3天内），视为符合条件
+                    was_online = datetime.now(timezone.utc) - timedelta(hours=24)
+                
+                if was_online is None:
+                    continue
+                
+                # 确保 was_online 有时区信息
+                if was_online.tzinfo is None:
+                    was_online = was_online.replace(tzinfo=timezone.utc)
+                
+                if was_online < cutoff_time:
+                    continue
+                
+                user_id = str(user.id)
+                
+                # Filter bots
+                if config.get("exclude_bots", 1) and getattr(user, "bot", False):
+                    continue
+                
+                # Filter username requirement
+                if config.get("require_username", 0) and not getattr(user, "username", ""):
+                    continue
+                
+                # Filter premium
+                if config.get("only_premium", 0) and not getattr(user, "premium", False):
+                    continue
+                if config.get("exclude_premium", 0) and getattr(user, "premium", False):
+                    continue
+                
+                # Filter language
+                if language_whitelist:
+                    user_lang = str(getattr(user, "lang_code", "") or "").strip().lower()
+                    if not user_lang or user_lang not in language_whitelist:
+                        continue
+                
+                # Check if already a customer
+                if config.get("exclude_existing_customers", 1):
+                    async with aiosqlite.connect(DB_PATH) as db:
+                        cursor = await db.execute("SELECT id FROM customers WHERE telegram_user_id = ?", (user_id,))
+                        if await cursor.fetchone():
+                            await cursor.close()
+                            continue
+                        await cursor.close()
+                
+                # Check dedupe, but still refresh tags/profile fields for existing contacts.
+                already_in_source_task = await self._contact_has_source_task(user_id)
+                already_in_pool = bool(config.get("dedupe_pool", 1)) and await self._contact_in_pool(user_id, pool_tag)
+                if already_in_source_task or already_in_pool:
+                    await self._collect_user(task, config, group_link, user, [], 0)
+                    continue
+                
+                # 采集用户
+                await self._collect_user(task, config, group_link, user, [], 0)
+                collected_count += 1
+            
+            if collected_count > 0:
+                await _increment_task_hit(self.task_id, collected_count)
+                await _log_event("info", "active_user_collect_group_done", f"任务 {self.task_id} 从群 {group_link} 采集到 {collected_count} 个最近上线的联系人", {"task_id": self.task_id, "group_link": group_link, "count": collected_count})
+        
+        except Exception as exc:
+            await _log_event("warning", "active_user_collect_get_participants_failed", f"任务 {self.task_id} 获取群成员失败 {group_link}: {exc}", {"task_id": self.task_id, "group_link": group_link, "error": str(exc)})
+            return
     
     async def _collect_user(self, task: dict, config: dict, group_link: str, user_obj, samples: list, message_count: int) -> None:
         """Collect a single active user into contacts table."""
@@ -3122,23 +3356,76 @@ class TaskRuntimeManager:
                     "message": license_block.get("message")
                     or "当前套餐运行任务已达上限，升级 PRO 版可并行运行更多任务。",
                 }
+            account_conflict = await check_task_account_runtime_conflicts(task_id)
+            if account_conflict:
+                await _set_task_status_row(task_id, "paused")
+                return {
+                    "ok": False,
+                    "status": account_conflict.get("status") or "account_task_conflict",
+                    "message": account_conflict.get("message") or "任务账号已被其它运行中任务使用",
+                    "conflicts": account_conflict.get("conflicts") or [],
+                }
             task = await _load_task(task_id)
             if not task:
                 return {"ok": False, "status": "stopped", "message": "任务不存在"}
 
             category = str(task.get("category") or "")
+            if category in {"group_message", "account_nurture"}:
+                try:
+                    asyncio.create_task(warmup_task_subscription_proxies(task_id))
+                except Exception as exc:  # noqa: BLE001
+                    await _log_event(
+                        "warning",
+                        "task_proxy_warmup_error",
+                        f"任务 {task_id} 启动前代理预热失败，继续启动任务：{exc}",
+                        {"task_id": task_id, "category": category, "error": str(exc)},
+                    )
             if category == "group_message":
                 worker = GroupMessageTaskWorker(task_id, self)
             elif category == "active_user_collect":
                 worker = ActiveUserCollectWorker(task_id, self)
+            elif category == "bulk_invite":
+                # 批量邀请任务使用独立的运行时
+                from app.bulk_invite_runtime import start_bulk_invite_task
+                await _set_task_status_row(task_id, "running", started=True)
+                result = await start_bulk_invite_task(task_id, dry_run=False)
+                if result.get("ok"):
+                    return {"ok": True, "status": "running"}
+                else:
+                    await _set_task_status_row(task_id, "stopped")
+                    return {"ok": False, "status": "stopped", "message": result.get("message", "启动失败")}
+            elif category == "account_nurture":
+                # 养号任务使用独立的运行时
+                from app.nurture_runtime import AccountNurtureWorker
+                worker = AccountNurtureWorker(task_id, self)
+                self._workers[task_id] = worker
+                asyncio.create_task(worker.start())
+                return {"ok": True, "status": "running"}
             else:
                 worker = TaskWorker(task_id, self)
 
             self._workers[task_id] = worker
-            started = await worker.start()
+            try:
+                started = await worker.start()
+            except Exception as exc:
+                self._workers.pop(task_id, None)
+                await _set_task_status_row(task_id, "paused")
+                await _log_event(
+                    "error",
+                    "task_worker_start_error",
+                    f"任务 {task_id} 启动异常：{exc}",
+                    {"task_id": task_id, "category": category, "error": str(exc), "traceback": traceback.format_exc()},
+                )
+                return {"ok": False, "status": "paused", "message": f"任务启动异常：{str(exc).strip() or type(exc).__name__}"}
             if not started:
                 self._workers.pop(task_id, None)
-                return {"ok": False, "status": worker.status}
+                await _set_task_status_row(task_id, "paused")
+                message = "任务启动失败，请查看事件日志。"
+                if worker.status == "stopped":
+                    message = "任务缺少目标群或账号，无法启动。"
+                elif worker.status == "error":
+                    message = "任务配置异常，无法启动。"
+                return {"ok": False, "status": "paused", "message": message}
             return {"ok": True, "status": "running"}
 
     async def stop_task(self, task_id: int, *, final_status: str = "stopped") -> dict[str, Any]:
@@ -3146,9 +3433,36 @@ class TaskRuntimeManager:
         if worker is not None:
             await worker.stop(final_status=final_status)
         else:
+            # 检查是否是批量邀请任务或养号任务
+            task = await _load_task(task_id)
+            if task:
+                category = str(task.get("category") or "")
+                if category == "bulk_invite":
+                    from app.bulk_invite_runtime import stop_bulk_invite_task
+                    try:
+                        result = await stop_bulk_invite_task(task_id)
+                    except Exception as exc:  # noqa: BLE001
+                        await _log_event(
+                            "warning",
+                            "bulk_invite_runtime_stop_error",
+                            f"批量邀请任务 {task_id} 运行时停止清理异常，继续更新任务状态：{exc}",
+                            {"task_id": task_id, "error": str(exc)},
+                        )
+                        result = {"ok": False, "message": str(exc)}
+                elif category == "account_nurture":
+                    # 养号任务已经从 workers 中移除，只需更新状态
+                    result = {"ok": True}
+                else:
+                    result = {"ok": True}
+            else:
+                result = {"ok": True}
+             
             await _set_task_status_row(task_id, final_status)
             await _update_task_bindings_status(task_id, "assigned" if final_status == "paused" else final_status, in_group=False)
-        return {"ok": True, "status": final_status}
+        response = {"ok": True, "status": final_status}
+        if isinstance(locals().get("result"), dict) and result.get("message"):
+            response["message"] = result.get("message")
+        return response
 
     async def send_manual_message(self, conversation_id: int, text: str) -> dict[str, Any]:
         conversation = await _load_conversation(conversation_id)
@@ -3383,6 +3697,14 @@ class TaskRuntimeManager:
                 f"会话 {conversation_id} 解析私聊目标失败：{error_text}",
                 {"conversation_id": conversation_id, "account_id": account_id, "target_user_id": target_user_id, "target_username": target_username, "has_access_hash": bool(target_access_hash), "error": error_text},
             )
+            if _is_dm_target_restricted_error(error_text):
+                await update_customer_library_feedback(
+                    feedback_type="message",
+                    allowed=False,
+                    reason=error_text,
+                    telegram_user_id=target_user_id,
+                    username=target_username,
+                )
             return {"ok": False, "message": error_text}
         if kind == "ai_reply":
             latest_conversation = await _load_conversation(conversation_id)
@@ -3428,6 +3750,13 @@ class TaskRuntimeManager:
                 f"会话 {conversation_id} 消息发送成功",
                 {"conversation_id": conversation_id, "account_id": account_id, "target_user_id": target_user_id, "kind": kind},
             )
+            await update_customer_library_feedback(
+                feedback_type="message",
+                allowed=True,
+                reason="私信发送成功",
+                telegram_user_id=target_user_id,
+                username=target_username,
+            )
             return {"ok": True}
         except Exception as exc:
             error_text = str(exc).strip() or type(exc).__name__
@@ -3448,6 +3777,14 @@ class TaskRuntimeManager:
                 f"会话 {conversation_id} 消息发送失败：{error_text}",
                 {"conversation_id": conversation_id, "account_id": account_id, "target_user_id": target_user_id, "kind": kind, "error": error_text},
             )
+            if _is_dm_target_restricted_error(error_text):
+                await update_customer_library_feedback(
+                    feedback_type="message",
+                    allowed=False,
+                    reason=error_text,
+                    telegram_user_id=target_user_id,
+                    username=target_username,
+                )
             return {"ok": False, "message": error_text}
 
 

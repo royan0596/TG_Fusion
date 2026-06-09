@@ -34,6 +34,7 @@ from Crypto.Cipher import AES
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
+from langdetect import detect, LangDetectException
 
 from app.proxy_runtime import ensure_proxy_runtime_started
 from app.proxy_runtime import get_proxy_runtime_status
@@ -66,7 +67,10 @@ OFFICIAL_API_ENVIRONMENTS = {
 }
 TELEGRAM_CLIENTS: dict[int, object] = {}
 ACCOUNT_CONNECT_LOCKS: dict[int, asyncio.Lock] = {}
+ACCOUNT_JOINED_GROUP_COUNT_LOCKS: dict[int, asyncio.Lock] = {}
 ACCOUNT_LOGIN_SESSIONS: dict[str, dict] = {}
+_BULK_INVITE_IN_GROUP_STATUS_CACHE: dict[int, dict] = {}
+BULK_INVITE_MIN_ROTATION_CHECK_SECONDS = 30 * 60
 TRANSIENT_ACCOUNT_STATUSES = ("online", "connecting", "disconnecting", "validating")
 SESSION_AUTO_API_SOURCE = "session_auto"
 SESSION_DETECT_OPTION = "__detect_from_session__"
@@ -134,6 +138,9 @@ CREATE TABLE IF NOT EXISTS accounts (
     api_detect_error TEXT NOT NULL DEFAULT '',
     api_detect_attempts INTEGER NOT NULL DEFAULT 0,
     message_notifications_enabled INTEGER NOT NULL DEFAULT 0,
+    joined_group_count INTEGER NOT NULL DEFAULT 0,
+    joined_group_count_synced_at TEXT NOT NULL DEFAULT '',
+    joined_group_count_error TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'offline',
     session_path TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -186,6 +193,10 @@ CREATE TABLE IF NOT EXISTS proxy_subscriptions (
     node_summary TEXT NOT NULL DEFAULT '',
     nodes TEXT NOT NULL DEFAULT '[]',
     preview_nodes TEXT NOT NULL DEFAULT '[]',
+    speed_test_status TEXT NOT NULL DEFAULT 'idle',
+    speed_test_current_node TEXT NOT NULL DEFAULT '',
+    speed_test_completed INTEGER NOT NULL DEFAULT 0,
+    speed_test_total INTEGER NOT NULL DEFAULT 0,
     last_refresh_at TEXT NOT NULL DEFAULT '',
     last_error TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -291,6 +302,9 @@ CREATE TABLE IF NOT EXISTS tg_resources (
     last_checked_by_account_id INTEGER,
     note TEXT NOT NULL DEFAULT '',
     source TEXT NOT NULL DEFAULT 'manual',
+    channel_links_collected_at TEXT NOT NULL DEFAULT '',
+    channel_links_collect_count INTEGER NOT NULL DEFAULT 0,
+    channel_links_collect_error TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -520,6 +534,12 @@ CREATE TABLE IF NOT EXISTS customers (
     source TEXT NOT NULL DEFAULT 'manual',
     hit_records TEXT NOT NULL DEFAULT '[]',
     notes TEXT NOT NULL DEFAULT '',
+    can_message INTEGER,
+    can_message_reason TEXT NOT NULL DEFAULT '',
+    can_message_updated_at TEXT NOT NULL DEFAULT '',
+    can_invite INTEGER,
+    can_invite_reason TEXT NOT NULL DEFAULT '',
+    can_invite_updated_at TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'new',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -551,6 +571,12 @@ CREATE TABLE IF NOT EXISTS contacts (
     status TEXT NOT NULL DEFAULT 'active',
     promoted_customer_id INTEGER,
     notes TEXT NOT NULL DEFAULT '',
+    can_message INTEGER,
+    can_message_reason TEXT NOT NULL DEFAULT '',
+    can_message_updated_at TEXT NOT NULL DEFAULT '',
+    can_invite INTEGER,
+    can_invite_reason TEXT NOT NULL DEFAULT '',
+    can_invite_updated_at TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(telegram_user_id)
@@ -606,6 +632,123 @@ CREATE TABLE IF NOT EXISTS verification_records (
 CREATE INDEX IF NOT EXISTS idx_verification_records_task ON verification_records(task_id);
 CREATE INDEX IF NOT EXISTS idx_verification_records_account ON verification_records(account_id);
 CREATE INDEX IF NOT EXISTS idx_verification_records_type ON verification_records(verification_type);
+
+CREATE TABLE IF NOT EXISTS bulk_invite_task_configs (
+    task_id INTEGER PRIMARY KEY,
+    target_kind TEXT NOT NULL DEFAULT 'group',
+    group_link TEXT NOT NULL DEFAULT '',
+    group_name TEXT NOT NULL DEFAULT '',
+    member_count INTEGER NOT NULL DEFAULT 0,
+    creator_account_id INTEGER NOT NULL DEFAULT 0,
+    account_group_id INTEGER NOT NULL DEFAULT 0,
+    invites_per_account INTEGER NOT NULL DEFAULT 15,
+    invite_interval_seconds INTEGER NOT NULL DEFAULT 60,
+    max_concurrent_accounts INTEGER NOT NULL DEFAULT 30,
+    exclude_in_group INTEGER NOT NULL DEFAULT 0,
+    exclude_privacy_restricted INTEGER NOT NULL DEFAULT 0,
+    require_username INTEGER NOT NULL DEFAULT 0,
+    account_prepare_strategy TEXT NOT NULL DEFAULT 'auto_join_admin',
+    deputy_admin_ids TEXT NOT NULL DEFAULT '[]',
+    join_interval_seconds INTEGER NOT NULL DEFAULT 5,
+    admin_setup_interval_seconds INTEGER NOT NULL DEFAULT 3,
+    bootstrap_admin_count INTEGER NOT NULL DEFAULT 10,
+    enable_prepare_accounts INTEGER NOT NULL DEFAULT 1,
+    enable_account_rotation INTEGER NOT NULL DEFAULT 1,
+    account_cooldown_hours INTEGER NOT NULL DEFAULT 6,
+    rotation_check_interval_seconds INTEGER NOT NULL DEFAULT 1800,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS bulk_invite_contacts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER NOT NULL,
+    source TEXT NOT NULL DEFAULT 'manual',
+    source_id INTEGER,
+    target_identity TEXT NOT NULL DEFAULT '',
+    telegram_user_id TEXT NOT NULL DEFAULT '',
+    username TEXT NOT NULL DEFAULT '',
+    display_name TEXT NOT NULL DEFAULT '',
+    access_hash TEXT NOT NULL DEFAULT '',
+    assigned_account_id INTEGER,
+    invited_by_account_id INTEGER,
+    invited_at TEXT,
+    status TEXT NOT NULL DEFAULT 'pending',
+    error_code TEXT NOT NULL DEFAULT '',
+    error_message TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_bulk_invite_contacts_task_status ON bulk_invite_contacts(task_id, status);
+CREATE INDEX IF NOT EXISTS idx_bulk_invite_contacts_assigned_account ON bulk_invite_contacts(assigned_account_id);
+CREATE INDEX IF NOT EXISTS idx_bulk_invite_contacts_task_target ON bulk_invite_contacts(task_id, target_identity);
+CREATE INDEX IF NOT EXISTS idx_bulk_invite_contacts_task_username ON bulk_invite_contacts(task_id, username);
+CREATE INDEX IF NOT EXISTS idx_bulk_invite_contacts_task_telegram_user ON bulk_invite_contacts(task_id, telegram_user_id);
+
+CREATE TABLE IF NOT EXISTS bulk_invite_assignments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER NOT NULL,
+    account_id INTEGER NOT NULL,
+    assigned_count INTEGER NOT NULL DEFAULT 0,
+    success_count INTEGER NOT NULL DEFAULT 0,
+    failed_count INTEGER NOT NULL DEFAULT 0,
+    skipped_count INTEGER NOT NULL DEFAULT 0,
+    target_success_count INTEGER NOT NULL DEFAULT 0,
+    actual_attempts INTEGER NOT NULL DEFAULT 0,
+    completion_rate REAL NOT NULL DEFAULT 0.0,
+    floodwait_until TEXT,
+    next_available_at TEXT,
+    in_group INTEGER NOT NULL DEFAULT 0,
+    in_group_checked_at TEXT,
+    in_group_source TEXT NOT NULL DEFAULT '',
+    in_group_error TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    started_at TEXT,
+    completed_at TEXT,
+    error_message TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(task_id, account_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_bulk_invite_assignments_task_status ON bulk_invite_assignments(task_id, status);
+CREATE INDEX IF NOT EXISTS idx_bulk_invite_assignments_next_available_at ON bulk_invite_assignments(next_available_at);
+
+CREATE TABLE IF NOT EXISTS account_nurture_runtime (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER NOT NULL,
+    account_id INTEGER NOT NULL,
+    batch_index INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'pending',
+    online_at TEXT,
+    offline_at TEXT,
+    next_rotation_at TEXT,
+    actions_performed INTEGER NOT NULL DEFAULT 0,
+    last_action_at TEXT,
+    error_count INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(task_id, account_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_nurture_runtime_task_status ON account_nurture_runtime(task_id, status);
+CREATE INDEX IF NOT EXISTS idx_nurture_runtime_next_rotation ON account_nurture_runtime(next_rotation_at);
+
+CREATE TABLE IF NOT EXISTS account_nurture_actions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER NOT NULL,
+    account_id INTEGER NOT NULL,
+    group_link TEXT NOT NULL DEFAULT '',
+    action_type TEXT NOT NULL DEFAULT '',
+    action_detail TEXT NOT NULL DEFAULT '',
+    success INTEGER NOT NULL DEFAULT 1,
+    error_message TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_nurture_actions_task_account ON account_nurture_actions(task_id, account_id, created_at);
 """
 
 DEFAULT_RISK_TEMPLATES = [
@@ -615,6 +758,8 @@ DEFAULT_RISK_TEMPLATES = [
 LEGACY_DEFAULT_RISK_KEYS = ("warmup", "observe", "normal", "quarantine")
 
 TG_RESOURCE_SYSTEM_CATEGORY_FROM_TASK = "来自任务"
+TG_RESOURCE_SYSTEM_CATEGORY_FROM_CHANNEL = "来自频道"
+TG_RESOURCE_SYSTEM_CATEGORY_RESERVED_NAMES = {TG_RESOURCE_SYSTEM_CATEGORY_FROM_TASK, TG_RESOURCE_SYSTEM_CATEGORY_FROM_CHANNEL}
 TG_GROUP_LINK_RE = re.compile(
     r"(?:(?:https?://)?(?:t\.me|telegram\.me)/(?:joinchat/[A-Za-z0-9_-]+|\+[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9_]{2,31})(?:/[^\s<>()\[\]{}\"'，。！？、]*)?)",
     re.IGNORECASE,
@@ -660,6 +805,12 @@ async def initialize_database() -> None:
             await db.execute("ALTER TABLE accounts ADD COLUMN api_detect_attempts INTEGER NOT NULL DEFAULT 0")
         if "message_notifications_enabled" not in columns:
             await db.execute("ALTER TABLE accounts ADD COLUMN message_notifications_enabled INTEGER NOT NULL DEFAULT 0")
+        if "joined_group_count" not in columns:
+            await db.execute("ALTER TABLE accounts ADD COLUMN joined_group_count INTEGER NOT NULL DEFAULT 0")
+        if "joined_group_count_synced_at" not in columns:
+            await db.execute("ALTER TABLE accounts ADD COLUMN joined_group_count_synced_at TEXT NOT NULL DEFAULT ''")
+        if "joined_group_count_error" not in columns:
+            await db.execute("ALTER TABLE accounts ADD COLUMN joined_group_count_error TEXT NOT NULL DEFAULT ''")
         group_columns = await _get_columns(db, "account_groups")
         if "api_profile_id" not in group_columns:
             await db.execute("ALTER TABLE account_groups ADD COLUMN api_profile_id INTEGER")
@@ -691,6 +842,14 @@ async def initialize_database() -> None:
             await db.execute("ALTER TABLE proxy_subscriptions ADD COLUMN nodes TEXT NOT NULL DEFAULT '[]'")
         if "preview_nodes" not in proxy_subscription_columns:
             await db.execute("ALTER TABLE proxy_subscriptions ADD COLUMN preview_nodes TEXT NOT NULL DEFAULT '[]'")
+        if "speed_test_status" not in proxy_subscription_columns:
+            await db.execute("ALTER TABLE proxy_subscriptions ADD COLUMN speed_test_status TEXT NOT NULL DEFAULT 'idle'")
+        if "speed_test_current_node" not in proxy_subscription_columns:
+            await db.execute("ALTER TABLE proxy_subscriptions ADD COLUMN speed_test_current_node TEXT NOT NULL DEFAULT ''")
+        if "speed_test_completed" not in proxy_subscription_columns:
+            await db.execute("ALTER TABLE proxy_subscriptions ADD COLUMN speed_test_completed INTEGER NOT NULL DEFAULT 0")
+        if "speed_test_total" not in proxy_subscription_columns:
+            await db.execute("ALTER TABLE proxy_subscriptions ADD COLUMN speed_test_total INTEGER NOT NULL DEFAULT 0")
         task_columns = await _get_columns(db, "tasks")
         if "first_reply_templates" not in task_columns:
             await db.execute("ALTER TABLE tasks ADD COLUMN first_reply_templates TEXT NOT NULL DEFAULT ''")
@@ -740,6 +899,21 @@ async def initialize_database() -> None:
             await db.execute("ALTER TABLE tasks ADD COLUMN started_at TEXT")
         if "auto_collect_customers" not in task_columns:
             await db.execute("ALTER TABLE tasks ADD COLUMN auto_collect_customers INTEGER NOT NULL DEFAULT 1")
+        
+        # Account nurture task fields migration
+        if "account_group_ids" not in task_columns:
+            await db.execute("ALTER TABLE tasks ADD COLUMN account_group_ids TEXT NOT NULL DEFAULT '[]'")
+        if "nurture_strategy" not in task_columns:
+            await db.execute("ALTER TABLE tasks ADD COLUMN nurture_strategy TEXT NOT NULL DEFAULT 'moderate'")
+        if "nurture_online_batch_size" not in task_columns:
+            await db.execute("ALTER TABLE tasks ADD COLUMN nurture_online_batch_size INTEGER NOT NULL DEFAULT 20")
+        if "nurture_rotation_interval_minutes" not in task_columns:
+            await db.execute("ALTER TABLE tasks ADD COLUMN nurture_rotation_interval_minutes INTEGER NOT NULL DEFAULT 60")
+        if "nurture_online_duration_minutes" not in task_columns:
+            await db.execute("ALTER TABLE tasks ADD COLUMN nurture_online_duration_minutes INTEGER NOT NULL DEFAULT 45")
+        if "nurture_actions_config" not in task_columns:
+            await db.execute("ALTER TABLE tasks ADD COLUMN nurture_actions_config TEXT NOT NULL DEFAULT '{}'")
+        
         group_message_config_columns = await _get_columns(db, "group_message_task_configs")
         group_message_config_defaults = {
             "template_mode": "TEXT NOT NULL DEFAULT 'rotation'",
@@ -806,9 +980,11 @@ async def initialize_database() -> None:
         # Active user collect task configs migration
         active_user_collect_config_columns = await _get_columns(db, "active_user_collect_task_configs")
         active_user_collect_config_defaults = {
+            "collection_mode": "TEXT NOT NULL DEFAULT 'activity'",
             "lookback_hours": "INTEGER NOT NULL DEFAULT 24",
             "min_messages": "INTEGER NOT NULL DEFAULT 3",
             "sampled_messages_per_user": "INTEGER NOT NULL DEFAULT 3",
+            "last_seen_within_hours": "INTEGER NOT NULL DEFAULT 24",
             "exclude_bots": "INTEGER NOT NULL DEFAULT 1",
             "require_username": "INTEGER NOT NULL DEFAULT 0",
             "exclude_premium": "INTEGER NOT NULL DEFAULT 0",
@@ -834,6 +1010,20 @@ async def initialize_database() -> None:
             if column not in active_user_collect_config_columns:
                 await db.execute(f"ALTER TABLE active_user_collect_task_configs ADD COLUMN {column} {definition}")
         
+        # Customer/contact reachability feedback migrations
+        customer_columns = await _get_columns(db, "customers")
+        customer_feedback_defaults = {
+            "can_message": "INTEGER",
+            "can_message_reason": "TEXT NOT NULL DEFAULT ''",
+            "can_message_updated_at": "TEXT NOT NULL DEFAULT ''",
+            "can_invite": "INTEGER",
+            "can_invite_reason": "TEXT NOT NULL DEFAULT ''",
+            "can_invite_updated_at": "TEXT NOT NULL DEFAULT ''",
+        }
+        for column, definition in customer_feedback_defaults.items():
+            if column not in customer_columns:
+                await db.execute(f"ALTER TABLE customers ADD COLUMN {column} {definition}")
+
         # Contacts table migration
         contacts_columns = await _get_columns(db, "contacts")
         contacts_defaults = {
@@ -857,12 +1047,51 @@ async def initialize_database() -> None:
             "status": "TEXT NOT NULL DEFAULT 'active'",
             "promoted_customer_id": "INTEGER",
             "notes": "TEXT NOT NULL DEFAULT ''",
+            "can_message": "INTEGER",
+            "can_message_reason": "TEXT NOT NULL DEFAULT ''",
+            "can_message_updated_at": "TEXT NOT NULL DEFAULT ''",
+            "can_invite": "INTEGER",
+            "can_invite_reason": "TEXT NOT NULL DEFAULT ''",
+            "can_invite_updated_at": "TEXT NOT NULL DEFAULT ''",
             "created_at": "TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP",
             "updated_at": "TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP",
         }
         for column, definition in contacts_defaults.items():
             if column not in contacts_columns:
                 await db.execute(f"ALTER TABLE contacts ADD COLUMN {column} {definition}")
+        bulk_invite_config_columns = await _get_columns(db, "bulk_invite_task_configs")
+        bulk_invite_config_defaults = {
+            "target_kind": "TEXT NOT NULL DEFAULT 'group'",
+            "account_prepare_strategy": "TEXT NOT NULL DEFAULT 'auto_join_admin'",
+            "deputy_admin_ids": "TEXT NOT NULL DEFAULT '[]'",
+            "join_interval_seconds": "INTEGER NOT NULL DEFAULT 5",
+            "admin_setup_interval_seconds": "INTEGER NOT NULL DEFAULT 3",
+            "bootstrap_admin_count": "INTEGER NOT NULL DEFAULT 10",
+            "enable_prepare_accounts": "INTEGER NOT NULL DEFAULT 1",
+            "enable_account_rotation": "INTEGER NOT NULL DEFAULT 1",
+            "account_cooldown_hours": "INTEGER NOT NULL DEFAULT 6",
+            "rotation_check_interval_seconds": "INTEGER NOT NULL DEFAULT 1800",
+        }
+        for column, definition in bulk_invite_config_defaults.items():
+            if column not in bulk_invite_config_columns:
+                await db.execute(f"ALTER TABLE bulk_invite_task_configs ADD COLUMN {column} {definition}")
+        bulk_invite_assignment_columns = await _get_columns(db, "bulk_invite_assignments")
+        if "next_available_at" not in bulk_invite_assignment_columns:
+            await db.execute("ALTER TABLE bulk_invite_assignments ADD COLUMN next_available_at TEXT")
+        if "target_success_count" not in bulk_invite_assignment_columns:
+            await db.execute("ALTER TABLE bulk_invite_assignments ADD COLUMN target_success_count INTEGER NOT NULL DEFAULT 0")
+        if "actual_attempts" not in bulk_invite_assignment_columns:
+            await db.execute("ALTER TABLE bulk_invite_assignments ADD COLUMN actual_attempts INTEGER NOT NULL DEFAULT 0")
+        if "completion_rate" not in bulk_invite_assignment_columns:
+            await db.execute("ALTER TABLE bulk_invite_assignments ADD COLUMN completion_rate REAL NOT NULL DEFAULT 0.0")
+        if "in_group" not in bulk_invite_assignment_columns:
+            await db.execute("ALTER TABLE bulk_invite_assignments ADD COLUMN in_group INTEGER NOT NULL DEFAULT 0")
+        if "in_group_checked_at" not in bulk_invite_assignment_columns:
+            await db.execute("ALTER TABLE bulk_invite_assignments ADD COLUMN in_group_checked_at TEXT")
+        if "in_group_source" not in bulk_invite_assignment_columns:
+            await db.execute("ALTER TABLE bulk_invite_assignments ADD COLUMN in_group_source TEXT NOT NULL DEFAULT ''")
+        if "in_group_error" not in bulk_invite_assignment_columns:
+            await db.execute("ALTER TABLE bulk_invite_assignments ADD COLUMN in_group_error TEXT NOT NULL DEFAULT ''")
         
         conversation_columns = await _get_columns(db, "conversations")
         if "account_id" not in conversation_columns:
@@ -950,14 +1179,29 @@ async def initialize_database() -> None:
             await db.execute("ALTER TABLE tg_resources ADD COLUMN profile_summary TEXT NOT NULL DEFAULT ''")
         if "profile_analyzed_at" not in tg_resources_columns:
             await db.execute("ALTER TABLE tg_resources ADD COLUMN profile_analyzed_at TEXT NOT NULL DEFAULT ''")
+        if "ai_suggested_category_name" not in tg_resources_columns:
+            await db.execute("ALTER TABLE tg_resources ADD COLUMN ai_suggested_category_name TEXT NOT NULL DEFAULT ''")
+        if "ai_classified_at" not in tg_resources_columns:
+            await db.execute("ALTER TABLE tg_resources ADD COLUMN ai_classified_at TEXT NOT NULL DEFAULT ''")
+        if "ai_classification_reason" not in tg_resources_columns:
+            await db.execute("ALTER TABLE tg_resources ADD COLUMN ai_classification_reason TEXT NOT NULL DEFAULT ''")
+        if "channel_links_collected_at" not in tg_resources_columns:
+            await db.execute("ALTER TABLE tg_resources ADD COLUMN channel_links_collected_at TEXT NOT NULL DEFAULT ''")
+        if "channel_links_collect_count" not in tg_resources_columns:
+            await db.execute("ALTER TABLE tg_resources ADD COLUMN channel_links_collect_count INTEGER NOT NULL DEFAULT 0")
+        if "channel_links_collect_error" not in tg_resources_columns:
+            await db.execute("ALTER TABLE tg_resources ADD COLUMN channel_links_collect_error TEXT NOT NULL DEFAULT ''")
         
-        await db.execute(
+        await db.executemany(
             "INSERT OR IGNORE INTO tg_resource_categories(name, color, sort_order, note, is_system) VALUES (?, ?, ?, ?, ?)",
-            (TG_RESOURCE_SYSTEM_CATEGORY_FROM_TASK, "#0F6CBD", -1, "由任务保存自动收录的群/频道", 1),
+            [
+                (TG_RESOURCE_SYSTEM_CATEGORY_FROM_TASK, "#0F6CBD", -1, "由任务保存自动收录的群/频道", 1),
+                (TG_RESOURCE_SYSTEM_CATEGORY_FROM_CHANNEL, "#8B5CF6", -2, "由频道公开预览页自动采集的群组", 1),
+            ],
         )
-        await db.execute(
+        await db.executemany(
             "UPDATE tg_resource_categories SET is_system = 1 WHERE name = ?",
-            (TG_RESOURCE_SYSTEM_CATEGORY_FROM_TASK,),
+            [(name,) for name in TG_RESOURCE_SYSTEM_CATEGORY_RESERVED_NAMES],
         )
         await db.executemany(
             """
@@ -1008,6 +1252,7 @@ async def fetch_accounts() -> list[dict]:
             """
             SELECT a.id, a.group_id, a.api_profile_id, a.proxy_id, a.proxy_timeout_seconds, a.phone, a.display_name, a.group_name, a.status,
                    a.api_source, a.detected_api_id, a.detected_api_hash, a.api_detected_at, a.api_detect_error, a.api_detect_attempts, a.message_notifications_enabled,
+                   a.joined_group_count, a.joined_group_count_synced_at, a.joined_group_count_error,
                    a.session_path, a.created_at, a.updated_at,
                    COALESCE(ap.name, gap.name, '') AS api_profile_name,
                    p.name AS proxy_name,
@@ -1161,6 +1406,31 @@ def _normalize_tg_resource_kind(value: object) -> str:
     return mapping.get(text, "")
 
 
+def _normalize_bulk_invite_target_kind(value: object) -> str:
+    text = str(value or "").strip().lower()
+    if text in {"channel", "频道"}:
+        return "channel"
+    return "group"
+
+
+def _bulk_invite_target_kind_label(value: str) -> str:
+    return "频道" if value == "channel" else "群组"
+
+
+def _bulk_invite_actual_kind_label(value: str) -> str:
+    if value == "channel":
+        return "频道"
+    if value in {"group", "supergroup", "gigagroup"}:
+        return "群组"
+    return value or "未知类型"
+
+
+def _bulk_invite_target_kind_matches(expected: str, actual: str) -> bool:
+    if expected == "channel":
+        return actual == "channel"
+    return actual in {"group", "supergroup", "gigagroup"}
+
+
 def _normalize_tg_resource_payload(payload: dict, *, source: str = "manual") -> dict:
     display_link = str(payload.get("display_link") or payload.get("link") or "").strip()
     link = _normalize_group_link(display_link)
@@ -1204,7 +1474,7 @@ async def create_tg_resource_category(payload: dict) -> dict:
     name = str(payload.get("name") or "").strip()
     if not name:
         return {"ok": False, "message": "分类名称为必填项"}
-    if name == TG_RESOURCE_SYSTEM_CATEGORY_FROM_TASK:
+    if name in TG_RESOURCE_SYSTEM_CATEGORY_RESERVED_NAMES:
         return {"ok": False, "message": "该名称为系统保留分类"}
     color = str(payload.get("color") or "#0F6CBD").strip() or "#0F6CBD"
     sort_order = int(payload.get("sort_order") or 0)
@@ -1224,6 +1494,8 @@ async def update_tg_resource_category(category_id: int, payload: dict) -> dict:
     name = str(payload.get("name") or "").strip()
     if not name:
         return {"ok": False, "message": "分类名称为必填项"}
+    if name in TG_RESOURCE_SYSTEM_CATEGORY_RESERVED_NAMES:
+        return {"ok": False, "message": "该名称为系统保留分类"}
     color = str(payload.get("color") or "#0F6CBD").strip() or "#0F6CBD"
     sort_order = int(payload.get("sort_order") or 0)
     note = str(payload.get("note") or "").strip()
@@ -1258,10 +1530,10 @@ async def delete_tg_resource_category(category_id: int) -> dict:
     return {"ok": deleted > 0, "deleted": deleted}
 
 
-async def _get_tg_resource_system_category_id(db: aiosqlite.Connection) -> int | None:
+async def _get_tg_resource_system_category_id(db: aiosqlite.Connection, name: str = TG_RESOURCE_SYSTEM_CATEGORY_FROM_TASK) -> int | None:
     cursor = await db.execute(
         "SELECT id FROM tg_resource_categories WHERE name = ? AND is_system = 1",
-        (TG_RESOURCE_SYSTEM_CATEGORY_FROM_TASK,),
+        (name,),
     )
     row = await cursor.fetchone()
     await cursor.close()
@@ -1731,21 +2003,163 @@ async def refresh_tg_resource(resource_id: int, account_ids: list[int]) -> dict:
         return {"ok": False, "message": error_message}
     title = str(snapshot.get("group_name") or resource.get("title") or "").strip()
     member_count = int(snapshot.get("member_count") or 0)
+    language = str(snapshot.get("language") or "").strip()
     kind = _normalize_tg_resource_kind(snapshot.get("kind")) or str(resource.get("kind") or "").strip()
     availability = "read_only" if kind == "channel" else "accessible"
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute(
             """
             UPDATE tg_resources
-            SET title = COALESCE(NULLIF(?, ''), title), kind = COALESCE(NULLIF(?, ''), kind), member_count = ?, availability = ?,
+            SET title = COALESCE(NULLIF(?, ''), title), language = COALESCE(NULLIF(?, ''), language), kind = COALESCE(NULLIF(?, ''), kind), member_count = ?, availability = ?,
                 can_send_messages = CASE WHEN ? = 'channel' THEN 0 ELSE can_send_messages END,
                 last_checked_at = CURRENT_TIMESTAMP, last_checked_by_account_id = NULL, updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
             """,
-            (title, kind, member_count, availability, kind, resource_id),
+            (title, language, kind, member_count, availability, kind, resource_id),
         )
         await db.commit()
-    return {"ok": True, "source": "public_preview", "item": {"id": resource_id, "group_link": raw_link, "group_name": title, "title": title, "kind": kind, "member_count": member_count, "availability": availability}}
+    return {"ok": True, "source": "public_preview", "item": {"id": resource_id, "group_link": raw_link, "group_name": title, "title": title, "language": language, "kind": kind, "member_count": member_count, "availability": availability}}
+
+
+async def collect_group_links_from_tg_resource_preview(resource_id: int, force: bool = False) -> dict:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute("SELECT * FROM tg_resources WHERE id = ?", (resource_id,))
+        row = await cursor.fetchone()
+        await cursor.close()
+    if not row:
+        return {"ok": False, "message": "资源不存在"}
+    resource = dict(row)
+    if str(resource.get("channel_links_collected_at") or "").strip() and not force:
+        return {"ok": True, "already_collected": True, "message": "该频道已采集过，如需重新采集请使用强制采集"}
+
+    raw_link = str(resource.get("display_link") or resource.get("link") or "").strip()
+    source_normalized = _normalize_group_link(raw_link)
+    try:
+        source_url = _public_preview_url_for_tg_link(raw_link)
+        if not source_url:
+            raise ValueError("频道链接无效")
+        text = await asyncio.to_thread(_download_public_preview_html, source_url)
+        candidate_links = _extract_tg_links_from_public_preview_html(text)
+        filtered_links: list[str] = []
+        seen: set[str] = set()
+        for link in candidate_links:
+            normalized = _normalize_discovered_tg_resource_link(link)
+            if not normalized or normalized == source_normalized or normalized in seen:
+                continue
+            seen.add(normalized)
+            filtered_links.append(link)
+
+        items: list[dict] = []
+        confirmed: dict[str, dict] = {}
+        skipped_non_group = 0
+        for link in filtered_links:
+            normalized = _normalize_discovered_tg_resource_link(link)
+            try:
+                snapshot = await _fetch_public_telegram_group_snapshot(link, set())
+            except Exception:
+                snapshot = None
+            kind = _normalize_tg_resource_kind(snapshot.get("kind") if snapshot else "")
+            if not snapshot or kind != "group":
+                skipped_non_group += 1
+                items.append({"link": link, "kind": kind or "unknown", "status": "non_group"})
+                continue
+            confirmed[normalized] = {"link": normalized, "display_link": link, "snapshot": snapshot}
+
+        inserted = 0
+        skipped_existing = 0
+        if confirmed:
+            async with aiosqlite.connect(DB_PATH) as db:
+                category_id = await _get_tg_resource_system_category_id(db, TG_RESOURCE_SYSTEM_CATEGORY_FROM_CHANNEL)
+                links = list(confirmed.keys())
+                placeholders = ",".join("?" for _ in links)
+                cursor = await db.execute(f"SELECT link FROM tg_resources WHERE link IN ({placeholders})", links)
+                rows = await cursor.fetchall()
+                await cursor.close()
+                existing = {str(row[0]) for row in rows}
+                for normalized, item in confirmed.items():
+                    snapshot = item["snapshot"]
+                    title = str(snapshot.get("group_name") or _infer_group_name_from_link(item["display_link"])).strip()
+                    member_count = int(snapshot.get("member_count") or 0)
+                    language = str(snapshot.get("language") or "").strip()
+                    if normalized in existing:
+                        skipped_existing += 1
+                        items.append({"link": item["display_link"], "title": title, "member_count": member_count, "language": language, "kind": "group", "status": "exists"})
+                        continue
+                    await db.execute(
+                        """
+                        INSERT INTO tg_resources(kind, link, display_link, title, language, username, member_count, category_id, tags, note, source, is_private, availability, can_send_messages, last_checked_at)
+                        VALUES ('group', ?, ?, ?, ?, ?, ?, ?, '[]', '', 'auto_from_channel', ?, 'accessible', 0, CURRENT_TIMESTAMP)
+                        """,
+                        (normalized, item["display_link"], title, language, _infer_group_username(item["display_link"]), member_count, category_id, 1 if _extract_group_invite_hash(item["display_link"]) else 0),
+                    )
+                    inserted += 1
+                    items.append({"link": item["display_link"], "title": title, "member_count": member_count, "language": language, "kind": "group", "status": "inserted"})
+                await db.execute(
+                    """
+                    UPDATE tg_resources
+                    SET channel_links_collected_at = CURRENT_TIMESTAMP, channel_links_collect_count = ?, channel_links_collect_error = '', updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (inserted, resource_id),
+                )
+                await db.commit()
+        else:
+            async with aiosqlite.connect(DB_PATH) as db:
+                await db.execute(
+                    """
+                    UPDATE tg_resources
+                    SET channel_links_collected_at = CURRENT_TIMESTAMP, channel_links_collect_count = 0, channel_links_collect_error = '', updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (resource_id,),
+                )
+                await db.commit()
+        return {
+            "ok": True,
+            "already_collected": False,
+            "candidates": len(filtered_links),
+            "confirmed_groups": len(confirmed),
+            "inserted": inserted,
+            "skipped_existing": skipped_existing,
+            "skipped_non_group": skipped_non_group,
+            "items": items,
+        }
+    except Exception as exc:  # noqa: BLE001
+        error_message = str(exc).strip() or type(exc).__name__
+        async with aiosqlite.connect(DB_PATH) as db:
+            await db.execute(
+                "UPDATE tg_resources SET channel_links_collect_error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (error_message[:500], resource_id),
+            )
+            await db.commit()
+        return {"ok": False, "message": error_message}
+
+
+async def bulk_collect_group_links_from_tg_resource_previews(resource_ids: list[int], force: bool = False) -> dict:
+    normalized_ids = sorted({int(resource_id) for resource_id in resource_ids if int(resource_id) > 0})
+    if not normalized_ids:
+        return {"ok": False, "message": "未选择资源"}
+    semaphore = asyncio.Semaphore(3)
+
+    async def worker(resource_id: int) -> dict:
+        async with semaphore:
+            result = await collect_group_links_from_tg_resource_preview(resource_id, force=force)
+            return {"resource_id": resource_id, **result}
+
+    results = await asyncio.gather(*(worker(resource_id) for resource_id in normalized_ids))
+    summary = {
+        "total": len(normalized_ids),
+        "processed": sum(1 for item in results if item.get("ok") and not item.get("already_collected")),
+        "already_collected": sum(1 for item in results if item.get("already_collected")),
+        "failed": sum(1 for item in results if not item.get("ok")),
+        "candidates": sum(int(item.get("candidates") or 0) for item in results),
+        "confirmed_groups": sum(int(item.get("confirmed_groups") or 0) for item in results),
+        "inserted": sum(int(item.get("inserted") or 0) for item in results),
+        "skipped_existing": sum(int(item.get("skipped_existing") or 0) for item in results),
+        "skipped_non_group": sum(int(item.get("skipped_non_group") or 0) for item in results),
+    }
+    return {"ok": True, **summary, "items": results}
 
 
 async def fetch_tg_resource_usage(resource_id: int) -> dict:
@@ -1992,6 +2406,8 @@ async def _subscription_node_status_map(db: aiosqlite.Connection) -> dict[tuple[
             nodes = json.loads(str(row[1] or "[]"))
         except json.JSONDecodeError:
             nodes = []
+        # 过滤掉包含特定关键词的节点
+        nodes = _with_node_identity_indexes(_filter_valid_nodes(nodes))
         for node in nodes:
             if not isinstance(node, dict):
                 continue
@@ -1999,7 +2415,7 @@ async def _subscription_node_status_map(db: aiosqlite.Connection) -> dict[tuple[
     return mapping
 
 
-async def _fetch_proxy_assignment_candidates(db: aiosqlite.Connection, source_type: str, account_ids: list[int]) -> tuple[list[dict], int]:
+async def _fetch_proxy_assignment_candidates(db: aiosqlite.Connection, source_type: str, account_ids: list[int], *, require_tested_ok: bool = False) -> tuple[list[dict], int]:
     account_placeholders = ",".join("?" for _ in account_ids)
     account_join_filter = f"AND a.id NOT IN ({account_placeholders})" if account_ids else ""
     source_filter = "COALESCE(NULLIF(p.source_type, ''), 'manual') != 'subscription'" if source_type == "manual" else "p.source_type = 'subscription'"
@@ -2026,22 +2442,79 @@ async def _fetch_proxy_assignment_candidates(db: aiosqlite.Connection, source_ty
         usable = True
         latency_ms = None
         if source_type == "subscription":
-            node = subscription_nodes.get((int(row.get("source_subscription_id") or 0), str(row.get("source_node_key") or "")))
-            status = str((node or {}).get("test_status") or "").strip().lower()
-            tested = status in {"ok", "timeout", "error"}
-            usable = status not in {"timeout", "error"}
-            latency = (node or {}).get("latency_ms")
-            latency_ms = int(latency) if isinstance(latency, int) else None
+            result_text = str(row.get("last_test_result") or "").strip()
+            proxy_tested = bool(result_text or str(row.get("last_tested_at") or "").strip())
+            if proxy_tested:
+                # 账号上线需要 Telegram 真实握手可用；订阅节点 TCP 可达不等于 Telegram 可连。
+                tested = True
+                usable = bool(row.get("is_valid"))
+                latency_ms = _proxy_latency_from_text(result_text)
+            else:
+                node = subscription_nodes.get((int(row.get("source_subscription_id") or 0), str(row.get("source_node_key") or "")))
+                status = str((node or {}).get("test_status") or "").strip().lower()
+                tested = status in {"ok", "timeout", "error"}
+                usable = status not in {"timeout", "error"}
+                latency = (node or {}).get("latency_ms")
+                latency_ms = int(latency) if isinstance(latency, int) else None
+            if require_tested_ok:
+                usable = proxy_tested and bool(row.get("is_valid"))
         else:
             result_text = str(row.get("last_test_result") or "").strip()
             tested = bool(result_text or str(row.get("last_tested_at") or "").strip())
             usable = not tested or bool(row.get("is_valid"))
             latency_ms = _proxy_latency_from_text(result_text)
+            if require_tested_ok:
+                usable = tested and bool(row.get("is_valid"))
         if not usable:
             skipped_failed += 1
             continue
         candidates.append({"id": int(row.get("id") or 0), "tested": tested, "latency_ms": latency_ms, "usage_count": int(row.get("usage_count") or 0)})
     return candidates, skipped_failed
+
+
+async def _get_next_available_proxy(account_id: int, exclude_ids: list[int] | None = None, source_type: str | None = None, *, require_tested_ok: bool = False) -> dict | None:
+    """为账号获取下一个可用代理（排除已失效的）"""
+    exclude_ids = exclude_ids or []
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+
+        # 获取账号当前的代理来源类型
+        if not source_type:
+            cursor = await db.execute(
+                """
+                SELECT COALESCE(p.source_type, 'manual') as source_type
+                FROM accounts a
+                LEFT JOIN proxy_servers p ON a.proxy_id = p.id
+                WHERE a.id = ?
+                """,
+                (account_id,),
+            )
+            row = await cursor.fetchone()
+            await cursor.close()
+            source_type = str(row["source_type"]) if row else "manual"
+            # 标准化 source_type
+            if source_type == "subscription":
+                source_type = "subscription"
+            else:
+                source_type = "manual"
+
+        # 获取候选代理（排除已失效的）
+        candidates, _ = await _fetch_proxy_assignment_candidates(db, source_type, [account_id], require_tested_ok=require_tested_ok)
+
+        # 过滤掉排除列表中的代理
+        available = [c for c in candidates if c["id"] not in exclude_ids]
+
+        if not available:
+            return None
+
+        # 优先返回已测试且延迟低的
+        tested = [c for c in available if c.get("tested")]
+        if tested:
+            return sorted(tested, key=lambda x: x.get("latency_ms") or 9999)[0]
+
+        # 否则返回使用次数最少的
+        return sorted(available, key=lambda x: x.get("usage_count") or 0)[0]
 
 
 async def bulk_assign_account_proxies(account_ids: list[int], source_type: str) -> dict:
@@ -2553,13 +3026,62 @@ async def update_account_profile(account_id: int, payload: dict) -> dict:
         return {"ok": False, "message": message}
 
 
+async def set_account_two_step_password(account_id: int, password: str, current_password: str = "") -> dict:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute("SELECT phone, status FROM accounts WHERE id = ?", (account_id,))
+        row = await cursor.fetchone()
+        await cursor.close()
+        if not row:
+            return {"ok": False, "message": "账号不存在"}
+        phone = str(row["phone"] or "").strip() or f"#{account_id}"
+        status = str(row["status"] or "offline").strip() or "offline"
+    client = TELEGRAM_CLIENTS.get(account_id)
+    if status != "online" or not client or not client.is_connected():
+        return {"ok": False, "message": "请先设置账号上线"}
+
+    next_password = str(password or "").strip()
+    old_password = str(current_password or "").strip() or None
+    if not next_password:
+        return {"ok": False, "message": "二级密码不能为空"}
+
+    try:
+        await asyncio.wait_for(client.edit_2fa(current_password=old_password, new_password=next_password), timeout=35)
+        await _append_account_event(account_id, "info", "account_two_step_password_updated", f"账号 {phone}（ID {account_id}）二级密码已设置", {"account_id": account_id, "phone": phone})
+        return {"ok": True, "message": "二级密码已设置"}
+    except Exception as exc:  # noqa: BLE001
+        message = _classify_telegram_error(exc)
+        error_type = type(exc).__name__
+        if error_type in {"PasswordHashInvalidError", "PasswordRequiredError"} or "current password" in str(exc).lower():
+            message = "当前账号已有二级密码，请填写正确的旧二级密码"
+        await _append_account_event(account_id, "error", "account_two_step_password_failed", f"账号 {phone}（ID {account_id}）设置二级密码失败: {message}", {"account_id": account_id, "phone": phone, "error": str(exc), "telegram_error_type": error_type})
+        return {"ok": False, "message": message}
+
+
+async def bulk_set_account_two_step_passwords(account_ids: list[int], password: str, current_password: str = "") -> dict:
+    normalized = sorted({int(account_id) for account_id in account_ids if int(account_id) > 0})
+    if not normalized:
+        return {"ok": False, "updated": 0, "failed": 0, "message": "请选择至少一个账号", "results": []}
+    results: list[dict] = []
+    for account_id in normalized:
+        result = await set_account_two_step_password(account_id, password, current_password)
+        results.append({"account_id": account_id, **result})
+    success = [item for item in results if item.get("ok")]
+    failed = [item for item in results if not item.get("ok")]
+    message = f"批量设置二级密码完成：成功 {len(success)} / {len(results)}"
+    if failed:
+        message += f"，失败 {len(failed)}"
+    return {"ok": len(failed) == 0, "updated": len(success), "failed": len(failed), "message": message, "results": results}
+
+
 async def connect_account(account_id: int) -> dict:
     lock = ACCOUNT_CONNECT_LOCKS.setdefault(account_id, asyncio.Lock())
     async with lock:
         return await _connect_account_locked(account_id)
 
 
-async def _connect_account_locked(account_id: int) -> dict:
+async def _connect_account_locked(account_id: int, attempted_proxy_ids: list[int] | None = None) -> dict:
+    attempted_proxy_ids = attempted_proxy_ids or []
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         config = await _fetch_account_runtime_config(db, account_id)
@@ -2570,12 +3092,17 @@ async def _connect_account_locked(account_id: int) -> dict:
     client = TELEGRAM_CLIENTS.get(account_id)
     if client and client.is_connected():
         await _update_account_status(account_id, "online")
+        _refresh_account_joined_group_count_background(account_id, client, source="connect_existing")
         return {"ok": True, "status": "online", "message": "账号已在线"}
 
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute("UPDATE accounts SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", ("connecting", account_id))
         await _append_event_log(db, level="info", event_type="account_connect_start", message=f"账号 {phone}（ID {account_id}）开始上线连接，{_runtime_config_summary(config)}", details=_runtime_config_details(config, account_id, phone))
         await db.commit()
+
+    proxy_config_check = await _ensure_configured_proxy_available(config, account_id, phone, operation="connect")
+    if proxy_config_check:
+        return proxy_config_check
 
     runtime_check = await _ensure_subscription_proxy_runtime(config, account_id, phone, operation="connect")
     if runtime_check:
@@ -2590,6 +3117,7 @@ async def _connect_account_locked(account_id: int) -> dict:
     try:
         if client and client.is_connected():
             await _update_account_status(account_id, "online")
+            _refresh_account_joined_group_count_background(account_id, client, source="connect_existing")
             return {"ok": True, "status": "online", "message": "账号已在线"}
         client = await _create_telegram_client(config)
         await asyncio.wait_for(client.connect(), timeout=_account_proxy_timeout_seconds(config))
@@ -2606,6 +3134,7 @@ async def _connect_account_locked(account_id: int) -> dict:
         TELEGRAM_CLIENTS[account_id] = client
         get_presence_runtime().register(account_id)
         await _mark_account_status(account_id, "online", "info", "account_login_success", f"账号 {phone}（ID {account_id}）已真实连接上线，{_runtime_config_summary(config)}", _runtime_config_details(config, account_id, phone))
+        _refresh_account_joined_group_count_background(account_id, client, source="connect")
         return {"ok": True, "status": "online", "message": "账号已真实连接上线"}
     except Exception as exc:  # noqa: BLE001
         if client:
@@ -2615,8 +3144,45 @@ async def _connect_account_locked(account_id: int) -> dict:
                 pass
         TELEGRAM_CLIENTS.pop(account_id, None)
         message = _classify_telegram_error(exc)
-        await _mark_account_status(account_id, "connect_failed", "error", "account_connect_failed", f"账号 {phone}（ID {account_id}）上线失败: {message}，{_runtime_config_summary(config)}", {**_runtime_config_details(config, account_id, phone), "error": str(exc), "telegram_error_type": type(exc).__name__})
-        return {"ok": False, "status": "connect_failed", "message": message}
+        error_type = type(exc).__name__
+
+        error_text = str(exc).lower()
+        session_error_types = {
+            "AuthKeyDuplicatedError",
+            "AuthKeyError",
+            "AuthKeyUnregisteredError",
+            "SessionPasswordNeededError",
+            "UnauthorizedError",
+            "UserDeactivatedBanError",
+            "UserDeactivatedError",
+        }
+        is_session_error = error_type in session_error_types or "authorization key" in error_text or "session" in error_text
+        is_proxy_error = not is_session_error and (
+            isinstance(exc, (TimeoutError, asyncio.TimeoutError, ConnectionError, OSError))
+            or "timeout" in error_text
+            or "connection to telegram failed" in error_text
+            or "proxy" in error_text
+        )
+
+        # 手动上线不自动修改账号绑定代理；只把明确失败的代理标记为不可用。
+        proxy = config.get("proxy") or {}
+        current_proxy_id = int(proxy.get("id") or 0)
+        if is_proxy_error and current_proxy_id:
+            async with aiosqlite.connect(DB_PATH) as db:
+                await db.execute(
+                    """
+                    UPDATE proxy_servers
+                    SET is_valid = 0, last_test_result = ?, last_tested_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (message[:500], current_proxy_id),
+                )
+                await db.commit()
+
+        status = "session_revoked" if _is_auth_key_duplicated_error(exc) else "connect_failed"
+        # 所有重试都失败或不是代理问题
+        await _mark_account_status(account_id, status, "error", "account_connect_failed", f"账号 {phone}（ID {account_id}）上线失败: {message}，{_runtime_config_summary(config)}", {**_runtime_config_details(config, account_id, phone), "error": str(exc), "telegram_error_type": error_type, "is_proxy_error": is_proxy_error, "is_session_error": is_session_error})
+        return {"ok": False, "status": status, "message": message}
 
 
 async def disconnect_account(account_id: int) -> dict:
@@ -2820,6 +3386,75 @@ async def _append_account_event(account_id: int, level: str, event_type: str, me
         await db.commit()
 
 
+async def _refresh_account_joined_group_count(account_id: int, client: object, *, source: str) -> dict:
+    lock = ACCOUNT_JOINED_GROUP_COUNT_LOCKS.setdefault(account_id, asyncio.Lock())
+    async with lock:
+        try:
+            if not client or not client.is_connected():
+                raise RuntimeError("账号未连接，无法同步已加群数")
+
+            from telethon.tl.types import Channel
+            from telethon.tl.types import Chat
+
+            async def count_groups() -> int:
+                count = 0
+                async for dialog in client.iter_dialogs():
+                    entity = getattr(dialog, "entity", None)
+                    if isinstance(entity, Chat):
+                        count += 1
+                        continue
+                    if isinstance(entity, Channel) and bool(getattr(entity, "megagroup", False) or getattr(entity, "gigagroup", False)):
+                        count += 1
+                return count
+
+            group_count = await asyncio.wait_for(count_groups(), timeout=45)
+            async with aiosqlite.connect(DB_PATH) as db:
+                await db.execute(
+                    """
+                    UPDATE accounts
+                    SET joined_group_count = ?, joined_group_count_synced_at = CURRENT_TIMESTAMP, joined_group_count_error = '', updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (group_count, account_id),
+                )
+                await _append_event_log(
+                    db,
+                    level="info",
+                    event_type="account_joined_group_count_synced",
+                    message=f"账号 {account_id} 已同步已加群数：{group_count}",
+                    details={"account_id": account_id, "source": source, "joined_group_count": group_count},
+                )
+                await db.commit()
+            return {"ok": True, "joined_group_count": group_count}
+        except Exception as exc:  # noqa: BLE001
+            message = _classify_telegram_error(exc)
+            async with aiosqlite.connect(DB_PATH) as db:
+                await db.execute(
+                    """
+                    UPDATE accounts
+                    SET joined_group_count_error = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (message[:500], account_id),
+                )
+                await _append_event_log(
+                    db,
+                    level="warning",
+                    event_type="account_joined_group_count_sync_failed",
+                    message=f"账号 {account_id} 同步已加群数失败: {message}",
+                    details={"account_id": account_id, "source": source, "error": str(exc), "telegram_error_type": type(exc).__name__},
+                )
+                await db.commit()
+            return {"ok": False, "message": message}
+
+
+def _refresh_account_joined_group_count_background(account_id: int, client: object, *, source: str) -> None:
+    async def runner() -> None:
+        await _refresh_account_joined_group_count(account_id, client, source=source)
+
+    asyncio.create_task(runner())
+
+
 def _effective_api_source(config: dict) -> str:
     account = config.get("account") or {}
     group = config.get("group") or {}
@@ -2846,6 +3481,7 @@ def _effective_proxy_source(config: dict) -> str:
 def _runtime_config_details(config: dict, account_id: int, phone: str, task_id: int | None = None) -> dict:
     profile = config.get("profile") or {}
     proxy = config.get("proxy") or {}
+    proxy_error = config.get("proxy_error") or {}
     return {
         "task_id": task_id,
         "account_id": account_id,
@@ -2860,6 +3496,9 @@ def _runtime_config_details(config: dict, account_id: int, phone: str, task_id: 
         "proxy_type": proxy.get("proxy_type") or "",
         "proxy_host": proxy.get("proxy_host") or "",
         "proxy_port": proxy.get("proxy_port") or 0,
+        "configured_proxy_id": config.get("configured_proxy_id"),
+        "proxy_error": proxy_error.get("message") or "",
+        "proxy_error_reason": proxy_error.get("reason") or "",
         "proxy_timeout_seconds": _account_proxy_timeout_seconds(config),
         "risk_policy": (config.get("group") or {}).get("risk_policy") or "",
     }
@@ -2868,6 +3507,7 @@ def _runtime_config_details(config: dict, account_id: int, phone: str, task_id: 
 def _runtime_config_summary(config: dict) -> str:
     profile = config.get("profile") or {}
     proxy = config.get("proxy") or {}
+    proxy_error = config.get("proxy_error") or {}
     api_label = profile.get("name") or profile.get("api_id") or "未配置API"
     if proxy:
         proxy_label = f"{proxy.get('name') or proxy.get('proxy_host') or '代理'}({proxy.get('proxy_type') or '-'}://{proxy.get('proxy_host') or '-'}:{proxy.get('proxy_port') or '-'})"
@@ -2875,9 +3515,28 @@ def _runtime_config_summary(config: dict) -> str:
             note = _mtproto_secret_note(str(proxy.get("secret") or ""))
             if note:
                 proxy_label = f"{proxy_label}，{note}"
+    elif proxy_error:
+        proxy_label = proxy_error.get("message") or "代理配置异常"
     else:
         proxy_label = "直连/未配置代理"
     return f"API={api_label}，代理={proxy_label}"
+
+
+async def _ensure_configured_proxy_available(config: dict, account_id: int, phone: str, *, operation: str) -> dict | None:
+    proxy_error = config.get("proxy_error") or {}
+    if not proxy_error:
+        return None
+    message = str(proxy_error.get("message") or "账号绑定的代理不可用").strip() or "账号绑定的代理不可用"
+    status = "connect_failed" if operation == "connect" else "login_check_failed"
+    await _mark_account_status(
+        account_id,
+        status,
+        "warning",
+        "account_configured_proxy_unavailable",
+        f"账号 {phone}（ID {account_id}）{ '上线' if operation == 'connect' else '验证' }失败: {message}，{_runtime_config_summary(config)}",
+        {**_runtime_config_details(config, account_id, phone), "message": message, "operation": operation},
+    )
+    return {"ok": False, "status": status, "message": message}
 
 
 def _account_proxy_timeout_seconds(config: dict) -> int:
@@ -2940,6 +3599,10 @@ async def validate_account(account_id: int) -> dict:
         await _append_event_log(db, level="info", event_type="account_validate_start", message=f"账号 {phone}（ID {account_id}）开始真实校验 Session，{_runtime_config_summary(config)}", details={**_runtime_config_details(config, account_id, phone), "status": "validating", "step": "start"})
         await db.commit()
 
+    proxy_config_check = await _ensure_configured_proxy_available(config, account_id, phone, operation="validate")
+    if proxy_config_check:
+        return proxy_config_check
+
     runtime_check = await _ensure_subscription_proxy_runtime(config, account_id, phone, operation="validate")
     if runtime_check:
         return runtime_check
@@ -2958,9 +3621,14 @@ async def validate_account(account_id: int) -> dict:
         await _mark_account_status(account_id, status, "warning", "account_proxy_incompatible", f"账号 {phone}（ID {account_id}）验证失败: {message}，{_runtime_config_summary(config)}", {**_runtime_config_details(config, account_id, phone), "message": message, "connection_stack": "telethon"})
         return {"ok": False, "status": status, "message": message}
     try:
-        client = await _create_telegram_client(config)
+        client = TELEGRAM_CLIENTS.get(account_id)
+        should_disconnect = False
+        if not client or not client.is_connected():
+            client = await _create_telegram_client(config)
+            should_disconnect = True
         await _append_account_event(account_id, "info", "account_validate_connecting", f"账号 {phone}（ID {account_id}）正在连接 Telegram，{_runtime_config_summary(config)}", {**_runtime_config_details(config, account_id, phone), "status": "validating", "step": "connect"})
-        await asyncio.wait_for(client.connect(), timeout=_account_proxy_timeout_seconds(config))
+        if should_disconnect:
+            await asyncio.wait_for(client.connect(), timeout=_account_proxy_timeout_seconds(config))
         try:
             await _append_account_event(account_id, "info", "account_validate_authorization", f"账号 {phone}（ID {account_id}）正在检查 Session 授权，{_runtime_config_summary(config)}", {**_runtime_config_details(config, account_id, phone), "status": "validating", "step": "authorization"})
             if not await client.is_user_authorized():
@@ -2984,14 +3652,46 @@ async def validate_account(account_id: int) -> dict:
                         await _append_account_event(account_id, "warning", "account_validate_health_probe_failed", f"账号 {phone}（ID {account_id}）健康探测失败: {probe_message}，{_runtime_config_summary(config)}", {**_runtime_config_details(config, account_id, phone), "status": probe_status, "step": "health_probe", "error": str(probe_exc), "telegram_error_type": type(probe_exc).__name__, "message": probe_message})
                         status = probe_status
                         message = f"Session 已授权并可登录，但{probe_message}: {display_name}"
+                    await _refresh_account_joined_group_count(account_id, client, source="validate")
         finally:
-            await client.disconnect()
+            if should_disconnect:
+                await client.disconnect()
     except Exception as exc:  # noqa: BLE001
         status, message = _classify_validation_error(exc)
 
     level = "info" if status in {"session_ok"} else "warning"
     await _mark_account_status(account_id, status, level, "account_validate_finished", f"账号 {phone}（ID {account_id}）验证完成: {message}，{_runtime_config_summary(config)}", {**_runtime_config_details(config, account_id, phone), "message": message})
     return {"ok": status in {"session_ok"}, "status": status, "message": message}
+
+
+async def bulk_validate_accounts(account_ids: list[int]) -> dict:
+    normalized = sorted({int(account_id) for account_id in account_ids if int(account_id) > 0})
+    if not normalized:
+        return {"ok": False, "updated": 0, "failed": 0, "message": "请选择至少一个账号", "results": []}
+
+    semaphore = asyncio.Semaphore(3)
+
+    async def run_one(account_id: int) -> dict:
+        async with semaphore:
+            result = await validate_account(account_id)
+            return {"account_id": account_id, **result}
+
+    results = await asyncio.gather(*(run_one(account_id) for account_id in normalized))
+    success = [item for item in results if item.get("ok")]
+    failed = [item for item in results if not item.get("ok")]
+    message = f"批量验证完成：成功 {len(success)} / {len(results)}"
+    if failed:
+        message += f"，失败 {len(failed)}"
+    async with aiosqlite.connect(DB_PATH) as db:
+        await _append_event_log(
+            db,
+            level="info" if not failed else "warning",
+            event_type="accounts_bulk_validate",
+            message=message,
+            details={"account_ids": normalized, "success": len(success), "failed": len(failed), "results": results},
+        )
+        await db.commit()
+    return {"ok": len(failed) == 0, "updated": len(success), "failed": len(failed), "message": message, "results": results}
 
 
 async def _probe_account_health(client: object) -> None:
@@ -3027,13 +3727,29 @@ async def _fetch_account_runtime_config(db: aiosqlite.Connection, account_id: in
 
     proxy_id = account.get("proxy_id") or (group or {}).get("default_proxy_id")
     proxy = None
+    proxy_error = None
     if proxy_id:
+        proxy_source = "账号" if account.get("proxy_id") else "分组默认"
         cursor = await db.execute("SELECT id, name, proxy_type, proxy_host, proxy_port, username, password, secret, enabled, source_type, source_subscription_id FROM proxy_servers WHERE id = ?", (proxy_id,))
         proxy_row = await cursor.fetchone()
         await cursor.close()
-        proxy = dict(proxy_row) if proxy_row and int(proxy_row["enabled"] or 0) else None
+        if proxy_row and int(proxy_row["enabled"] or 0):
+            proxy = dict(proxy_row)
+        elif proxy_row:
+            proxy_error = {"reason": "disabled", "proxy_id": int(proxy_id), "message": f"{proxy_source}绑定的代理已停用，请刷新订阅或重新分配代理"}
+        else:
+            proxy_error = {"reason": "missing", "proxy_id": int(proxy_id), "message": f"{proxy_source}绑定的代理记录已丢失，请刷新订阅或重新分配代理"}
 
-    return {"account": account, "group": group or {}, "phone": str(account.get("phone") or "").strip(), "session_path": str(account.get("session_path") or "").strip(), "profile": profile, "proxy": proxy}
+    return {
+        "account": account,
+        "group": group or {},
+        "phone": str(account.get("phone") or "").strip(),
+        "session_path": str(account.get("session_path") or "").strip(),
+        "profile": profile,
+        "proxy": proxy,
+        "configured_proxy_id": int(proxy_id or 0) or None,
+        "proxy_error": proxy_error,
+    }
 
 
 async def _resolve_account_api_profile(db: aiosqlite.Connection, account: dict, group: dict) -> dict | None:
@@ -3117,6 +3833,11 @@ def _parse_account_detected_at(value: str) -> datetime | None:
 
 
 async def _detect_session_api_profile(db: aiosqlite.Connection, account: dict, group: dict | None = None) -> dict | None:
+    # Runtime login paths must never connect a session only to detect API settings.
+    return None
+
+
+async def _legacy_detect_session_api_profile(db: aiosqlite.Connection, account: dict, group: dict | None = None) -> dict | None:
     session_path = str(account.get("session_path") or "").strip()
     if not session_path or not Path(session_path).exists():
         await db.execute(
@@ -3162,6 +3883,11 @@ async def _detect_session_api_profile(db: aiosqlite.Connection, account: dict, g
 
 
 async def _try_detect_session_api(account: dict, profile: dict) -> dict[str, str] | None:
+    # Disabled by policy: API detection must not create Telegram connections in runtime paths.
+    return None
+
+
+async def _legacy_try_detect_session_api(account: dict, profile: dict) -> dict[str, str] | None:
     session_path = str(account.get("session_path") or "").strip()
     api_id = str(profile.get("api_id") or "").strip()
     api_hash = str(profile.get("api_hash") or "").strip()
@@ -3446,6 +4172,8 @@ def _classify_validation_error(exc: Exception) -> tuple[str, str]:
     error_text = str(exc)
     error_name = type(exc).__name__
     upper = error_text.upper()
+    if _is_auth_key_duplicated_error(exc):
+        return "session_revoked", "Session 授权密钥已被 Telegram 作废，需要重新登录生成 Session"
     frozen_error_names = {
         "FrozenMethodInvalidError",
         "InputUserDeactivatedError",
@@ -3489,9 +4217,22 @@ def _classify_probe_error(exc: Exception) -> tuple[str, str]:
 
 
 def _classify_telegram_error(exc: Exception) -> str:
+    if _is_auth_key_duplicated_error(exc):
+        return "Session 授权密钥已被 Telegram 作废，需要重新登录生成 Session"
     if isinstance(exc, asyncio.TimeoutError):
         return "Telegram 连接超时，请检查网络、代理、API 配置或 Session 状态"
     return f"Telegram 操作失败: {exc}"
+
+
+def _is_auth_key_duplicated_error(exc: Exception) -> bool:
+    error_name = type(exc).__name__
+    error_text = str(exc).lower()
+    return (
+        error_name == "AuthKeyDuplicatedError"
+        or "two different ip addresses" in error_text
+        or "used under two different ip" in error_text
+        or ("authorization key" in error_text and "different ip" in error_text)
+    )
 
 
 async def import_session_files(payload: dict) -> dict:
@@ -3697,8 +4438,9 @@ async def fetch_proxy_subscriptions() -> list[dict]:
         cursor = await db.execute(
             """
             SELECT id, name, subscription_url, enabled, listen_start_port, port_count, nodes_per_group,
-                   strategy, region_filter, node_count, node_summary, nodes, preview_nodes, last_refresh_at,
-                   last_error, created_at, updated_at
+                   strategy, region_filter, node_count, node_summary, nodes, preview_nodes,
+                   speed_test_status, speed_test_current_node, speed_test_completed, speed_test_total,
+                   last_refresh_at, last_error, created_at, updated_at
             FROM proxy_subscriptions
             ORDER BY id DESC
             """
@@ -3712,10 +4454,12 @@ async def fetch_proxy_subscriptions() -> list[dict]:
             item["nodes"] = json.loads(item.get("nodes") or "[]")
         except json.JSONDecodeError:
             item["nodes"] = []
+        item["nodes"] = _with_node_keys(item["nodes"])
         try:
             item["preview_nodes"] = json.loads(item.get("preview_nodes") or "[]")
         except json.JSONDecodeError:
             item["preview_nodes"] = []
+        item["preview_nodes"] = _with_node_keys(item["preview_nodes"])
         items.append(item)
     return items
 
@@ -3822,6 +4566,11 @@ def _parse_uri_subscription_document(text: str) -> tuple[list[dict], str]:
                 continue
         if scheme == "anytls":
             node = _parse_anytls_uri_node(raw, parsed)
+            if node:
+                nodes.append(node)
+                continue
+        if scheme in {"hysteria2", "hy2"}:
+            node = _parse_hysteria2_uri_node(raw, parsed)
             if node:
                 nodes.append(node)
                 continue
@@ -3943,6 +4692,35 @@ def _parse_anytls_uri_node(raw_uri: str, parsed) -> dict | None:
     return {"name": name, "type": "anytls", "server": server, "port": port_value, "latency_ms": None, "test_status": "idle", "assigned_port": None, "raw": raw}
 
 
+def _parse_hysteria2_uri_node(raw_uri: str, parsed) -> dict | None:
+    server = parsed.hostname or ""
+    try:
+        port_value = int(parsed.port) if parsed.port is not None else 0
+    except (TypeError, ValueError):
+        port_value = 0
+    password = _parsed_userinfo_value(parsed)
+    if not server or port_value <= 0 or not password:
+        return None
+    query = parse_qs(parsed.query, keep_blank_values=True)
+    name = unquote(parsed.fragment or "").strip() or server
+    raw: dict[str, object] = {"name": name, "type": "hysteria2", "server": server, "port": port_value, "password": password, "tls": True}
+    sni = str((query.get("sni") or query.get("peer") or query.get("serverName") or [""])[0] or "").strip()
+    if sni:
+        raw["sni"] = sni
+    insecure = str((query.get("insecure") or query.get("allowInsecure") or [""])[0] or "").strip().lower()
+    if insecure:
+        raw["skip-cert-verify"] = insecure in {"1", "true", "yes"}
+    obfs_type = str((query.get("obfs") or query.get("obfs-type") or query.get("obfs_type") or [""])[0] or "").strip()
+    obfs_password = str((query.get("obfs-password") or query.get("obfs_password") or query.get("obfsPassword") or [""])[0] or "").strip()
+    if obfs_type or obfs_password:
+        raw["obfs"] = {"type": obfs_type or "salamander", "password": obfs_password}
+    for source_key, target_key in (("upmbps", "up_mbps"), ("up_mbps", "up_mbps"), ("downmbps", "down_mbps"), ("down_mbps", "down_mbps")):
+        value = str((query.get(source_key) or [""])[0] or "").strip()
+        if value:
+            raw[target_key] = value
+    return {"name": name, "type": "hysteria2", "server": server, "port": port_value, "latency_ms": None, "test_status": "idle", "assigned_port": None, "raw": raw}
+
+
 def _parsed_userinfo_value(parsed) -> str:
     username = unquote(parsed.username or "").strip()
     password = unquote(parsed.password or "").strip()
@@ -3968,6 +4746,56 @@ def _build_node_summary(nodes: list[dict]) -> str:
     return "，".join(parts)
 
 
+def _is_valid_node_name(node_name: str) -> bool:
+    """
+    检查节点名称是否有效（排除包含特定关键词的节点）
+    
+    排除包含以下关键词的节点：
+    - 剩余
+    - 距离
+    - 到期
+    - 套餐
+    """
+    exclude_keywords = ["剩余", "距离", "到期", "套餐"]
+    node_name_lower = node_name.lower()
+    return not any(keyword in node_name_lower for keyword in exclude_keywords)
+
+
+def _filter_valid_nodes(nodes: list[dict]) -> list[dict]:
+    """
+    过滤掉名称包含特定关键词的节点
+    """
+    return [node for node in nodes if _is_valid_node_name(str(node.get("name") or ""))]
+
+
+def _node_base_identity(node: dict) -> str:
+    raw = node.get("raw") if isinstance(node.get("raw"), dict) else {}
+    identity = {
+        "name": str(node.get("name") or "").strip(),
+        "type": str(node.get("type") or "").strip(),
+        "server": str(node.get("server") or "").strip(),
+        "port": str(node.get("port") or 0),
+        "raw": raw,
+    }
+    return hashlib.sha1(json.dumps(identity, sort_keys=True, ensure_ascii=True).encode("utf-8")).hexdigest()[:16]
+
+
+def _with_node_identity_indexes(nodes: list[dict]) -> list[dict]:
+    seen: dict[str, int] = {}
+    stamped: list[dict] = []
+    for node in nodes:
+        if not isinstance(node, dict):
+            stamped.append(node)
+            continue
+        base = _node_base_identity(node)
+        index = seen.get(base, 0)
+        seen[base] = index + 1
+        next_node = dict(node)
+        next_node["_node_index"] = index
+        stamped.append(next_node)
+    return stamped
+
+
 def _supported_node_summary(nodes: list[dict]) -> str:
     supported = [node for node in nodes if supports_subscription_node(node)]
     if len(supported) == len(nodes):
@@ -3989,12 +4817,43 @@ def _test_tcp_endpoint(host: str, port: int) -> tuple[str, int | None]:
         return "error", None
 
 
-def _speed_test_nodes(nodes: list[dict], limit: int | None = None) -> list[dict]:
+def _test_udp_endpoint(host: str, port: int) -> tuple[str, int | None]:
+    if not host or port <= 0:
+        return "invalid", None
+    start = time.perf_counter()
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(2)
+            sock.connect((host, port))
+            sock.send(b"\x00")
+            latency_ms = int((time.perf_counter() - start) * 1000)
+            return "ok", latency_ms
+    except TimeoutError:
+        return "timeout", None
+    except OSError:
+        return "error", None
+
+
+def _subscription_node_type(node: dict) -> str:
+    raw = node.get("raw") if isinstance(node.get("raw"), dict) else {}
+    node_type = str(raw.get("type") or node.get("type") or "").strip().lower()
+    return "hysteria2" if node_type == "hy2" else node_type
+
+
+async def _speed_test_subscription_node_connectivity(node: dict) -> tuple[str, int | None, str]:
+    if _subscription_node_type(node) == "hysteria2":
+        status, latency = _test_udp_endpoint(str(node.get("server") or "").strip(), int(node.get("port") or 0))
+        return status, latency, "UDP endpoint probe"
+    status, latency = _test_tcp_endpoint(str(node.get("server") or "").strip(), int(node.get("port") or 0))
+    return status, latency, "TCP endpoint probe"
+
+
+async def _speed_test_nodes(nodes: list[dict], limit: int | None = None) -> list[dict]:
     tested: list[dict] = []
     for index, node in enumerate(nodes):
         next_node = dict(node)
         if limit is None or index < limit:
-            status, latency = _test_tcp_endpoint(str(node.get("server") or "").strip(), int(node.get("port") or 0))
+            status, latency, _ = await _speed_test_subscription_node_connectivity(next_node)
             next_node["test_status"] = status
             next_node["latency_ms"] = latency
         else:
@@ -4005,22 +4864,89 @@ def _speed_test_nodes(nodes: list[dict], limit: int | None = None) -> list[dict]
 
 
 def _node_key(node: dict) -> str:
+    fingerprint = _node_base_identity(node)
     return "|".join([
         str(node.get("name") or "").strip(),
         str(node.get("type") or "").strip(),
         str(node.get("server") or "").strip(),
         str(node.get("port") or 0),
+        fingerprint,
+        str(int(node.get("_node_index") or 0)),
     ])
+
+
+def _with_node_keys(nodes: list[dict]) -> list[dict]:
+    keyed: list[dict] = []
+    for node in nodes:
+        if not isinstance(node, dict):
+            keyed.append(node)
+            continue
+        next_node = dict(node)
+        next_node["node_key"] = _node_key(next_node)
+        keyed.append(next_node)
+    return keyed
 
 
 def _node_key_name(node_key: str) -> str:
     return str(node_key or "").split("|", 1)[0].strip()
 
 
+def _node_endpoint_key(node: dict) -> str:
+    raw = node.get("raw") if isinstance(node.get("raw"), dict) else {}
+    node_type = str(raw.get("type") or node.get("type") or "").strip().lower()
+    server = str(raw.get("server") or node.get("server") or "").strip().lower()
+    port = str(raw.get("port") or node.get("port") or 0).strip()
+    return "|".join([node_type, server, port])
+
+
 def _subscription_proxy_name(subscription_name: str, node_name: str) -> str:
     left = subscription_name.strip() or "机场订阅"
     right = node_name.strip() or "节点"
     return f"{left} / {right}"
+
+
+async def _proxy_binding_counts(db: aiosqlite.Connection, proxy_id: int) -> tuple[int, int]:
+    cursor = await db.execute("SELECT COUNT(*) FROM accounts WHERE proxy_id = ?", (proxy_id,))
+    account_count = int((await cursor.fetchone())[0] or 0)
+    await cursor.close()
+    cursor = await db.execute("SELECT COUNT(*) FROM account_groups WHERE default_proxy_id = ?", (proxy_id,))
+    group_count = int((await cursor.fetchone())[0] or 0)
+    await cursor.close()
+    return account_count, group_count
+
+
+async def _reassign_proxy_bindings(db: aiosqlite.Connection, from_proxy_id: int, target_proxy_ids: list[int]) -> dict:
+    targets = [int(proxy_id) for proxy_id in target_proxy_ids if int(proxy_id) > 0 and int(proxy_id) != int(from_proxy_id)]
+    if not targets:
+        return {"accounts": 0, "groups": 0, "target_proxy_id": None}
+    placeholders = ",".join("?" for _ in targets)
+    cursor = await db.execute(
+        f"""
+        SELECT p.id, COUNT(DISTINCT a.id) + COUNT(DISTINCT g.id) AS usage_count
+        FROM proxy_servers p
+        LEFT JOIN accounts a ON a.proxy_id = p.id
+        LEFT JOIN account_groups g ON g.default_proxy_id = p.id
+        WHERE p.id IN ({placeholders}) AND p.enabled = 1
+        GROUP BY p.id
+        ORDER BY usage_count ASC, p.id ASC
+        LIMIT 1
+        """,
+        targets,
+    )
+    row = await cursor.fetchone()
+    await cursor.close()
+    if not row:
+        return {"accounts": 0, "groups": 0, "target_proxy_id": None}
+    target_proxy_id = int(row[0] or 0)
+    if target_proxy_id <= 0:
+        return {"accounts": 0, "groups": 0, "target_proxy_id": None}
+    cursor = await db.execute("UPDATE accounts SET proxy_id = ?, updated_at = CURRENT_TIMESTAMP WHERE proxy_id = ?", (target_proxy_id, from_proxy_id))
+    accounts = int(cursor.rowcount or 0)
+    await cursor.close()
+    cursor = await db.execute("UPDATE account_groups SET default_proxy_id = ?, updated_at = CURRENT_TIMESTAMP WHERE default_proxy_id = ?", (target_proxy_id, from_proxy_id))
+    groups = int(cursor.rowcount or 0)
+    await cursor.close()
+    return {"accounts": accounts, "groups": groups, "target_proxy_id": target_proxy_id}
 
 
 async def _sync_subscription_proxies(db: aiosqlite.Connection, subscription_id: int, *, enabled: bool | None = None) -> dict:
@@ -4038,6 +4964,9 @@ async def _sync_subscription_proxies(db: aiosqlite.Connection, subscription_id: 
         nodes = json.loads(str(item.get("nodes") or "[]"))
     except json.JSONDecodeError:
         nodes = []
+    
+    # 过滤掉包含特定关键词的节点
+    nodes = _with_node_identity_indexes(_filter_valid_nodes(nodes))
 
     subscription_enabled = bool(item.get("enabled")) if enabled is None else bool(enabled)
     supported_nodes = [node for node in nodes if isinstance(node, dict) and supports_subscription_node(node)]
@@ -4053,6 +4982,7 @@ async def _sync_subscription_proxies(db: aiosqlite.Connection, subscription_id: 
                 "proxy_host": "127.0.0.1",
                 "proxy_port": assigned_port,
                 "node_key": node_key,
+                "endpoint_key": _node_endpoint_key(node),
             }
 
     cursor = await db.execute(
@@ -4067,17 +4997,45 @@ async def _sync_subscription_proxies(db: aiosqlite.Connection, subscription_id: 
         node_name = _node_key_name(node_key)
         if node_name and node_name not in existing_by_name:
             existing_by_name[node_name] = node_key
+    existing_by_endpoint: dict[str, list[str]] = {}
+    for node_key in existing:
+        parts = node_key.rsplit("|", 5)
+        if len(parts) != 6:
+            continue
+        endpoint_key = "|".join([parts[1].strip().lower(), parts[2].strip().lower(), parts[3].strip()])
+        if endpoint_key:
+            existing_by_endpoint.setdefault(endpoint_key, []).append(node_key)
+    desired_endpoint_counts: dict[str, int] = {}
+    for payload in desired.values():
+        endpoint_key = str(payload.get("endpoint_key") or "")
+        if endpoint_key:
+            desired_endpoint_counts[endpoint_key] = desired_endpoint_counts.get(endpoint_key, 0) + 1
 
     created = 0
     updated = 0
     disabled = 0
     deleted = 0
+    endpoint_matched = 0
+    name_matched = 0
+    kept_bound = 0
+    deleted_unbound = 0
+    reassigned_accounts = 0
+    reassigned_groups = 0
+    active_proxy_ids: list[int] = []
     for node_key, payload in desired.items():
         existing_id = existing.pop(node_key, 0)
         if not existing_id:
+            endpoint_key = str(payload.get("endpoint_key") or "")
+            endpoint_candidates = existing_by_endpoint.get(endpoint_key, []) if endpoint_key and desired_endpoint_counts.get(endpoint_key, 0) == 1 else []
+            endpoint_candidates = [candidate for candidate in endpoint_candidates if candidate in existing]
+            if len(endpoint_candidates) == 1:
+                existing_id = existing.pop(endpoint_candidates[0], 0)
+                endpoint_matched += 1
+        if not existing_id:
             previous_key = existing_by_name.get(_node_key_name(node_key), "")
-            if previous_key:
+            if previous_key and previous_key in existing:
                 existing_id = existing.pop(previous_key, 0)
+                name_matched += 1
         if existing_id:
             await db.execute(
                 """
@@ -4089,8 +5047,9 @@ async def _sync_subscription_proxies(db: aiosqlite.Connection, subscription_id: 
                 (payload["name"], payload["proxy_host"], payload["proxy_port"], node_key, existing_id),
             )
             updated += 1
+            active_proxy_ids.append(existing_id)
         else:
-            await db.execute(
+            cursor = await db.execute(
                 """
                 INSERT INTO proxy_servers(name, proxy_type, proxy_host, proxy_port, username, password, secret, enabled,
                                           source_type, source_subscription_id, source_node_key, updated_at)
@@ -4098,19 +5057,51 @@ async def _sync_subscription_proxies(db: aiosqlite.Connection, subscription_id: 
                 """,
                 (payload["name"], payload["proxy_host"], payload["proxy_port"], subscription_id, node_key),
             )
+            active_proxy_ids.append(int(cursor.lastrowid or 0))
+            await cursor.close()
             created += 1
 
     for node_key, proxy_id in existing.items():
         if subscription_enabled:
-            await db.execute("DELETE FROM proxy_servers WHERE id = ?", (proxy_id,))
-            deleted += 1
+            account_count, group_count = await _proxy_binding_counts(db, proxy_id)
+            if account_count or group_count:
+                reassigned = await _reassign_proxy_bindings(db, proxy_id, active_proxy_ids)
+                if reassigned.get("target_proxy_id"):
+                    reassigned_accounts += int(reassigned.get("accounts") or 0)
+                    reassigned_groups += int(reassigned.get("groups") or 0)
+                    await db.execute("DELETE FROM proxy_servers WHERE id = ?", (proxy_id,))
+                    deleted += 1
+                    deleted_unbound += 1
+                else:
+                    kept_bound += 1
+                    disabled += 1
+                    await db.execute(
+                        "UPDATE proxy_servers SET enabled = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                        (proxy_id,),
+                    )
+            else:
+                await db.execute("DELETE FROM proxy_servers WHERE id = ?", (proxy_id,))
+                deleted += 1
+                deleted_unbound += 1
         else:
             await db.execute(
                 "UPDATE proxy_servers SET enabled = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
                 (proxy_id,),
             )
             disabled += 1
-    return {"created": created, "updated": updated, "deleted": deleted, "disabled": disabled, "supported": len(supported_nodes)}
+    return {
+        "created": created,
+        "updated": updated,
+        "deleted": deleted,
+        "disabled": disabled,
+        "supported": len(supported_nodes),
+        "endpoint_matched": endpoint_matched,
+        "name_matched": name_matched,
+        "kept_bound": kept_bound,
+        "deleted_unbound": deleted_unbound,
+        "reassigned_accounts": reassigned_accounts,
+        "reassigned_groups": reassigned_groups,
+    }
 
 
 async def _delete_subscription_proxies(db: aiosqlite.Connection, subscription_id: int) -> int:
@@ -4158,6 +5149,35 @@ async def _collect_assigned_ports(db: aiosqlite.Connection, *, exclude_subscript
     return used_ports
 
 
+def _merge_test_results_from_existing(nodes: list[dict], existing_nodes: list[dict]) -> list[dict]:
+    """从旧节点保留测速结果（latency_ms、test_status），按 _node_key() 匹配"""
+    existing_results: dict[str, dict] = {}
+    for existing in existing_nodes:
+        if not isinstance(existing, dict):
+            continue
+        key = _node_key(existing)
+        latency = existing.get("latency_ms")
+        status = existing.get("test_status")
+        if latency is not None or status:
+            existing_results[key] = {
+                "latency_ms": latency,
+                "test_status": status,
+            }
+    
+    merged: list[dict] = []
+    for node in nodes:
+        next_node = dict(node)
+        key = _node_key(node)
+        if key in existing_results:
+            result = existing_results[key]
+            if result.get("latency_ms") is not None:
+                next_node["latency_ms"] = result["latency_ms"]
+            if result.get("test_status"):
+                next_node["test_status"] = result["test_status"]
+        merged.append(next_node)
+    return merged
+
+
 def _assign_ports_to_nodes(nodes: list[dict], *, start_port: int, end_port: int, used_ports: set[int], preserved_ports: dict[str, int]) -> list[dict]:
     next_port = start_port
     assigned_nodes: list[dict] = []
@@ -4184,7 +5204,7 @@ def _assign_ports_to_nodes(nodes: list[dict], *, start_port: int, end_port: int,
         next_node = dict(node)
         next_node["assigned_port"] = None
         preserved_port = preserved_ports.get(_node_key(node))
-        if preserved_port and start_port <= preserved_port <= end_port and preserved_port not in local_used_ports and is_port_available(preserved_port):
+        if preserved_port and start_port <= preserved_port <= end_port and preserved_port not in local_used_ports:
             next_node["assigned_port"] = preserved_port
             local_used_ports.add(preserved_port)
             assigned_nodes.append(next_node)
@@ -4200,6 +5220,8 @@ def _assign_ports_to_nodes(nodes: list[dict], *, start_port: int, end_port: int,
 
 
 async def reassign_enabled_subscription_ports() -> dict:
+    await stop_proxy_runtime()
+    await asyncio.sleep(2.0)
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute("SELECT id, name, nodes FROM proxy_subscriptions WHERE enabled = 1 ORDER BY id ASC")
@@ -4221,6 +5243,7 @@ async def reassign_enabled_subscription_ports() -> dict:
                 nodes = []
             if not nodes:
                 continue
+            nodes = _with_node_identity_indexes(_filter_valid_nodes(nodes))
             preserved_ports = {
                 _node_key(node): int(node.get("assigned_port") or 0)
                 for node in nodes
@@ -4376,10 +5399,15 @@ async def refresh_proxy_subscription(subscription_id: int) -> dict:
         filtered_nodes = nodes
         if region_filter:
             filtered_nodes = [node for node in nodes if any(keyword.lower() in str(node.get("name") or "").lower() for keyword in region_filter)]
+        
+        # 过滤掉包含特定关键词的节点（剩余、距离、到期、套餐）
+        filtered_nodes = _with_node_identity_indexes(_filter_valid_nodes(filtered_nodes))
         try:
             existing_nodes = json.loads(str(item.get("nodes") or "[]"))
         except json.JSONDecodeError:
             existing_nodes = []
+        # 合并旧节点的测速结果
+        filtered_nodes = _merge_test_results_from_existing(filtered_nodes, existing_nodes)
         preserved_ports = {
             _node_key(existing): int(existing.get("assigned_port") or 0)
             for existing in existing_nodes
@@ -4391,6 +5419,9 @@ async def refresh_proxy_subscription(subscription_id: int) -> dict:
         if supported_summary:
             summary = f"{summary} · {supported_summary}" if summary else supported_summary
         refreshed_at = datetime.now().isoformat(timespec="seconds")
+        if int(item.get("enabled") or 0):
+            await stop_proxy_runtime()
+            await asyncio.sleep(2.0)
         async with aiosqlite.connect(DB_PATH) as db:
             stored_nodes = filtered_nodes
             if int(item.get("enabled") or 0):
@@ -4471,6 +5502,8 @@ async def check_proxy_subscriptions_on_startup() -> dict:
     if not rows:
         return {"ok": True, "checked": 0, "refreshed": 0, "failed": 0}
 
+    await stop_proxy_runtime()
+    await asyncio.sleep(2.0)
     refreshed = 0
     failed = 0
     results: list[dict] = []
@@ -4484,10 +5517,15 @@ async def check_proxy_subscriptions_on_startup() -> dict:
             filtered_nodes = nodes
             if region_filter:
                 filtered_nodes = [node for node in nodes if any(keyword.lower() in str(node.get("name") or "").lower() for keyword in region_filter)]
+            
+            # 过滤掉包含特定关键词的节点（剩余、距离、到期、套餐）
+            filtered_nodes = _with_node_identity_indexes(_filter_valid_nodes(filtered_nodes))
             try:
                 existing_nodes = json.loads(str(item.get("nodes") or "[]"))
             except json.JSONDecodeError:
                 existing_nodes = []
+            # 合并旧节点的测速结果
+            filtered_nodes = _merge_test_results_from_existing(filtered_nodes, existing_nodes)
             preserved_ports = {
                 _node_key(existing): int(existing.get("assigned_port") or 0)
                 for existing in existing_nodes
@@ -4568,7 +5606,7 @@ async def speed_test_proxy_subscription(subscription_id: int) -> dict:
     if not preview_nodes:
         return {"ok": False, "message": "请先刷新订阅，当前没有可测速节点"}
 
-    tested_nodes = _speed_test_nodes(preview_nodes)
+    tested_nodes = await _speed_test_nodes(preview_nodes)
     preview_nodes = tested_nodes[: min(8, len(tested_nodes))]
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute(
@@ -4603,19 +5641,68 @@ async def speed_test_proxy_subscription_node(subscription_id: int, node_key: str
         if not nodes:
             return {"ok": False, "message": "请先刷新订阅，当前没有可测速节点"}
 
-        updated_nodes: list[dict] = []
-        matched_node: dict | None = None
-        for item in nodes:
-            next_node = dict(item) if isinstance(item, dict) else item
-            if isinstance(next_node, dict) and _node_key(next_node) == node_key:
-                status, latency = _test_tcp_endpoint(str(next_node.get("server") or "").strip(), int(next_node.get("port") or 0))
-                next_node["test_status"] = status
-                next_node["latency_ms"] = latency
-                matched_node = next_node
-            updated_nodes.append(next_node)
+        # 优先使用完整 node_key 精确匹配；兼容前端发送的简化 key：
+        # - name|type|server|port
+        # - name|type|server|port|index
+        parts = node_key.split("|")
+        legacy_target: tuple[str, str, str, str] | None = None
+        legacy_index: int | None = None
+        if len(parts) >= 4:
+            legacy_target = (
+                parts[0].strip(),
+                parts[1].strip(),
+                parts[2].strip(),
+                parts[3].strip(),
+            )
+        if len(parts) == 5:
+            try:
+                legacy_index = max(0, int(parts[4].strip() or "0"))
+            except ValueError:
+                legacy_index = None
 
-        if not matched_node:
-            return {"ok": False, "message": "Node not found"}
+        matched_index: int | None = None
+        matched_node: dict | None = None
+        for index, item in enumerate(nodes):
+            if not isinstance(item, dict):
+                continue
+
+            if _node_key(item) == node_key:
+                matched_index = index
+                matched_node = dict(item)
+                break
+
+        if matched_node is None and legacy_target is not None and len(parts) in (4, 5):
+            for index, item in enumerate(nodes):
+                if not isinstance(item, dict):
+                    continue
+                node_identity = (
+                    str(item.get("name") or "").strip(),
+                    str(item.get("type") or "").strip(),
+                    str(item.get("server") or "").strip(),
+                    str(item.get("port") or 0),
+                )
+                if node_identity != legacy_target:
+                    continue
+                item_index = max(0, int(item.get("_node_index") or 0))
+                if legacy_index is not None and item_index != legacy_index:
+                    continue
+                matched_index = index
+                matched_node = dict(item)
+                break
+
+        if matched_node is None or matched_index is None:
+            return {"ok": False, "message": "节点未找到，可能已被删除或修改", "node": None}
+
+        status, latency, _ = await _speed_test_subscription_node_connectivity(matched_node)
+        matched_node["test_status"] = status
+        matched_node["latency_ms"] = latency
+
+        updated_nodes: list[dict] = []
+        for index, item in enumerate(nodes):
+            if index == matched_index:
+                updated_nodes.append(matched_node)
+            else:
+                updated_nodes.append(dict(item) if isinstance(item, dict) else item)
 
         preview_nodes = updated_nodes[: min(8, len(updated_nodes))]
         await db.execute(
@@ -4624,6 +5711,7 @@ async def speed_test_proxy_subscription_node(subscription_id: int, node_key: str
         )
         await db.commit()
 
+    matched_node["node_key"] = _node_key(matched_node)
     return {"ok": True, "message": f"节点 {matched_node.get('name') or node_key} 测速完成", "node": matched_node}
 
 
@@ -4655,6 +5743,292 @@ async def _speed_test_subscription_nodes(nodes: list[dict]) -> list[dict]:
         next_node["latency_ms"] = latency_ms
         tested.append(next_node)
     return tested
+
+
+async def warmup_task_subscription_proxies(task_id: int) -> dict:
+    """任务启动前预热账号已绑定但未测速的机场订阅节点。"""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute("SELECT id, name, category, account_ids FROM tasks WHERE id = ?", (task_id,))
+        task_row = await cursor.fetchone()
+        await cursor.close()
+        if not task_row:
+            return {"ok": False, "message": "任务不存在", "tested": 0, "skipped": 0}
+
+        category = str(task_row["category"] or "")
+        if category not in {"group_message", "bulk_invite", "account_nurture"}:
+            return {"ok": True, "message": "该任务类型不需要代理预热", "tested": 0, "skipped": 0}
+
+        try:
+            account_ids = [int(item) for item in json.loads(task_row["account_ids"] or "[]") if int(item) > 0]
+        except (TypeError, ValueError, json.JSONDecodeError):
+            account_ids = []
+        if not account_ids:
+            await _append_event_log(
+                db,
+                level="info",
+                event_type="task_proxy_warmup_skipped",
+                message=f"任务 {task_id} 代理预热跳过：任务没有账号",
+                details={"task_id": task_id, "category": category},
+            )
+            await db.commit()
+            return {"ok": True, "message": "任务没有账号，跳过代理预热", "tested": 0, "skipped": 0}
+
+        placeholders = ",".join("?" for _ in account_ids)
+        cursor = await db.execute(
+            f"""
+            SELECT DISTINCT p.source_subscription_id, p.source_node_key
+            FROM accounts a
+            LEFT JOIN account_groups g ON g.id = a.group_id
+            JOIN proxy_servers p ON p.id = COALESCE(a.proxy_id, g.default_proxy_id)
+            WHERE a.id IN ({placeholders})
+              AND p.enabled = 1
+              AND p.source_type = 'subscription'
+              AND p.source_subscription_id IS NOT NULL
+              AND TRIM(COALESCE(p.source_node_key, '')) != ''
+            """,
+            account_ids,
+        )
+        proxy_rows = [dict(row) for row in await cursor.fetchall()]
+        await cursor.close()
+        if not proxy_rows:
+            await _append_event_log(
+                db,
+                level="info",
+                event_type="task_proxy_warmup_skipped",
+                message=f"任务 {task_id} 代理预热跳过：任务账号未绑定机场订阅代理",
+                details={"task_id": task_id, "category": category, "account_ids": account_ids},
+            )
+            await db.commit()
+            return {"ok": True, "message": "任务账号未绑定机场订阅代理，跳过代理预热", "tested": 0, "skipped": 0}
+
+        await _append_event_log(
+            db,
+            level="info",
+            event_type="task_proxy_warmup_started",
+            message=f"任务 {task_id} 开始代理预热：发现 {len(proxy_rows)} 个绑定订阅节点",
+            details={"task_id": task_id, "category": category, "account_ids": account_ids, "proxy_rows": proxy_rows},
+        )
+        await db.commit()
+
+        runtime_status = await ensure_proxy_runtime_started()
+        if not runtime_status.get("running"):
+            await _append_event_log(
+                db,
+                level="warning",
+                event_type="task_proxy_warmup_skipped",
+                message=f"任务 {task_id} 代理预热跳过：机场代理核心未运行",
+                details={"task_id": task_id, "runtime_status": runtime_status},
+            )
+            await db.commit()
+            return {"ok": False, "message": runtime_status.get("message") or "机场代理核心未运行", "tested": 0, "skipped": len(proxy_rows)}
+
+        by_subscription: dict[int, set[str]] = {}
+        for row in proxy_rows:
+            by_subscription.setdefault(int(row["source_subscription_id"] or 0), set()).add(str(row["source_node_key"] or ""))
+
+        tested = 0
+        skipped = 0
+        results: list[dict] = []
+        for subscription_id, node_keys in by_subscription.items():
+            cursor = await db.execute("SELECT name, nodes FROM proxy_subscriptions WHERE id = ?", (subscription_id,))
+            sub_row = await cursor.fetchone()
+            await cursor.close()
+            if not sub_row:
+                skipped += len(node_keys)
+                continue
+            try:
+                nodes = json.loads(str(sub_row["nodes"] or "[]"))
+            except json.JSONDecodeError:
+                nodes = []
+            # 过滤掉包含特定关键词的节点
+            nodes = _filter_valid_nodes(nodes)
+            updated_nodes: list[dict] = []
+            changed = False
+            matched_keys: set[str] = set()
+            for node in nodes:
+                next_node = dict(node) if isinstance(node, dict) else node
+                if not isinstance(next_node, dict):
+                    updated_nodes.append(next_node)
+                    continue
+                node_key = _node_key(next_node)
+                if node_key in node_keys:
+                    matched_keys.add(node_key)
+                    should_test_node = True
+                else:
+                    # 如果账号绑定的 proxy_servers 节点 key 和订阅节点 key 已经对不上，
+                    # 兜底预热该订阅里所有未测速且已分配端口的节点，避免看起来完全没动作。
+                    should_test_node = False
+                if not should_test_node:
+                    updated_nodes.append(next_node)
+                    continue
+                status = str(next_node.get("test_status") or "").strip().lower()
+                has_latency = isinstance(next_node.get("latency_ms"), int)
+                if status in {"ok", "timeout", "error"} or has_latency:
+                    skipped += 1
+                    updated_nodes.append(next_node)
+                    continue
+                status, latency_ms, test_message = await _speed_test_subscription_node_connectivity(next_node)
+                next_node["test_status"] = status
+                next_node["latency_ms"] = latency_ms
+                tested += 1
+                changed = True
+                await _update_subscription_warmup_node(subscription_id, node_key, status=status, latency_ms=latency_ms)
+                results.append({"subscription_id": subscription_id, "node_key": node_key, "ok": status == "ok", "latency_ms": latency_ms, "test_type": "udp" if _subscription_node_type(next_node) == "hysteria2" else "tcp", "message": test_message})
+                updated_nodes.append(next_node)
+            if not matched_keys:
+                fallback_nodes: list[dict] = []
+                for node in updated_nodes:
+                    if not isinstance(node, dict):
+                        fallback_nodes.append(node)
+                        continue
+                    status = str(node.get("test_status") or "").strip().lower()
+                    has_latency = isinstance(node.get("latency_ms"), int)
+                    if status in {"ok", "timeout", "error"} or has_latency:
+                        fallback_nodes.append(node)
+                        continue
+                    status, latency_ms, test_message = await _speed_test_subscription_node_connectivity(node)
+                    node["test_status"] = status
+                    node["latency_ms"] = latency_ms
+                    tested += 1
+                    changed = True
+                    current_node_key = _node_key(node)
+                    await _update_subscription_warmup_node(subscription_id, current_node_key, status=status, latency_ms=latency_ms)
+                    results.append({"subscription_id": subscription_id, "node_key": current_node_key, "ok": status == "ok", "latency_ms": latency_ms, "fallback": True, "test_type": "udp" if _subscription_node_type(node) == "hysteria2" else "tcp", "message": test_message})
+                    fallback_nodes.append(node)
+                updated_nodes = fallback_nodes
+            if changed:
+                await db.execute(
+                    "UPDATE proxy_subscriptions SET nodes = ?, preview_nodes = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    (json.dumps(updated_nodes, ensure_ascii=True), json.dumps(updated_nodes[: min(8, len(updated_nodes))], ensure_ascii=True), subscription_id),
+                )
+
+        await _append_event_log(
+            db,
+            level="info",
+            event_type="task_proxy_warmup_finished",
+            message=f"任务 {task_id} 代理预热完成：测速 {tested} 个，跳过 {skipped} 个",
+            details={"task_id": task_id, "category": category, "tested": tested, "skipped": skipped, "results": results},
+        )
+        await db.commit()
+    return {"ok": True, "tested": tested, "skipped": skipped, "results": results}
+
+
+async def check_task_account_proxy_preflight(task_id: int) -> dict:
+    """Check whether task execution accounts have an effective proxy binding."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute("SELECT id, category, account_ids FROM tasks WHERE id = ?", (task_id,))
+        task_row = await cursor.fetchone()
+        await cursor.close()
+        if not task_row:
+            return {"ok": False, "message": "任务不存在"}
+
+        try:
+            raw_account_ids = json.loads(str(task_row["account_ids"] or "[]"))
+        except (TypeError, ValueError, json.JSONDecodeError):
+            raw_account_ids = []
+        account_ids = sorted({int(item) for item in raw_account_ids if int(item) > 0})
+        if not account_ids:
+            return {
+                "ok": True,
+                "total_accounts": 0,
+                "valid_proxy_accounts": 0,
+                "invalid_proxy_accounts": 0,
+                "has_invalid_proxy_accounts": False,
+                "reason_counts": {},
+                "message": "任务没有执行账号",
+            }
+
+        placeholders = ",".join("?" for _ in account_ids)
+        cursor = await db.execute(
+            f"""
+            SELECT a.id, a.proxy_id, g.default_proxy_id,
+                   p.id AS proxy_row_id, p.enabled AS proxy_enabled,
+                   gp.id AS group_proxy_row_id, gp.enabled AS group_proxy_enabled
+            FROM accounts a
+            LEFT JOIN account_groups g ON g.id = a.group_id
+            LEFT JOIN proxy_servers p ON p.id = a.proxy_id
+            LEFT JOIN proxy_servers gp ON gp.id = g.default_proxy_id
+            WHERE a.id IN ({placeholders})
+            """,
+            account_ids,
+        )
+        rows = [dict(row) for row in await cursor.fetchall()]
+        await cursor.close()
+
+    found_ids = {int(row.get("id") or 0) for row in rows}
+    reason_counts: dict[str, int] = {}
+    valid_count = 0
+
+    def add_reason(reason: str) -> None:
+        reason_counts[reason] = reason_counts.get(reason, 0) + 1
+
+    for account_id in account_ids:
+        if account_id not in found_ids:
+            add_reason("账号记录不存在")
+
+    for row in rows:
+        account_proxy_id = int(row.get("proxy_id") or 0)
+        group_proxy_id = int(row.get("default_proxy_id") or 0)
+        if account_proxy_id > 0:
+            if not row.get("proxy_row_id"):
+                add_reason("账号绑定的代理记录已丢失")
+            elif not bool(row.get("proxy_enabled")):
+                add_reason("账号绑定的代理已停用")
+            else:
+                valid_count += 1
+            continue
+        if group_proxy_id > 0:
+            if not row.get("group_proxy_row_id"):
+                add_reason("分组默认代理记录已丢失")
+            elif not bool(row.get("group_proxy_enabled")):
+                add_reason("分组默认代理已停用")
+            else:
+                valid_count += 1
+            continue
+        add_reason("未配置账号代理或分组默认代理")
+
+    invalid_count = sum(reason_counts.values())
+    return {
+        "ok": True,
+        "total_accounts": len(account_ids),
+        "valid_proxy_accounts": valid_count,
+        "invalid_proxy_accounts": invalid_count,
+        "has_invalid_proxy_accounts": invalid_count > 0,
+        "reason_counts": reason_counts,
+        "message": f"执行账号代理检查完成：有效 {valid_count} 个，异常 {invalid_count} 个",
+    }
+
+
+async def _update_subscription_warmup_node(subscription_id: int, node_key: str, *, status: str, latency_ms: int | None) -> None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute("SELECT nodes FROM proxy_subscriptions WHERE id = ?", (subscription_id,))
+        row = await cursor.fetchone()
+        await cursor.close()
+        if not row:
+            return
+        try:
+            nodes = json.loads(str(row["nodes"] or "[]"))
+        except json.JSONDecodeError:
+            return
+        changed = False
+        updated_nodes: list[dict] = []
+        for item in nodes:
+            node = dict(item) if isinstance(item, dict) else item
+            if isinstance(node, dict) and _node_key(node) == node_key:
+                node["test_status"] = status
+                node["latency_ms"] = latency_ms
+                changed = True
+            updated_nodes.append(node)
+        if not changed:
+            return
+        await db.execute(
+            "UPDATE proxy_subscriptions SET nodes = ?, preview_nodes = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (json.dumps(updated_nodes, ensure_ascii=True), json.dumps(updated_nodes[: min(8, len(updated_nodes))], ensure_ascii=True), subscription_id),
+        )
+        await db.commit()
 
 
 async def set_proxy_subscription_enabled(subscription_id: int, enabled: bool) -> dict:
@@ -5125,7 +6499,7 @@ async def fetch_logs(limit: int = 150) -> list[dict]:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             """
-            SELECT id, level, event_type, message, details, created_at
+            SELECT id, level, event_type, message, details, datetime(created_at, 'localtime') AS created_at
             FROM event_logs
             ORDER BY id DESC
             LIMIT ?
@@ -5389,6 +6763,149 @@ async def update_knowledge_base(knowledge_base_id: int, payload: dict) -> dict:
     return {"ok": updated > 0, "updated": updated}
 
 
+TG_AI_CLASSIFICATION_COLORS = {
+    "正常群组": "#10B981",
+    "色情": "#EF4444",
+    "博彩": "#F59E0B",
+    "诈骗": "#EC4899",
+    "灰产工具": "#8B5CF6",
+    "资源交易": "#06B6D4",
+    "跨境电商": "#3B82F6",
+    "虚拟货币": "#14B8A6",
+    "可疑": "#6B7280",
+}
+
+
+def _tg_ai_category_color(name: str) -> str:
+    return TG_AI_CLASSIFICATION_COLORS.get(name, "#6B7280")
+
+
+async def fetch_tg_resources_by_ids(resource_ids: list[int]) -> list[dict]:
+    normalized = sorted({int(resource_id) for resource_id in resource_ids if int(resource_id) > 0})
+    if not normalized:
+        return []
+    placeholders = ",".join("?" for _ in normalized)
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            f"""
+            SELECT r.*, c.name AS category_name, c.color AS category_color
+            FROM tg_resources r
+            LEFT JOIN tg_resource_categories c ON c.id = r.category_id
+            WHERE r.id IN ({placeholders})
+            ORDER BY r.updated_at DESC, r.id DESC
+            """,
+            normalized,
+        )
+        rows = await cursor.fetchall()
+        await cursor.close()
+    return [_decode_tg_resource_row(dict(row)) for row in rows]
+
+
+async def save_tg_resource_ai_classification_suggestions(results: list[dict]) -> dict:
+    cleaned: list[tuple[str, str, int]] = []
+    for item in results:
+        try:
+            resource_id = int(item.get("id") or 0)
+        except (TypeError, ValueError):
+            resource_id = 0
+        category_name = str(item.get("category") or "").strip()
+        reason = str(item.get("reason") or "").strip()[:200]
+        if resource_id > 0 and category_name:
+            cleaned.append((category_name[:50], reason, resource_id))
+    if not cleaned:
+        return {"ok": False, "updated": 0, "message": "没有可保存的AI分类结果"}
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.executemany(
+            """
+            UPDATE tg_resources
+            SET ai_suggested_category_name = ?, ai_classification_reason = ?, ai_classified_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            cleaned,
+        )
+        updated = cursor.rowcount
+        await cursor.close()
+        await db.commit()
+    return {"ok": True, "updated": updated}
+
+
+async def clear_tg_resource_ai_classification_suggestions(resource_ids: list[int]) -> dict:
+    normalized = sorted({int(resource_id) for resource_id in resource_ids if int(resource_id) > 0})
+    if not normalized:
+        return {"ok": False, "updated": 0, "message": "未选择资源"}
+    placeholders = ",".join("?" for _ in normalized)
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            f"""
+            UPDATE tg_resources
+            SET ai_suggested_category_name = '', ai_classification_reason = ''
+            WHERE id IN ({placeholders})
+            """,
+            normalized,
+        )
+        updated = cursor.rowcount
+        await cursor.close()
+        await db.commit()
+    return {"ok": updated > 0, "updated": updated}
+
+
+async def apply_tg_resource_ai_classification_suggestions(resource_ids: list[int], category_mapping: dict[int, str] | None = None) -> dict:
+    normalized = sorted({int(resource_id) for resource_id in resource_ids if int(resource_id) > 0})
+    if not normalized:
+        return {"ok": False, "applied": 0, "created_categories": [], "message": "未选择资源"}
+    placeholders = ",".join("?" for _ in normalized)
+    created_categories: list[str] = []
+    applied = 0
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            f"SELECT id, ai_suggested_category_name FROM tg_resources WHERE id IN ({placeholders})",
+            normalized,
+        )
+        rows = await cursor.fetchall()
+        await cursor.close()
+        category_cache: dict[str, int] = {}
+        for row in rows:
+            resource_id = int(row["id"])
+            # 如果提供了自定义映射，使用映射的分类；否则使用AI建议的分类
+            if category_mapping and resource_id in category_mapping:
+                category_name = str(category_mapping[resource_id]).strip()
+            else:
+                category_name = str(row["ai_suggested_category_name"] or "").strip()
+            
+            if not category_name:
+                continue
+            category_id = category_cache.get(category_name)
+            if not category_id:
+                category_cursor = await db.execute("SELECT id FROM tg_resource_categories WHERE name = ?", (category_name,))
+                category_row = await category_cursor.fetchone()
+                await category_cursor.close()
+                if category_row:
+                    category_id = int(category_row[0])
+                else:
+                    insert_cursor = await db.execute(
+                        "INSERT INTO tg_resource_categories(name, color, sort_order, note, is_system) VALUES (?, ?, ?, ?, 0)",
+                        (category_name, _tg_ai_category_color(category_name), 0, "AI分类自动创建"),
+                    )
+                    category_id = int(insert_cursor.lastrowid)
+                    await insert_cursor.close()
+                    created_categories.append(category_name)
+                category_cache[category_name] = category_id
+            update_cursor = await db.execute(
+                """
+                UPDATE tg_resources
+                SET category_id = ?, ai_suggested_category_name = '', ai_classification_reason = ''
+                WHERE id = ?
+                """,
+                (category_id, resource_id),
+            )
+            applied += update_cursor.rowcount
+            await update_cursor.close()
+        await db.commit()
+    return {"ok": True, "applied": applied, "created_categories": created_categories}
+
+
 async def set_default_knowledge_base(knowledge_base_id: int) -> dict:
     async with aiosqlite.connect(DB_PATH) as db:
         cursor = await db.execute("SELECT id FROM ai_knowledge_bases WHERE id = ?", (knowledge_base_id,))
@@ -5585,7 +7102,8 @@ async def fetch_tasks() -> list[dict]:
             """
             SELECT id, name, category, behavior_mode, description, keywords,
                    daily_user_trigger_limit, monitor_collect_group_links, skip_join_monitor, poll_interval_seconds,
-                   first_reply_templates, forward_as_original, ai_prompt_enabled, ai_followup_enabled, ai_knowledge_base_source, ai_knowledge_base_id, ai_knowledge_base, ai_followup_auto_handoff_keywords, ai_followup_safety_mode, ai_intent_enabled, ai_intent_prompt, ai_intent_match_action, forward_append_context, task_groups, group_links, account_ids,
+                   first_reply_templates, forward_as_original, ai_prompt_enabled, ai_followup_enabled, ai_knowledge_base_source, ai_knowledge_base_id, ai_knowledge_base, ai_followup_auto_handoff_keywords, ai_followup_safety_mode, ai_intent_enabled, ai_intent_prompt, ai_intent_match_action, forward_append_context, task_groups, group_links, account_ids, account_group_ids,
+                   nurture_strategy, nurture_online_batch_size, nurture_rotation_interval_minutes, nurture_online_duration_minutes, nurture_actions_config,
                    hit_count, status, started_at, created_at, updated_at
             FROM tasks
             ORDER BY id DESC
@@ -5629,7 +7147,11 @@ async def fetch_tasks() -> list[dict]:
         task_ids = [int(row["id"]) for row in rows]
         group_message_configs = await _fetch_group_message_configs(db, task_ids)
         group_message_stats = await _fetch_group_message_stats(db, task_ids)
+        group_message_group_summaries = await _fetch_group_message_group_summaries(db, task_ids)
         active_user_collect_configs = await _fetch_active_user_collect_configs(db, task_ids)
+        bulk_invite_configs = await _fetch_bulk_invite_configs(db, task_ids)
+        bulk_invite_stats = await _fetch_bulk_invite_stats(db, task_ids)
+        nurture_stats = await _fetch_nurture_stats(db, task_ids)
     binding_stats = {int(row["task_id"]): dict(row) for row in binding_rows}
     items: list[dict] = []
     for row in rows:
@@ -5669,6 +7191,17 @@ async def fetch_tasks() -> list[dict]:
         if str(item.get("category") or "") == "group_message":
             config = group_message_configs.get(int(item["id"])) or _decode_group_message_config_row(None)
             send_stats = group_message_stats.get(int(item["id"])) or {}
+            group_summaries = group_message_group_summaries.get(int(item["id"])) or {}
+            for group in item.get("task_groups") or []:
+                if not isinstance(group, dict):
+                    continue
+                group_link = str(group.get("group_link") or "")
+                summary = group_summaries.get(group_link) or {}
+                if summary.get("group_status"):
+                    group["group_status"] = summary["group_status"]
+                group["sentCount"] = str(summary.get("sentCount") or "0")
+                group["failCount"] = str(summary.get("failCount") or "0")
+                group["lastSentAt"] = str(summary.get("lastSentAt") or "")
             item["group_message_config"] = config
             item["send_total"] = int(send_stats.get("send_total") or 0)
             item["send_success_count"] = int(send_stats.get("send_success_count") or 0)
@@ -5677,7 +7210,32 @@ async def fetch_tasks() -> list[dict]:
             item["send_pending_count"] = int(send_stats.get("send_pending_count") or 0)
         if str(item.get("category") or "") == "active_user_collect":
             item["active_user_collect_config"] = active_user_collect_configs.get(int(item["id"])) or _default_active_user_collect_config()
-        item["runtime_seconds"] = _runtime_seconds(item.get("started_at")) if item.get("status") in {"running", "paused"} else 0
+        if str(item.get("category") or "") == "bulk_invite":
+            config = bulk_invite_configs.get(int(item["id"])) or {}
+            stats = bulk_invite_stats.get(int(item["id"])) or {}
+            item.update(config)
+            item["contact_count"] = int(stats.get("total") or 0)
+            item["success_count"] = int(stats.get("success") or 0)
+            item["failed_count"] = int(stats.get("failed") or 0)
+            item["pending_count"] = int(stats.get("pending") or 0)
+            item["skipped_count"] = int(stats.get("skipped") or 0)
+            item["preparing_accounts"] = int(stats.get("preparing_accounts") or 0)
+            item["working_accounts"] = int(stats.get("working_accounts") or 0)
+            item["cooling_accounts"] = int(stats.get("cooling_accounts") or 0)
+            item["account_exception_count"] = int(stats.get("exception_accounts") or 0)
+        if str(item.get("category") or "") == "account_nurture":
+            stats = nurture_stats.get(int(item["id"])) or {}
+            item["nurture_total_accounts"] = int(stats.get("total_accounts") or 0)
+            item["nurture_online_accounts"] = int(stats.get("online_accounts") or 0)
+            item["nurture_completed_accounts"] = int(stats.get("completed_accounts") or 0)
+            current_round_index = stats.get("current_round_index")
+            item["nurture_current_round"] = int(current_round_index) + 1 if current_round_index is not None else 0
+            item["nurture_total_rounds"] = int(stats.get("total_rounds") or 0)
+            item["nurture_total_actions"] = int(stats.get("total_actions") or 0)
+            item["nurture_messages_sent"] = int(stats.get("messages_sent") or 0)
+            item["nurture_reactions_made"] = int(stats.get("reactions_made") or 0)
+            item["nurture_groups_joined"] = int(stats.get("groups_joined") or 0)
+        item["runtime_seconds"] = _runtime_seconds(item.get("started_at")) if item.get("status") == "running" else 0
         items.append(item)
     return items
 
@@ -5720,9 +7278,11 @@ def _json_load_list(value: object) -> list:
 
 def _default_active_user_collect_config() -> dict:
     return {
+        "collection_mode": "activity",
         "lookback_hours": 24,
         "min_messages": 3,
         "sampled_messages_per_user": 3,
+        "last_seen_within_hours": 24,
         "exclude_bots": True,
         "require_username": False,
         "exclude_premium": False,
@@ -5751,9 +7311,109 @@ def _decode_active_user_collect_config_row(row: dict | None) -> dict:
     item.update(row)
     for key in ("exclude_bots", "require_username", "exclude_premium", "only_premium", "exclude_existing_customers", "dedupe_pool"):
         item[key] = bool(item.get(key))
-    for key in ("lookback_hours", "min_messages", "sampled_messages_per_user", "max_users_per_group_per_run", "max_users_total", "recurring_minutes", "end_target_count"):
+    for key in ("lookback_hours", "min_messages", "sampled_messages_per_user", "last_seen_within_hours", "max_users_per_group_per_run", "max_users_total", "recurring_minutes", "end_target_count"):
         item[key] = int(item.get(key) or 0)
     return item
+
+
+def _decode_bulk_invite_config_row(row: dict | None) -> dict:
+    if not row:
+        return {}
+    item = dict(row)
+    item["target_kind"] = _normalize_bulk_invite_target_kind(item.get("target_kind"))
+    for key in ("exclude_in_group", "exclude_privacy_restricted", "require_username", "enable_prepare_accounts", "enable_account_rotation"):
+        item[key] = bool(item.get(key))
+    for key in ("member_count", "creator_account_id", "account_group_id", "invites_per_account", "invite_interval_seconds", "max_concurrent_accounts", "join_interval_seconds", "admin_setup_interval_seconds", "bootstrap_admin_count", "account_cooldown_hours", "rotation_check_interval_seconds"):
+        item[key] = int(item.get(key) or 0)
+    try:
+        item["deputy_admin_ids"] = [int(value) for value in json.loads(str(item.get("deputy_admin_ids") or "[]")) if value]
+    except (TypeError, ValueError, json.JSONDecodeError):
+        item["deputy_admin_ids"] = []
+    return item
+
+
+async def _fetch_bulk_invite_configs(db: aiosqlite.Connection, task_ids: list[int]) -> dict[int, dict]:
+    if not task_ids:
+        return {}
+    placeholders = ",".join("?" for _ in task_ids)
+    cursor = await db.execute(f"SELECT * FROM bulk_invite_task_configs WHERE task_id IN ({placeholders})", task_ids)
+    rows = await cursor.fetchall()
+    await cursor.close()
+    return {int(row["task_id"]): _decode_bulk_invite_config_row(dict(row)) for row in rows}
+
+
+async def _fetch_bulk_invite_stats(db: aiosqlite.Connection, task_ids: list[int]) -> dict[int, dict]:
+    if not task_ids:
+        return {}
+    placeholders = ",".join("?" for _ in task_ids)
+    cursor = await db.execute(
+        f"""
+        SELECT c.task_id,
+               COUNT(*) AS total,
+               SUM(CASE WHEN c.status = 'success' THEN 1 ELSE 0 END) AS success,
+               SUM(CASE WHEN c.status = 'failed' THEN 1 ELSE 0 END) AS failed,
+               SUM(CASE WHEN c.status = 'pending' THEN 1 ELSE 0 END) AS pending,
+               SUM(CASE WHEN c.status = 'skipped' THEN 1 ELSE 0 END) AS skipped,
+               COALESCE(a.preparing_accounts, 0) AS preparing_accounts,
+               COALESCE(a.working_accounts, 0) AS working_accounts,
+               COALESCE(a.cooling_accounts, 0) AS cooling_accounts,
+               COALESCE(a.exception_accounts, 0) AS exception_accounts
+        FROM bulk_invite_contacts c
+        LEFT JOIN (
+            SELECT task_id,
+                   SUM(CASE WHEN status = 'preparing' THEN 1 ELSE 0 END) AS preparing_accounts,
+                   SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END) AS working_accounts,
+                   SUM(CASE WHEN status IN ('completed', 'floodwait') AND next_available_at > datetime('now') THEN 1 ELSE 0 END) AS cooling_accounts,
+                   SUM(CASE WHEN status IN ('error', 'floodwait') THEN 1 ELSE 0 END) AS exception_accounts
+            FROM bulk_invite_assignments
+            WHERE task_id IN ({placeholders})
+            GROUP BY task_id
+        ) a ON a.task_id = c.task_id
+        WHERE c.task_id IN ({placeholders})
+        GROUP BY c.task_id
+        """,
+        [*task_ids, *task_ids],
+    )
+    rows = await cursor.fetchall()
+    await cursor.close()
+    return {int(row["task_id"]): dict(row) for row in rows}
+
+
+async def _fetch_nurture_stats(db: aiosqlite.Connection, task_ids: list[int]) -> dict[int, dict]:
+    if not task_ids:
+        return {}
+    placeholders = ",".join("?" for _ in task_ids)
+    cursor = await db.execute(
+        f"""
+        SELECT r.task_id,
+               COUNT(DISTINCT r.account_id) AS total_accounts,
+               SUM(CASE WHEN r.status = 'online' THEN 1 ELSE 0 END) AS online_accounts,
+               SUM(CASE WHEN r.status IN ('done', 'error') OR r.actions_performed > 0 THEN 1 ELSE 0 END) AS completed_accounts,
+               COALESCE(MAX(r.batch_index) + 1, 0) AS total_rounds,
+               MIN(CASE WHEN r.status = 'online' OR (r.next_rotation_at IS NOT NULL AND r.status = 'done') THEN r.batch_index END) AS current_round_index,
+               COALESCE(a.total_actions, 0) AS total_actions,
+               COALESCE(a.messages_sent, 0) AS messages_sent,
+               COALESCE(a.reactions_made, 0) AS reactions_made,
+               COALESCE(a.groups_joined, 0) AS groups_joined
+        FROM account_nurture_runtime r
+        LEFT JOIN (
+            SELECT task_id,
+                   COUNT(*) AS total_actions,
+                   SUM(CASE WHEN action_type = 'send_message_to_group' THEN 1 ELSE 0 END) AS messages_sent,
+                   SUM(CASE WHEN action_type = 'react' THEN 1 ELSE 0 END) AS reactions_made,
+                   SUM(CASE WHEN action_type = 'join_group' THEN 1 ELSE 0 END) AS groups_joined
+            FROM account_nurture_actions
+            WHERE task_id IN ({placeholders})
+            GROUP BY task_id
+        ) a ON a.task_id = r.task_id
+        WHERE r.task_id IN ({placeholders})
+        GROUP BY r.task_id
+        """,
+        [*task_ids, *task_ids],
+    )
+    rows = await cursor.fetchall()
+    await cursor.close()
+    return {int(row["task_id"]): dict(row) for row in rows}
 
 
 async def _fetch_active_user_collect_configs(db: aiosqlite.Connection, task_ids: list[int]) -> dict[int, dict]:
@@ -5902,6 +7562,72 @@ async def _fetch_group_message_stats(db: aiosqlite.Connection, task_ids: list[in
     return {int(row["task_id"]): dict(row) for row in rows}
 
 
+async def _fetch_group_message_group_summaries(db: aiosqlite.Connection, task_ids: list[int]) -> dict[int, dict[str, dict]]:
+    if not task_ids:
+        return {}
+    placeholders = ",".join("?" for _ in task_ids)
+    cursor = await db.execute(
+        f"""
+        SELECT task_id, group_link,
+               SUM(CASE WHEN status = 'sent' THEN 1 ELSE 0 END) AS sent_count,
+               SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed_count,
+               MAX(CASE WHEN status = 'sent' THEN COALESCE(sent_at, updated_at, created_at) ELSE NULL END) AS last_sent_at
+        FROM group_message_send_records
+        WHERE task_id IN ({placeholders})
+        GROUP BY task_id, group_link
+        """,
+        task_ids,
+    )
+    record_rows = await cursor.fetchall()
+    await cursor.close()
+    cursor = await db.execute(
+        f"""
+        SELECT task_id, group_link,
+               MAX(CASE WHEN status = 'sent' THEN 1 ELSE 0 END) AS has_sent_status,
+               MAX(CASE WHEN in_group = 1 THEN 1 ELSE 0 END) AS has_in_group,
+               MAX(CASE WHEN status = 'in_group' THEN 1 ELSE 0 END) AS has_in_group_status,
+               MAX(CASE WHEN status = 'pending_approval' THEN 1 ELSE 0 END) AS has_pending_approval,
+               MAX(CASE WHEN status IN ('muted', 'read_only', 'not_found', 'paid_only', 'exception', 'skipped', 'failed') THEN 1 ELSE 0 END) AS has_problem,
+               MAX(status) AS latest_status
+        FROM task_runtime_bindings
+        WHERE task_id IN ({placeholders})
+        GROUP BY task_id, group_link
+        """,
+        task_ids,
+    )
+    binding_rows = await cursor.fetchall()
+    await cursor.close()
+    summaries: dict[int, dict[str, dict]] = {}
+    for row in record_rows:
+        task_id = int(row["task_id"])
+        group_link = str(row["group_link"] or "")
+        if not group_link:
+            continue
+        summaries.setdefault(task_id, {})[group_link] = {
+            "sentCount": str(int(row["sent_count"] or 0)),
+            "failCount": str(int(row["failed_count"] or 0)),
+            "lastSentAt": row["last_sent_at"] or "",
+        }
+    for row in binding_rows:
+        task_id = int(row["task_id"])
+        group_link = str(row["group_link"] or "")
+        if not group_link:
+            continue
+        item = summaries.setdefault(task_id, {}).setdefault(group_link, {})
+        if int(row["has_sent_status"] or 0):
+            group_status = "sent"
+        elif int(row["has_in_group"] or 0) or int(row["has_in_group_status"] or 0):
+            group_status = "in_group"
+        elif int(row["has_pending_approval"] or 0):
+            group_status = "pending_approval"
+        elif int(row["has_problem"] or 0):
+            group_status = str(row["latest_status"] or "exception")
+        else:
+            group_status = str(row["latest_status"] or "not_joined")
+        item["group_status"] = group_status
+    return summaries
+
+
 async def _upsert_group_message_config(db: aiosqlite.Connection, task_id: int, payload: dict) -> None:
     config = _normalize_group_message_config_payload(payload)
     await db.execute(
@@ -6027,6 +7753,11 @@ def _task_payload(payload: dict) -> tuple[str, str, str, int, int, int, int, str
                 pass
         task_groups.append(group_payload)
     group_links = [item["group_link"] for item in task_groups]
+    if not group_links:
+        for raw_link in payload.get("group_links") or []:
+            link_text = str(raw_link or "").strip()
+            if link_text:
+                group_links.append(link_text)
     account_ids = {account_id for item in task_groups for account_id in item.get("account_ids", [])}
     for account_id in payload.get("account_ids") or []:
         try:
@@ -6222,10 +7953,19 @@ async def update_task(task_id: int, payload: dict) -> dict:
             """
             UPDATE tasks
             SET name = ?, category = ?, behavior_mode = ?, daily_user_trigger_limit = ?, monitor_collect_group_links = ?, skip_join_monitor = ?, poll_interval_seconds = ?, description = ?, keywords = ?, first_reply_templates = ?,
-                forward_as_original = ?, ai_prompt_enabled = ?, ai_followup_enabled = ?, ai_knowledge_base_source = ?, ai_knowledge_base_id = ?, ai_knowledge_base = ?, ai_followup_auto_handoff_keywords = ?, ai_followup_safety_mode = ?, ai_intent_enabled = ?, ai_intent_prompt = ?, ai_intent_match_action = ?, forward_append_context = ?, task_groups = ?, group_links = ?, account_ids = ?, updated_at = CURRENT_TIMESTAMP
+                forward_as_original = ?, ai_prompt_enabled = ?, ai_followup_enabled = ?, ai_knowledge_base_source = ?, ai_knowledge_base_id = ?, ai_knowledge_base = ?, ai_followup_auto_handoff_keywords = ?, ai_followup_safety_mode = ?, ai_intent_enabled = ?, ai_intent_prompt = ?, ai_intent_match_action = ?, forward_append_context = ?, task_groups = ?, group_links = ?, account_ids = ?, 
+                account_group_ids = ?, nurture_strategy = ?, nurture_online_batch_size = ?, nurture_rotation_interval_minutes = ?, nurture_online_duration_minutes = ?, nurture_actions_config = ?,
+                updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
             """,
-            (*values[:-1], task_id),
+            (*values[:-1], 
+             payload.get("account_group_ids", "[]") if isinstance(payload.get("account_group_ids"), str) else json.dumps(payload.get("account_group_ids", [])),
+             payload.get("nurture_strategy", "moderate"),
+             payload.get("nurture_online_batch_size", 20),
+             payload.get("nurture_rotation_interval_minutes", 60),
+             payload.get("nurture_online_duration_minutes", 45),
+             payload.get("nurture_actions_config", "{}") if isinstance(payload.get("nurture_actions_config"), str) else json.dumps(payload.get("nurture_actions_config", {})),
+             task_id),
         )
         updated = cursor.rowcount
         await cursor.close()
@@ -6333,7 +8073,7 @@ async def fetch_conversation_messages(conversation_id: int) -> list[dict]:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             """
-            SELECT id, conversation_id, role, text, created_at
+            SELECT id, conversation_id, role, text, tg_message_id, verification_buttons, created_at
             FROM conversation_messages
             WHERE conversation_id = ?
             ORDER BY id ASC
@@ -6559,6 +8299,53 @@ def extract_tg_group_links(text: str) -> list[str]:
     return links
 
 
+def _normalize_discovered_tg_resource_link(raw_link: str) -> str:
+    normalized = _normalize_group_link(raw_link)
+    normalized = normalized.split("?", 1)[0].split("#", 1)[0].strip("/")
+    if not normalized:
+        return ""
+    first_segment = normalized.split("/", 1)[0].lstrip("+").lower()
+    if first_segment in TG_LINK_RESERVED_NAMES or first_segment == "c":
+        return ""
+    if "/" in normalized:
+        first, rest = normalized.split("/", 1)
+        if rest.split("/", 1)[0].isdigit():
+            normalized = first
+        else:
+            return ""
+    return normalized
+
+
+def _extract_tg_links_from_public_preview_html(text: str) -> list[str]:
+    candidates: list[str] = []
+    decoded = html.unescape(text or "")
+    candidates.extend(extract_tg_group_links(decoded))
+    for match in re.finditer(r"href=[\"']([^\"']*(?:t\.me|telegram\.me)/[^\"']+)[\"']", decoded, re.IGNORECASE):
+        candidates.append(match.group(1))
+    seen: set[str] = set()
+    links: list[str] = []
+    for raw_link in candidates:
+        normalized = _normalize_discovered_tg_resource_link(raw_link)
+        if not normalized or normalized in seen:
+            continue
+        seen.add(normalized)
+        links.append(f"https://t.me/{normalized}")
+    return links
+
+
+def _public_preview_url_for_tg_link(raw_link: str) -> str:
+    target = (raw_link or "").strip()
+    username = _infer_group_username(target)
+    invite_hash = _extract_group_invite_hash(target)
+    if invite_hash:
+        return f"https://t.me/+{invite_hash}"
+    if username:
+        return f"https://t.me/{username.lstrip('@')}"
+    if target.startswith("http://") or target.startswith("https://"):
+        return target
+    return ""
+
+
 def _infer_group_name_from_link(raw_link: str) -> str:
     cleaned = _normalize_group_link(raw_link)
     return cleaned or "未命名群"
@@ -6665,6 +8452,13 @@ async def _fetch_public_telegram_group_snapshot(raw_link: str, account_ids: set[
     if not title and member_count <= 0:
         return None
     kind = _infer_tg_resource_kind_from_public_preview(text, extra_text, description, title)
+    
+    # 检测语言：优先使用描述，其次标题
+    language = ""
+    detect_text = description if description else title
+    if detect_text:
+        language = _detect_language_from_text(detect_text)
+    
     return {
         "tg_group_id": target,
         "group_name": title or _infer_group_name_from_link(target),
@@ -6672,6 +8466,7 @@ async def _fetch_public_telegram_group_snapshot(raw_link: str, account_ids: set[
         "kind": kind,
         "member_count": member_count,
         "online_count": 0,
+        "language": language,
     }
 
 
@@ -6717,6 +8512,20 @@ def _extract_html_meta(text: str, property_name: str) -> str:
 def _extract_html_title(text: str) -> str:
     match = re.search(r"<title[^>]*>(.*?)</title>", text or "", re.IGNORECASE | re.DOTALL)
     return match.group(1) if match else ""
+
+
+def _detect_language_from_text(text: str) -> str:
+    """
+    从文本中检测语言，返回 ISO 639-1 语言代码（如 zh-cn, en, ru 等）
+    """
+    if not text or not text.strip():
+        return ""
+    try:
+        detected = detect(text.strip())
+        # langdetect 返回 ISO 639-1 代码（如 zh-cn, en, ru, ar, ja, ko, es, fr, de 等）
+        return detected.lower()
+    except LangDetectException:
+        return ""
 
 
 def _banned_rights_are_active(rights: object) -> bool:
@@ -6815,15 +8624,17 @@ async def _update_tg_resource_probe_status(db: aiosqlite.Connection, raw_link: s
     normalized_link = _normalize_group_link(raw_link)
     availability = _availability_from_send_permission(snapshot)
     kind = _normalize_tg_resource_kind(snapshot.get("kind"))
+    language = str(snapshot.get("language") or "").strip()
     await db.execute(
         """
         UPDATE tg_resources
-        SET title = COALESCE(NULLIF(?, ''), title), kind = COALESCE(NULLIF(?, ''), kind), member_count = ?, availability = ?, can_send_messages = ?, slow_mode_seconds = ?,
+        SET title = COALESCE(NULLIF(?, ''), title), language = COALESCE(NULLIF(?, ''), language), kind = COALESCE(NULLIF(?, ''), kind), member_count = ?, availability = ?, can_send_messages = ?, slow_mode_seconds = ?,
             last_checked_at = CURRENT_TIMESTAMP, last_checked_by_account_id = ?, updated_at = CURRENT_TIMESTAMP
         WHERE link = ? OR display_link = ? OR lower(replace(replace(replace(display_link, 'https://t.me/', ''), 'http://t.me/', ''), '@', '')) = ?
         """,
         (
             str(snapshot.get("group_name") or snapshot.get("title") or "").strip(),
+            language,
             kind,
             int(snapshot.get("member_count") or 0),
             availability,
@@ -6877,12 +8688,7 @@ async def _fetch_telegram_group_snapshot(raw_link: str, account_ids: set[int]) -
     last_error: Exception | None = None
     for account_id in list(account_ids):
         client = TELEGRAM_CLIENTS.get(int(account_id))
-        if client is None:
-            result = await connect_account(int(account_id))
-            if not result.get("ok"):
-                continue
-            client = TELEGRAM_CLIENTS.get(int(account_id))
-        if not client:
+        if not client or not client.is_connected():
             continue
         try:
             entity = None
@@ -6982,32 +8788,70 @@ async def set_task_status(task_id: int, status: str) -> dict:
         if license_block:
             return {**license_block, "status": "paused"}
     async with aiosqlite.connect(DB_PATH) as db:
-        cursor = await db.execute("SELECT name FROM tasks WHERE id = ?", (task_id,))
+        cursor = await db.execute("SELECT name, category, account_ids FROM tasks WHERE id = ?", (task_id,))
         task = await cursor.fetchone()
         await cursor.close()
         if not task:
             return {"ok": False, "status": normalized, "message": "Task not found"}
         task_name = str(task[0] or task_id)
+        task_category = str(task[1] or "")
+        if normalized == "running" and task_category == "bulk_invite":
+            config_cursor = await db.execute("SELECT target_kind, group_link, creator_account_id FROM bulk_invite_task_configs WHERE task_id = ?", (task_id,))
+            config_row = await config_cursor.fetchone()
+            await config_cursor.close()
+            if not config_row:
+                return {"ok": False, "status": "draft", "message": "批量邀请任务配置不存在"}
+            config_target_kind = _normalize_bulk_invite_target_kind(config_row[0])
+            try:
+                account_ids = [int(item) for item in json.loads(str(task[2] or "[]")) if int(item or 0) > 0]
+            except (TypeError, ValueError, json.JSONDecodeError):
+                account_ids = []
+            target_check = await _validate_bulk_invite_target_kind(
+                {"group_link": config_row[1], "creator_account_id": config_row[2]},
+                account_ids,
+                config_target_kind,
+            )
+            if not target_check.get("ok"):
+                return {"ok": False, "status": "draft", "message": target_check.get("message") or "目标类型校验失败"}
+        logged_status = "stopping" if normalized == "stopped" and task_category == "bulk_invite" else normalized
+        if logged_status == "stopping":
+            await db.execute("UPDATE tasks SET status = 'stopping', updated_at = CURRENT_TIMESTAMP WHERE id = ?", (task_id,))
         await _append_event_log(
             db,
-            level="warning" if normalized in {"paused", "stopped"} else "info",
+            level="warning" if logged_status in {"paused", "stopped", "stopping"} else "info",
             event_type="task_status_changed",
-            message=f"任务 {task_name} 状态切换为 {normalized}",
-            details={"task_id": task_id, "status": normalized},
+            message=f"任务 {task_name} 状态切换为 {logged_status}",
+            details={"task_id": task_id, "status": logged_status},
         )
+        if logged_status == "stopping":
+            await _append_event_log(
+                db,
+                level="warning",
+                event_type="bulk_invite_stop_started",
+                message=f"批量邀请任务 {task_name} 正在停止，开始取消运行并清理临时管理员权限",
+                details={"task_id": task_id, "status": logged_status},
+            )
         await db.commit()
     from app.task_runtime import get_task_runtime_manager
 
     manager = get_task_runtime_manager()
     if normalized == "running":
         result = await manager.start_task(task_id)
-        return {"ok": bool(result.get("ok")), "status": result.get("status") or normalized}
+        response = {"ok": bool(result.get("ok")), "status": result.get("status") or normalized}
+        if result.get("message"):
+            response["message"] = result.get("message")
+        if result.get("conflicts") is not None:
+            response["conflicts"] = result.get("conflicts")
+        return response
     if normalized == "paused":
         await manager.stop_task(task_id, final_status="paused")
         return {"ok": True, "status": normalized}
     if normalized == "stopped":
-        await manager.stop_task(task_id, final_status="stopped")
-        return {"ok": True, "status": normalized}
+        result = await manager.stop_task(task_id, final_status="stopped")
+        response = {"ok": bool(result.get("ok", True)), "status": result.get("status") or normalized}
+        if result.get("message"):
+            response["message"] = result.get("message")
+        return response
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute("UPDATE tasks SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (normalized, task_id))
         await db.commit()
@@ -7314,39 +9158,68 @@ async def fetch_customers(
     source_task_id: int | None = None,
     date_from: str = "",
     date_to: str = "",
+    can_message: bool | None = None,
+    can_invite: bool | None = None,
 ) -> dict:
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         conditions: list[str] = []
         params: list = []
         if search:
-            conditions.append("(username LIKE ? OR display_name LIKE ? OR notes LIKE ?)")
-            params.extend([f"%{search}%"] * 3)
+            conditions.append("(c.username LIKE ? OR c.telegram_user_id LIKE ? OR c.display_name LIKE ? OR c.notes LIKE ? OR c.tags LIKE ?)")
+            params.extend([f"%{search}%"] * 5)
         if status:
-            conditions.append("status = ?")
+            conditions.append("c.status = ?")
             params.append(status)
         if tag:
-            conditions.append("tags LIKE ?")
+            conditions.append("c.tags LIKE ?")
             params.append(f'%"{tag}"%')
         if source:
-            conditions.append("source = ?")
+            conditions.append("c.source = ?")
             params.append(source)
         if source_task_id is not None:
-            conditions.append("hit_records LIKE ?")
+            conditions.append("c.hit_records LIKE ?")
             params.append(f'%"task_id": {source_task_id}%')
         if date_from:
-            conditions.append("created_at >= ?")
+            conditions.append("c.created_at >= ?")
             params.append(date_from)
         if date_to:
-            conditions.append("created_at <= ?")
+            conditions.append("c.created_at <= ?")
             params.append(date_to)
+        if can_message is not None:
+            conditions.append("COALESCE(c.can_message, ct.can_message) = ?")
+            params.append(1 if can_message else 0)
+        if can_invite is not None:
+            conditions.append("COALESCE(c.can_invite, ct.can_invite) = ?")
+            params.append(1 if can_invite else 0)
         where = (" WHERE " + " AND ".join(conditions)) if conditions else ""
-        count_cursor = await db.execute(f"SELECT COUNT(*) FROM customers{where}", params)
+        join_clause = """
+            FROM customers c
+            LEFT JOIN contacts ct ON (
+                (c.telegram_user_id != '' AND ct.telegram_user_id = c.telegram_user_id)
+                OR (c.telegram_user_id = '' AND c.username != '' AND lower(ct.username) = lower(c.username))
+            )
+        """
+        count_cursor = await db.execute(f"SELECT COUNT(DISTINCT c.id) {join_clause}{where}", params)
         total = (await count_cursor.fetchone())[0]
         await count_cursor.close()
         offset = (page - 1) * page_size
         cursor = await db.execute(
-            f"SELECT * FROM customers{where} ORDER BY updated_at DESC LIMIT ? OFFSET ?",
+            f"""
+            SELECT
+                c.id, c.telegram_user_id, c.access_hash, c.username, c.display_name, c.phone, c.bio,
+                c.tags, c.source, c.hit_records, c.notes, c.status, c.created_at, c.updated_at,
+                COALESCE(c.can_message, ct.can_message) AS can_message,
+                CASE WHEN c.can_message IS NOT NULL THEN c.can_message_reason ELSE COALESCE(ct.can_message_reason, '') END AS can_message_reason,
+                CASE WHEN c.can_message IS NOT NULL THEN c.can_message_updated_at ELSE COALESCE(ct.can_message_updated_at, '') END AS can_message_updated_at,
+                COALESCE(c.can_invite, ct.can_invite) AS can_invite,
+                CASE WHEN c.can_invite IS NOT NULL THEN c.can_invite_reason ELSE COALESCE(ct.can_invite_reason, '') END AS can_invite_reason,
+                CASE WHEN c.can_invite IS NOT NULL THEN c.can_invite_updated_at ELSE COALESCE(ct.can_invite_updated_at, '') END AS can_invite_updated_at
+            {join_clause}
+            {where}
+            GROUP BY c.id
+            ORDER BY c.updated_at DESC LIMIT ? OFFSET ?
+            """,
             params + [page_size, offset],
         )
         rows = await cursor.fetchall()
@@ -7402,6 +9275,85 @@ async def update_customer(customer_id: int, data: dict) -> dict:
         await db.execute(f"UPDATE customers SET {', '.join(sets)} WHERE id = ?", params)
         await db.commit()
         return {"ok": True}
+
+
+def _feedback_identity_conditions(
+    *,
+    telegram_user_id: str = "",
+    username: str = "",
+    row_id: int | None = None,
+) -> tuple[list[str], list[object]]:
+    conditions: list[str] = []
+    params: list[object] = []
+    if row_id and row_id > 0:
+        conditions.append("id = ?")
+        params.append(int(row_id))
+    cleaned_user_id = str(telegram_user_id or "").strip()
+    if cleaned_user_id:
+        conditions.append("telegram_user_id = ?")
+        params.append(cleaned_user_id)
+    cleaned_username = str(username or "").strip().lstrip("@")
+    if cleaned_username:
+        conditions.append("lower(username) = lower(?)")
+        params.append(cleaned_username)
+    return conditions, params
+
+
+async def update_customer_library_feedback(
+    *,
+    feedback_type: str,
+    allowed: bool,
+    reason: str = "",
+    telegram_user_id: str = "",
+    username: str = "",
+    customer_id: int | None = None,
+    contact_id: int | None = None,
+) -> None:
+    column_map = {
+        "message": ("can_message", "can_message_reason", "can_message_updated_at"),
+        "invite": ("can_invite", "can_invite_reason", "can_invite_updated_at"),
+    }
+    columns = column_map.get(str(feedback_type or "").strip())
+    if not columns:
+        return
+    state_column, reason_column, updated_column = columns
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    clean_reason = str(reason or "")[:500]
+    state_value = 1 if allowed else 0
+
+    customer_conditions, customer_params = _feedback_identity_conditions(
+        telegram_user_id=telegram_user_id,
+        username=username,
+        row_id=customer_id,
+    )
+    contact_conditions, contact_params = _feedback_identity_conditions(
+        telegram_user_id=telegram_user_id,
+        username=username,
+        row_id=contact_id,
+    )
+    if not customer_conditions and not contact_conditions:
+        return
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        if customer_conditions:
+            await db.execute(
+                f"""
+                UPDATE customers
+                SET {state_column} = ?, {reason_column} = ?, {updated_column} = ?, updated_at = ?
+                WHERE {" OR ".join(customer_conditions)}
+                """,
+                [state_value, clean_reason, now, now] + customer_params,
+            )
+        if contact_conditions:
+            await db.execute(
+                f"""
+                UPDATE contacts
+                SET {state_column} = ?, {reason_column} = ?, {updated_column} = ?, updated_at = ?
+                WHERE {" OR ".join(contact_conditions)}
+                """,
+                [state_value, clean_reason, now, now] + contact_params,
+            )
+        await db.commit()
 
 
 async def delete_customer(customer_id: int) -> dict:
@@ -7532,25 +9484,34 @@ async def upsert_contact(
     pool_tag: str = "",
 ) -> None:
     """Insert or update a contact. If exists, increment message_count and merge data."""
+    telegram_user_id = _clean_optional_tg_text(telegram_user_id)
+    access_hash = _clean_optional_tg_text(access_hash)
+    username = _clean_optional_tg_text(username).lstrip("@")
+    display_name = _clean_optional_tg_text(display_name)
+    bio = _clean_optional_tg_text(bio)
+    language_code = _clean_optional_tg_text(language_code)
+    if not telegram_user_id:
+        return
     async with aiosqlite.connect(DB_PATH) as db:
         cursor = await db.execute(
-            "SELECT id, message_count, groups_seen, sampled_messages, source_task_ids, tags FROM contacts WHERE telegram_user_id = ?",
+            "SELECT id, message_count, groups_seen, sampled_messages, source_task_ids, tags, access_hash, username, display_name, bio, language_code FROM contacts WHERE telegram_user_id = ?",
             (telegram_user_id,),
         )
         row = await cursor.fetchone()
         await cursor.close()
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
-        message_delta = max(1, int(message_count_delta or 1))
+        message_delta = max(0, int(message_count_delta or 0))
         
         if row is None:
             # New contact
             block = await check_can_create_contact()
             if block:
                 return
-            groups_seen = [{"group_link": group_link, "group_name": group_name, "count": message_delta, "last_at": now}] if group_link else []
+            initial_count = max(1, message_delta)
+            groups_seen = [{"group_link": group_link, "group_name": group_name, "count": initial_count, "last_at": now}] if group_link else []
             sampled_messages = [{"group_link": group_link, "msg_id": message_id, "time": now, "text": message_text[:200]}] if message_text else []
             source_task_ids = [source_task_id] if source_task_id else []
-            tags = [pool_tag] if pool_tag else []
+            tags = [tag.strip() for tag in pool_tag.split(",") if tag.strip()] if pool_tag else []
             
             await db.execute(
                 """INSERT INTO contacts(telegram_user_id, access_hash, username, display_name, bio, language_code, 
@@ -7560,7 +9521,7 @@ async def upsert_contact(
                 (
                     telegram_user_id, access_hash, username, display_name, bio, language_code,
                     1 if is_bot else 0, 1 if is_premium else 0, 1 if is_verified else 0,
-                    message_delta, now, now,
+                    initial_count, now, now,
                     json.dumps(groups_seen, ensure_ascii=False),
                     json.dumps(sampled_messages, ensure_ascii=False),
                     json.dumps(source_task_ids, ensure_ascii=False),
@@ -7570,7 +9531,12 @@ async def upsert_contact(
             )
         else:
             # Update existing contact
-            contact_id, message_count, groups_seen_json, sampled_messages_json, source_task_ids_json, tags_json = row
+            contact_id, message_count, groups_seen_json, sampled_messages_json, source_task_ids_json, tags_json, current_access_hash, current_username, current_display_name, current_bio, current_language_code = row
+            next_access_hash = access_hash or _clean_optional_tg_text(current_access_hash)
+            next_username = username or _clean_optional_tg_text(current_username).lstrip("@")
+            next_display_name = display_name or _clean_optional_tg_text(current_display_name)
+            next_bio = bio or _clean_optional_tg_text(current_bio)
+            next_language_code = language_code or _clean_optional_tg_text(current_language_code)
             
             groups_seen = json.loads(groups_seen_json) if groups_seen_json else []
             sampled_messages = json.loads(sampled_messages_json) if sampled_messages_json else []
@@ -7587,7 +9553,7 @@ async def upsert_contact(
                         found = True
                         break
                 if not found:
-                    groups_seen.append({"group_link": group_link, "group_name": group_name, "count": message_delta, "last_at": now})
+                    groups_seen.append({"group_link": group_link, "group_name": group_name, "count": max(1, message_delta), "last_at": now})
             
             # Update sampled_messages (keep last 10)
             if message_text:
@@ -7599,20 +9565,23 @@ async def upsert_contact(
                 source_task_ids.append(source_task_id)
             
             # Merge tags
-            if pool_tag and pool_tag not in tags:
-                tags.append(pool_tag)
+            if pool_tag:
+                new_tags = [tag.strip() for tag in pool_tag.split(",") if tag.strip()]
+                for tag in new_tags:
+                    if tag not in tags:
+                        tags.append(tag)
             
             await db.execute(
                 """UPDATE contacts SET message_count = ?, last_seen_at = ?, groups_seen = ?, sampled_messages = ?, 
                    source_task_ids = ?, tags = ?, access_hash = ?, username = ?, display_name = ?, 
                    bio = ?, language_code = ?, is_premium = ?, is_verified = ?, updated_at = ? WHERE id = ?""",
                 (
-                    message_count + message_delta, now,
+                    int(message_count or 0) + message_delta, now,
                     json.dumps(groups_seen, ensure_ascii=False),
                     json.dumps(sampled_messages, ensure_ascii=False),
                     json.dumps(source_task_ids, ensure_ascii=False),
                     json.dumps(tags, ensure_ascii=False),
-                    access_hash, username, display_name, bio, language_code,
+                    next_access_hash, next_username, next_display_name, next_bio, next_language_code,
                     1 if is_premium else 0, 1 if is_verified else 0,
                     now, contact_id,
                 ),
@@ -7630,6 +9599,8 @@ async def fetch_contacts(
     language_code: str = "",
     min_message_count: int = 0,
     has_username: bool | None = None,
+    can_message: bool | None = None,
+    can_invite: bool | None = None,
 ) -> dict:
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
@@ -7637,8 +9608,8 @@ async def fetch_contacts(
         params: list = []
         
         if search:
-            conditions.append("(username LIKE ? OR display_name LIKE ? OR notes LIKE ?)")
-            params.extend([f"%{search}%"] * 3)
+            conditions.append("(username LIKE ? OR telegram_user_id LIKE ? OR display_name LIKE ? OR notes LIKE ? OR tags LIKE ?)")
+            params.extend([f"%{search}%"] * 5)
         if status:
             conditions.append("status = ?")
             params.append(status)
@@ -7657,9 +9628,15 @@ async def fetch_contacts(
             conditions.append("message_count >= ?")
             params.append(min_message_count)
         if has_username is True:
-            conditions.append("username != ''")
+            conditions.append("username != '' AND lower(username) NOT IN ('none', 'null')")
         elif has_username is False:
-            conditions.append("username = ''")
+            conditions.append("(username = '' OR lower(username) IN ('none', 'null'))")
+        if can_message is not None:
+            conditions.append("can_message = ?")
+            params.append(1 if can_message else 0)
+        if can_invite is not None:
+            conditions.append("can_invite = ?")
+            params.append(1 if can_invite else 0)
         
         where = (" WHERE " + " AND ".join(conditions)) if conditions else ""
         count_cursor = await db.execute(f"SELECT COUNT(*) FROM contacts{where}", params)
@@ -7798,17 +9775,19 @@ async def _upsert_active_user_collect_config(db: aiosqlite.Connection, task_id: 
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
     await db.execute(
         """INSERT INTO active_user_collect_task_configs(
-            task_id, lookback_hours, min_messages, sampled_messages_per_user,
-            exclude_bots, require_username, exclude_premium, only_premium,
+            task_id, collection_mode, lookback_hours, min_messages, sampled_messages_per_user,
+            last_seen_within_hours, exclude_bots, require_username, exclude_premium, only_premium,
             language_whitelist, exclude_existing_customers, dedupe_pool, pool_tag,
             max_users_per_group_per_run, max_users_total,
             schedule_mode, recurring_minutes, active_window_start, active_window_end,
             end_condition, end_until, end_target_count, note, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(task_id) DO UPDATE SET
+            collection_mode = excluded.collection_mode,
             lookback_hours = excluded.lookback_hours,
             min_messages = excluded.min_messages,
             sampled_messages_per_user = excluded.sampled_messages_per_user,
+            last_seen_within_hours = excluded.last_seen_within_hours,
             exclude_bots = excluded.exclude_bots,
             require_username = excluded.require_username,
             exclude_premium = excluded.exclude_premium,
@@ -7831,9 +9810,11 @@ async def _upsert_active_user_collect_config(db: aiosqlite.Connection, task_id: 
         """,
         (
             task_id,
+            str(config.get("collection_mode") or "activity"),
             int(config.get("lookback_hours") or 24),
             int(config.get("min_messages") or 3),
             int(config.get("sampled_messages_per_user") or 3),
+            int(config.get("last_seen_within_hours") or 24),
             1 if config.get("exclude_bots", 1) else 0,
             1 if config.get("require_username", 0) else 0,
             1 if config.get("exclude_premium", 0) else 0,
@@ -7959,6 +9940,151 @@ async def check_can_start_task(task_id: int | None = None) -> dict | None:
     return None
 
 
+def _decode_task_account_ids(value: object) -> list[int]:
+    try:
+        raw_items = json.loads(str(value or "[]"))
+    except (TypeError, ValueError, json.JSONDecodeError):
+        raw_items = []
+    account_ids: list[int] = []
+    for item in raw_items:
+        try:
+            account_id = int(item or 0)
+        except (TypeError, ValueError):
+            continue
+        if account_id > 0:
+            account_ids.append(account_id)
+    return account_ids
+
+
+def _normalize_session_path_for_compare(value: str) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    try:
+        return str(Path(raw).expanduser().resolve()).lower()
+    except Exception:
+        return raw.lower()
+
+
+async def _fetch_task_runtime_account_ids(db: aiosqlite.Connection, task_id: int) -> tuple[dict | None, set[int]]:
+    cursor = await db.execute("SELECT id, name, category, account_ids FROM tasks WHERE id = ?", (task_id,))
+    row = await cursor.fetchone()
+    await cursor.close()
+    if not row:
+        return None, set()
+    task = dict(row)
+    account_ids = set(_decode_task_account_ids(task.get("account_ids")))
+    if str(task.get("category") or "") == "bulk_invite":
+        cursor = await db.execute("SELECT creator_account_id FROM bulk_invite_task_configs WHERE task_id = ?", (task_id,))
+        config_row = await cursor.fetchone()
+        await cursor.close()
+        if config_row:
+            try:
+                creator_account_id = int(config_row["creator_account_id"] if hasattr(config_row, "keys") else config_row[0] or 0)
+            except (TypeError, ValueError):
+                creator_account_id = 0
+            if creator_account_id > 0:
+                account_ids.add(creator_account_id)
+    return task, account_ids
+
+
+async def check_task_account_runtime_conflicts(task_id: int) -> dict | None:
+    """Reject task startup when selected accounts violate runtime account principles."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        current_task, current_account_ids = await _fetch_task_runtime_account_ids(db, int(task_id))
+        if not current_task:
+            return {"ok": False, "status": "missing_task", "message": "任务不存在"}
+        if not current_account_ids:
+            return None
+
+        placeholders = ",".join("?" for _ in current_account_ids)
+        cursor = await db.execute(
+            f"SELECT id, phone, session_path FROM accounts WHERE id IN ({placeholders})",
+            tuple(sorted(current_account_ids)),
+        )
+        account_rows = await cursor.fetchall()
+        await cursor.close()
+        accounts_by_id = {int(row["id"]): dict(row) for row in account_rows}
+
+        selected_paths = sorted({_normalize_session_path_for_compare(row["session_path"]) for row in account_rows if _normalize_session_path_for_compare(row["session_path"])})
+        duplicate_session_conflicts: list[dict] = []
+        if selected_paths:
+            cursor = await db.execute("SELECT id, phone, session_path FROM accounts WHERE TRIM(COALESCE(session_path, '')) != ''")
+            duplicate_rows = await cursor.fetchall()
+            await cursor.close()
+            rows_by_path: dict[str, list[dict]] = {}
+            for row in duplicate_rows:
+                normalized_path = _normalize_session_path_for_compare(row["session_path"])
+                if normalized_path:
+                    rows_by_path.setdefault(normalized_path, []).append(dict(row))
+            for normalized_path, rows in rows_by_path.items():
+                if len(rows) <= 1:
+                    continue
+                involved_ids = [int(row["id"] or 0) for row in rows]
+                if not any(account_id in current_account_ids for account_id in involved_ids):
+                    continue
+                duplicate_session_conflicts.append({
+                    "session_path": rows[0].get("session_path") or normalized_path,
+                    "accounts": [{"account_id": int(row["id"] or 0), "phone": str(row["phone"] or "")} for row in rows],
+                })
+        if duplicate_session_conflicts:
+            return {
+                "ok": False,
+                "status": "duplicate_session_path",
+                "message": "发现多个账号使用同一个 Session 文件，请先修正后再启动任务",
+                "conflicts": duplicate_session_conflicts,
+            }
+
+        cursor = await db.execute(
+            "SELECT id, name, category, account_ids FROM tasks WHERE status = 'running' AND id != ?",
+            (int(task_id),),
+        )
+        running_tasks = [dict(row) for row in await cursor.fetchall()]
+        await cursor.close()
+        if not running_tasks:
+            return None
+
+        running_task_ids = [int(row["id"] or 0) for row in running_tasks]
+        bulk_creators: dict[int, int] = {}
+        if running_task_ids:
+            task_placeholders = ",".join("?" for _ in running_task_ids)
+            cursor = await db.execute(
+                f"SELECT task_id, creator_account_id FROM bulk_invite_task_configs WHERE task_id IN ({task_placeholders})",
+                tuple(running_task_ids),
+            )
+            for row in await cursor.fetchall():
+                bulk_creators[int(row["task_id"] or 0)] = int(row["creator_account_id"] or 0)
+            await cursor.close()
+
+        conflicts: list[dict] = []
+        for task in running_tasks:
+            other_task_id = int(task.get("id") or 0)
+            other_account_ids = set(_decode_task_account_ids(task.get("account_ids")))
+            creator_account_id = bulk_creators.get(other_task_id, 0)
+            if creator_account_id > 0:
+                other_account_ids.add(creator_account_id)
+            for account_id in sorted(current_account_ids.intersection(other_account_ids)):
+                account = accounts_by_id.get(account_id) or {}
+                conflicts.append({
+                    "account_id": account_id,
+                    "phone": str(account.get("phone") or ""),
+                    "task_id": other_task_id,
+                    "task_name": str(task.get("name") or other_task_id),
+                    "category": str(task.get("category") or ""),
+                })
+        if not conflicts:
+            return None
+        preview = ", ".join(str(item["account_id"]) for item in conflicts[:10])
+        suffix = "..." if len(conflicts) > 10 else ""
+        return {
+            "ok": False,
+            "status": "account_task_conflict",
+            "message": f"发现 {len(conflicts)} 个账号已在其它运行中任务里使用：{preview}{suffix}，请先停止对应任务后再启动当前任务",
+            "conflicts": conflicts,
+        }
+
+
 async def check_task_payload(payload: dict) -> dict | None:
     """校验任务保存时的群数 / 关键词数。"""
     quota = await fetch_license_quota()
@@ -8049,3 +10175,2343 @@ async def check_can_create_tg_resource() -> dict | None:
             f"当前套餐群/频道资源库容量上限 {limit} 条，升级后可继续添加。"
         )
     return None
+
+
+# ============================================================================
+# Bulk Invite Task Functions
+# ============================================================================
+
+
+def _clean_optional_tg_text(value: object) -> str:
+    text = str(value or "").strip()
+    return "" if text.lower() in {"none", "null"} else text
+
+
+async def _enrich_bulk_invite_contact(db: aiosqlite.Connection, contact: dict) -> dict:
+    """Fill telegram_user_id/access_hash from contact stores when only identity is provided."""
+    target_identity = _clean_optional_tg_text(contact.get("target_identity") or contact.get("username") or contact.get("telegram_user_id"))
+    username = _clean_optional_tg_text(contact.get("username"))
+    telegram_user_id = _clean_optional_tg_text(contact.get("telegram_user_id"))
+    display_name = _clean_optional_tg_text(contact.get("display_name"))
+    access_hash = _clean_optional_tg_text(contact.get("access_hash"))
+    if not target_identity:
+        return {**contact, "target_identity": ""}
+
+    lookup_row = None
+    lookup_table = ""
+    if int(contact.get("source_id") or 0) > 0 and str(contact.get("source") or "").strip() in {"contacts", "customers"}:
+        lookup_table = str(contact.get("source") or "").strip()
+        cursor = await db.execute(
+            f"SELECT telegram_user_id, username, display_name, access_hash FROM {lookup_table} WHERE id = ?",
+            (int(contact.get("source_id") or 0),),
+        )
+        lookup_row = await cursor.fetchone()
+        await cursor.close()
+
+    if lookup_row is None:
+        normalized_identity = target_identity.lstrip("@")
+        if normalized_identity.isdigit():
+            for table in ("contacts", "customers"):
+                cursor = await db.execute(
+                    f"SELECT telegram_user_id, username, display_name, access_hash FROM {table} WHERE telegram_user_id = ? LIMIT 1",
+                    (normalized_identity,),
+                )
+                lookup_row = await cursor.fetchone()
+                await cursor.close()
+                if lookup_row:
+                    lookup_table = table
+                    break
+        else:
+            for table in ("contacts", "customers"):
+                cursor = await db.execute(
+                    f"SELECT telegram_user_id, username, display_name, access_hash FROM {table} WHERE lower(username) = lower(?) LIMIT 1",
+                    (normalized_identity,),
+                )
+                lookup_row = await cursor.fetchone()
+                await cursor.close()
+                if lookup_row:
+                    lookup_table = table
+                    break
+
+    if lookup_row:
+        telegram_user_id = telegram_user_id or _clean_optional_tg_text(lookup_row[0])
+        username = username or _clean_optional_tg_text(lookup_row[1])
+        display_name = display_name or _clean_optional_tg_text(lookup_row[2])
+        access_hash = access_hash or _clean_optional_tg_text(lookup_row[3])
+
+    source = str(contact.get("source") or "manual").strip() or "manual"
+    if source == "manual" and lookup_table:
+        source = lookup_table
+    return {
+        **contact,
+        "source": source,
+        "target_identity": target_identity,
+        "telegram_user_id": telegram_user_id,
+        "username": username,
+        "display_name": display_name,
+        "access_hash": access_hash,
+    }
+
+
+async def create_bulk_invite_task(payload: dict, next_status: str) -> dict:
+    """创建批量邀请建群任务"""
+    name = str(payload.get("name") or "").strip()
+    if not name:
+        return {"ok": False, "message": "任务名称为必填项"}
+    
+    license_block = await check_can_create_task()
+    if license_block:
+        return license_block
+    
+    # 提取联系人列表
+    contacts = payload.get("contacts") or []
+    if not contacts:
+        # 兼容旧格式 contact_list
+        contact_list = payload.get("contact_list") or []
+        contacts = [{"source": "manual", "target_identity": identity} for identity in contact_list if identity]
+    
+    if not contacts and next_status != "draft":
+        return {"ok": False, "message": "联系人列表不能为空"}
+    
+    rotation_check_interval_seconds = int(payload.get("rotation_check_interval_seconds") or BULK_INVITE_MIN_ROTATION_CHECK_SECONDS)
+    account_cooldown_hours = int(payload.get("account_cooldown_hours") or 6)
+    if rotation_check_interval_seconds < BULK_INVITE_MIN_ROTATION_CHECK_SECONDS:
+        return {"ok": False, "message": "冷却检查间隔最小为30分钟"}
+    if account_cooldown_hours * 3600 <= rotation_check_interval_seconds:
+        return {"ok": False, "message": "账号冷却时间必须大于冷却检查间隔"}
+
+    # 提取账号列表
+    account_ids = payload.get("account_ids") or []
+    if not account_ids:
+        return {"ok": False, "message": "执行账号列表不能为空"}
+    target_kind = _normalize_bulk_invite_target_kind(payload.get("target_kind"))
+    target_check = await _validate_bulk_invite_target_kind(payload, account_ids, target_kind)
+    if not target_check.get("ok"):
+        return target_check
+    deputy_admin_ids = [int(item) for item in (payload.get("deputy_admin_ids") or []) if item]
+    account_prepare_strategy = str(payload.get("account_prepare_strategy") or "auto_join_admin").strip() or "auto_join_admin"
+    
+    async with aiosqlite.connect(DB_PATH) as db:
+        # 1. 创建主任务记录
+        cursor = await db.execute(
+            """
+            INSERT INTO tasks(name, category, behavior_mode, description, group_links, account_ids, status, created_at, updated_at)
+            VALUES (?, 'bulk_invite', 'bulk_invite', ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            """,
+            (
+                name,
+                str(payload.get("description") or "").strip(),
+                json.dumps([payload.get("group_link", "")]),
+                json.dumps(account_ids),
+                next_status,
+            ),
+        )
+        task_id = int(cursor.lastrowid)
+        await cursor.close()
+        
+        # 2. 创建批量邀请配置
+        await db.execute(
+            """
+            INSERT INTO bulk_invite_task_configs(
+                task_id, target_kind, group_link, group_name, member_count, creator_account_id, account_group_id,
+                invites_per_account, invite_interval_seconds, max_concurrent_accounts,
+                exclude_in_group, exclude_privacy_restricted, require_username,
+                account_prepare_strategy, deputy_admin_ids, join_interval_seconds,
+                admin_setup_interval_seconds, bootstrap_admin_count, enable_prepare_accounts,
+                enable_account_rotation, account_cooldown_hours, rotation_check_interval_seconds
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                task_id,
+                target_kind,
+                str(payload.get("group_link") or "").strip(),
+                str(payload.get("group_name") or "").strip(),
+                int(payload.get("member_count") or 0),
+                int(payload.get("creator_account_id") or 0),
+                int(payload.get("account_group_id") or 0),
+                int(payload.get("invites_per_account") or 15),
+                int(payload.get("invite_interval_seconds") or 60),
+                int(payload.get("max_concurrent_accounts") or 30),
+                1 if payload.get("exclude_in_group") else 0,
+                1 if payload.get("exclude_privacy_restricted") else 0,
+                1 if payload.get("require_username") else 0,
+                account_prepare_strategy,
+                json.dumps(deputy_admin_ids),
+                int(payload.get("join_interval_seconds") or 5),
+                int(payload.get("admin_setup_interval_seconds") or 3),
+                int(payload.get("bootstrap_admin_count") or 10),
+                1 if payload.get("enable_prepare_accounts", True) else 0,
+                1 if payload.get("enable_account_rotation", True) else 0,
+                account_cooldown_hours,
+                rotation_check_interval_seconds,
+            ),
+        )
+        
+        # 3. 批量插入联系人
+        contact_rows = []
+        for contact in contacts:
+            contact = await _enrich_bulk_invite_contact(db, contact)
+            target_identity = str(contact.get("target_identity") or "").strip()
+            if not target_identity:
+                continue
+            contact_rows.append((
+                task_id,
+                str(contact.get("source") or "manual").strip(),
+                int(contact["source_id"]) if contact.get("source_id") else None,
+                target_identity,
+                str(contact.get("telegram_user_id") or "").strip(),
+                str(contact.get("username") or "").strip(),
+                str(contact.get("display_name") or "").strip(),
+                str(contact.get("access_hash") or "").strip(),
+            ))
+        
+        if contact_rows:
+            await db.executemany(
+                """
+                INSERT INTO bulk_invite_contacts(
+                    task_id, source, source_id, target_identity, telegram_user_id, username, display_name, access_hash
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                contact_rows,
+            )
+        
+        await _append_event_log(
+            db,
+            level="info",
+            event_type="task_saved",
+            message=f"批量邀请建群任务已创建: {name}",
+            details={"task_id": task_id, "status": next_status, "contact_count": len(contact_rows)},
+        )
+        
+        await db.commit()
+    
+    return {"ok": True, "id": task_id}
+
+
+async def _validate_bulk_invite_target_kind(payload: dict, account_ids: list[int], target_kind: str) -> dict:
+    group_link = str(payload.get("group_link") or "").strip()
+    if not group_link:
+        return {"ok": False, "message": "目标群/频道链接不能为空"}
+    probe_account_ids: list[int] = []
+    creator_account_id = int(payload.get("creator_account_id") or 0)
+    if creator_account_id > 0:
+        probe_account_ids.append(creator_account_id)
+    for account_id in account_ids:
+        try:
+            normalized = int(account_id)
+        except (TypeError, ValueError):
+            continue
+        if normalized > 0 and normalized not in probe_account_ids:
+            probe_account_ids.append(normalized)
+        if len(probe_account_ids) >= 6:
+            break
+    snapshot = await refresh_task_group_snapshot(group_link, probe_account_ids)
+    if not snapshot.get("ok"):
+        return {"ok": False, "message": f"无法确认目标链接类型：{snapshot.get('message') or '请确认链接有效且主控账号可访问'}"}
+    item = snapshot.get("item") or {}
+    actual_kind = _normalize_tg_resource_kind(item.get("kind"))
+    if not _bulk_invite_target_kind_matches(target_kind, actual_kind):
+        return {
+            "ok": False,
+            "message": f"目标类型不一致：你选择的是{_bulk_invite_target_kind_label(target_kind)}，但链接识别为{_bulk_invite_actual_kind_label(actual_kind)}，请修改目标类型或更换链接。",
+            "target_kind": target_kind,
+            "actual_kind": actual_kind,
+        }
+    return {"ok": True, "actual_kind": actual_kind, "snapshot": snapshot}
+
+
+async def update_bulk_invite_task(task_id: int, payload: dict, next_status: str) -> dict:
+    """更新批量邀请建群任务"""
+    name = str(payload.get("name") or "").strip()
+    if not name:
+        return {"ok": False, "message": "任务名称为必填项"}
+    rotation_check_interval_seconds = int(payload.get("rotation_check_interval_seconds") or BULK_INVITE_MIN_ROTATION_CHECK_SECONDS)
+    account_cooldown_hours = int(payload.get("account_cooldown_hours") or 6)
+    if rotation_check_interval_seconds < BULK_INVITE_MIN_ROTATION_CHECK_SECONDS:
+        return {"ok": False, "message": "冷却检查间隔最小为30分钟"}
+    if account_cooldown_hours * 3600 <= rotation_check_interval_seconds:
+        return {"ok": False, "message": "账号冷却时间必须大于冷却检查间隔"}
+    
+    async with aiosqlite.connect(DB_PATH) as db:
+        # 检查任务是否存在
+        status_cursor = await db.execute("SELECT status FROM tasks WHERE id = ?", (task_id,))
+        status_row = await status_cursor.fetchone()
+        await status_cursor.close()
+        
+        if not status_row:
+            return {"ok": False, "message": "任务不存在"}
+        
+        current_status = str(status_row[0] or "draft").strip() or "draft"
+        
+        # 提取联系人列表
+        contacts = payload.get("contacts") or []
+        if not contacts:
+            # 兼容旧格式 contact_list
+            contact_list = payload.get("contact_list") or []
+            contacts = [{"source": "manual", "target_identity": identity} for identity in contact_list if identity]
+        
+        # 提取账号列表
+        account_ids = payload.get("account_ids") or []
+        if not account_ids:
+            return {"ok": False, "message": "执行账号列表不能为空"}
+        target_kind = _normalize_bulk_invite_target_kind(payload.get("target_kind"))
+        target_check = await _validate_bulk_invite_target_kind(payload, account_ids, target_kind)
+        if not target_check.get("ok"):
+            return target_check
+        deputy_admin_ids = [int(item) for item in (payload.get("deputy_admin_ids") or []) if item]
+        account_prepare_strategy = str(payload.get("account_prepare_strategy") or "auto_join_admin").strip() or "auto_join_admin"
+        
+        # 1. 更新主任务记录
+        cursor = await db.execute(
+            """
+            UPDATE tasks
+            SET name = ?, description = ?, group_links = ?, account_ids = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (
+                name,
+                str(payload.get("description") or "").strip(),
+                json.dumps([payload.get("group_link", "")]),
+                json.dumps(account_ids),
+                task_id,
+            ),
+        )
+        updated = cursor.rowcount
+        await cursor.close()
+        
+        if updated:
+            # 2. 更新批量邀请配置
+            await db.execute(
+                """
+                UPDATE bulk_invite_task_configs
+                SET target_kind = ?, group_link = ?, group_name = ?, member_count = ?, creator_account_id = ?, account_group_id = ?,
+                    invites_per_account = ?, invite_interval_seconds = ?, max_concurrent_accounts = ?,
+                    exclude_in_group = ?, exclude_privacy_restricted = ?, require_username = ?,
+                    account_prepare_strategy = ?, deputy_admin_ids = ?, join_interval_seconds = ?,
+                    admin_setup_interval_seconds = ?, bootstrap_admin_count = ?, enable_prepare_accounts = ?,
+                    enable_account_rotation = ?, account_cooldown_hours = ?, rotation_check_interval_seconds = ?,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE task_id = ?
+                """,
+                (
+                    target_kind,
+                    str(payload.get("group_link") or "").strip(),
+                    str(payload.get("group_name") or "").strip(),
+                    int(payload.get("member_count") or 0),
+                    int(payload.get("creator_account_id") or 0),
+                    int(payload.get("account_group_id") or 0),
+                    int(payload.get("invites_per_account") or 15),
+                    int(payload.get("invite_interval_seconds") or 60),
+                    int(payload.get("max_concurrent_accounts") or 30),
+                    1 if payload.get("exclude_in_group") else 0,
+                    1 if payload.get("exclude_privacy_restricted") else 0,
+                    1 if payload.get("require_username") else 0,
+                    account_prepare_strategy,
+                    json.dumps(deputy_admin_ids),
+                    int(payload.get("join_interval_seconds") or 5),
+                    int(payload.get("admin_setup_interval_seconds") or 3),
+                    int(payload.get("bootstrap_admin_count") or 10),
+                    1 if payload.get("enable_prepare_accounts", True) else 0,
+                    1 if payload.get("enable_account_rotation", True) else 0,
+                    account_cooldown_hours,
+                    rotation_check_interval_seconds,
+                    task_id,
+                ),
+            )
+            
+            preserve_existing_contacts = bool(payload.get("preserve_existing_contacts"))
+
+            # 3. 非运行中的任务允许重建联系人列表。error/stopped 任务也需要能修正联系人后重新启动。
+            # 编辑详情只回填前 10000 条时，不能用截断列表覆盖真实联系人池。
+            can_replace_contacts = current_status not in {"running", "stopping"}
+            replaced_contact_count = 0
+            if can_replace_contacts and contacts and not preserve_existing_contacts:
+                # 删除旧联系人
+                await db.execute("DELETE FROM bulk_invite_contacts WHERE task_id = ?", (task_id,))
+                
+                # 插入新联系人
+                contact_rows = []
+                for contact in contacts:
+                    contact = await _enrich_bulk_invite_contact(db, contact)
+                    target_identity = str(contact.get("target_identity") or "").strip()
+                    if not target_identity:
+                        continue
+                    contact_rows.append((
+                        task_id,
+                        str(contact.get("source") or "manual").strip(),
+                        int(contact["source_id"]) if contact.get("source_id") else None,
+                        target_identity,
+                        str(contact.get("telegram_user_id") or "").strip(),
+                        str(contact.get("username") or "").strip(),
+                        str(contact.get("display_name") or "").strip(),
+                        str(contact.get("access_hash") or "").strip(),
+                    ))
+                
+                if contact_rows:
+                    await db.executemany(
+                        """
+                        INSERT INTO bulk_invite_contacts(
+                            task_id, source, source_id, target_identity, telegram_user_id, username, display_name, access_hash
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        contact_rows,
+                    )
+                replaced_contact_count = len(contact_rows)
+            
+            await _append_event_log(
+                db,
+                level="info",
+                event_type="task_saved",
+                message=f"批量邀请建群任务已更新: {name}",
+                details={"task_id": task_id, "status": current_status, "contact_count": replaced_contact_count if not preserve_existing_contacts else None},
+            )
+        
+        await db.commit()
+    
+    return {"ok": updated > 0, "updated": updated}
+
+
+async def fetch_bulk_invite_config(task_id: int) -> dict | None:
+    """获取批量邀请任务配置"""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            """
+            SELECT * FROM bulk_invite_task_configs WHERE task_id = ?
+            """,
+            (task_id,),
+        )
+        row = await cursor.fetchone()
+        await cursor.close()
+    
+    if not row:
+        return None
+    
+    config = dict(row)
+    config["target_kind"] = _normalize_bulk_invite_target_kind(config.get("target_kind"))
+    config["exclude_in_group"] = bool(config.get("exclude_in_group"))
+    config["exclude_privacy_restricted"] = bool(config.get("exclude_privacy_restricted"))
+    config["require_username"] = bool(config.get("require_username"))
+    config["enable_prepare_accounts"] = bool(config.get("enable_prepare_accounts", 1))
+    config["enable_account_rotation"] = bool(config.get("enable_account_rotation", 1))
+    config["account_cooldown_hours"] = int(config.get("account_cooldown_hours") or 6)
+    config["rotation_check_interval_seconds"] = max(BULK_INVITE_MIN_ROTATION_CHECK_SECONDS, int(config.get("rotation_check_interval_seconds") or BULK_INVITE_MIN_ROTATION_CHECK_SECONDS))
+    try:
+        deputy_admin_ids = json.loads(str(config.get("deputy_admin_ids") or "[]"))
+        config["deputy_admin_ids"] = [int(item) for item in deputy_admin_ids if item]
+    except (TypeError, ValueError, json.JSONDecodeError):
+        config["deputy_admin_ids"] = []
+    return config
+
+
+async def fetch_bulk_invite_contacts(task_id: int, status: str = "", page: int = 1, page_size: int = 100) -> dict:
+    """获取批量邀请任务联系人列表"""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        
+        # 构建查询条件
+        where_clause = "WHERE task_id = ?"
+        params = [task_id]
+        
+        if status:
+            where_clause += " AND status = ?"
+            params.append(status)
+        
+        # 获取总数
+        count_cursor = await db.execute(
+            f"SELECT COUNT(*) FROM bulk_invite_contacts {where_clause}",
+            params,
+        )
+        total = int((await count_cursor.fetchone())[0] or 0)
+        await count_cursor.close()
+        
+        # 分页查询
+        offset = (page - 1) * page_size
+        cursor = await db.execute(
+            f"""
+            SELECT * FROM bulk_invite_contacts
+            {where_clause}
+            ORDER BY id ASC
+            LIMIT ? OFFSET ?
+            """,
+            (*params, page_size, offset),
+        )
+        rows = await cursor.fetchall()
+        await cursor.close()
+    
+    items = [dict(row) for row in rows]
+    return {"items": items, "total": total, "page": page, "page_size": page_size}
+
+
+async def append_bulk_invite_contacts(task_id: int, payload: dict) -> dict:
+    """向批量邀请任务追加联系人。"""
+    contacts = payload.get("contacts") or []
+    if not contacts:
+        contact_list = payload.get("contact_list") or []
+        contacts = [{"source": "manual", "target_identity": identity} for identity in contact_list if identity]
+    if not contacts:
+        return {"ok": False, "message": "联系人列表不能为空", "inserted": 0}
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute("SELECT 1 FROM tasks WHERE id = ?", (task_id,))
+        exists = await cursor.fetchone()
+        await cursor.close()
+        if not exists:
+            return {"ok": False, "message": "任务不存在", "inserted": 0}
+
+        existing_cursor = await db.execute(
+            """
+            SELECT target_identity, username, telegram_user_id
+            FROM bulk_invite_contacts
+            WHERE task_id = ?
+            """,
+            (task_id,),
+        )
+        existing_rows = await existing_cursor.fetchall()
+        await existing_cursor.close()
+        existing_keys = {
+            str(row["target_identity"] or row["username"] or row["telegram_user_id"] or "").strip().lower().lstrip("@")
+            for row in existing_rows
+        }
+
+        rows = []
+        for contact in contacts:
+            contact = await _enrich_bulk_invite_contact(db, contact)
+            target_identity = str(contact.get("target_identity") or contact.get("username") or contact.get("telegram_user_id") or "").strip()
+            key = target_identity.lower().lstrip("@")
+            if not target_identity or key in existing_keys:
+                continue
+            existing_keys.add(key)
+            rows.append((
+                task_id,
+                str(contact.get("source") or "manual").strip(),
+                int(contact["source_id"]) if contact.get("source_id") else None,
+                target_identity,
+                str(contact.get("telegram_user_id") or "").strip(),
+                str(contact.get("username") or "").strip(),
+                str(contact.get("display_name") or "").strip(),
+                str(contact.get("access_hash") or "").strip(),
+            ))
+
+        if rows:
+            await db.executemany(
+                """
+                INSERT INTO bulk_invite_contacts(
+                    task_id, source, source_id, target_identity, telegram_user_id, username, display_name, access_hash
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                rows,
+            )
+        count_cursor = await db.execute("SELECT COUNT(*) FROM bulk_invite_contacts WHERE task_id = ?", (task_id,))
+        total = int((await count_cursor.fetchone())[0] or 0)
+        await count_cursor.close()
+        await db.commit()
+    return {"ok": True, "inserted": len(rows), "total": total}
+
+
+async def import_bulk_invite_contacts_by_filter(task_id: int, payload: dict) -> dict:
+    """Import contacts into a bulk invite task using server-side filters."""
+    source = str(payload.get("source") or "contacts").strip().lower()
+    if source not in {"contacts", "customers"}:
+        return {"ok": False, "message": "联系人来源无效", "inserted": 0, "total": 0}
+
+    search = str(payload.get("search") or "").strip()
+    replace_existing = bool(payload.get("replace_existing"))
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute("SELECT name FROM tasks WHERE id = ?", (task_id,))
+        task_row = await cursor.fetchone()
+        await cursor.close()
+        if not task_row:
+            return {"ok": False, "message": "任务不存在", "inserted": 0, "total": 0}
+
+        before_cursor = await db.execute("SELECT COUNT(*) FROM bulk_invite_contacts WHERE task_id = ?", (task_id,))
+        before_total = int((await before_cursor.fetchone())[0] or 0)
+        await before_cursor.close()
+
+        if replace_existing:
+            await db.execute("DELETE FROM bulk_invite_contacts WHERE task_id = ?", (task_id,))
+
+        search_condition = ""
+        params: list = []
+        if search:
+            if source == "contacts":
+                search_condition = "AND (username LIKE ? OR telegram_user_id LIKE ? OR display_name LIKE ? OR notes LIKE ? OR tags LIKE ?)"
+            else:
+                search_condition = "AND (username LIKE ? OR telegram_user_id LIKE ? OR display_name LIKE ? OR notes LIKE ? OR tags LIKE ?)"
+            params.extend([f"%{search}%"] * 5)
+
+        table = "contacts" if source == "contacts" else "customers"
+        source_label = "contacts" if source == "contacts" else "customers"
+        insert_sql = f"""
+            WITH source_rows AS (
+                SELECT
+                    id AS source_id,
+                    TRIM(username) AS username,
+                    TRIM(telegram_user_id) AS telegram_user_id,
+                    TRIM(display_name) AS display_name,
+                    TRIM(access_hash) AS access_hash,
+                    lower(ltrim(TRIM(username), '@')) AS identity_key
+                FROM {table}
+                WHERE TRIM(username) != ''
+                  AND lower(TRIM(username)) NOT IN ('none', 'null')
+                  AND NOT (TRIM(username) GLOB '[0-9]*' AND TRIM(username) NOT GLOB '*[^0-9]*')
+                  {search_condition}
+            ), deduped AS (
+                SELECT source_id, username, telegram_user_id, display_name, access_hash, identity_key
+                FROM source_rows
+                GROUP BY identity_key
+            )
+            INSERT INTO bulk_invite_contacts(
+                task_id, source, source_id, target_identity, telegram_user_id, username, display_name, access_hash
+            )
+            SELECT ?, ?, source_id, username, telegram_user_id, username, display_name, access_hash
+            FROM deduped d
+            WHERE d.identity_key != ''
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM bulk_invite_contacts existing
+                  WHERE existing.task_id = ?
+                    AND lower(ltrim(TRIM(COALESCE(NULLIF(existing.target_identity, ''), NULLIF(existing.username, ''), existing.telegram_user_id)), '@')) = d.identity_key
+              )
+        """
+        await db.execute(insert_sql, (*params, task_id, source_label, task_id))
+
+        after_cursor = await db.execute("SELECT COUNT(*) FROM bulk_invite_contacts WHERE task_id = ?", (task_id,))
+        total = int((await after_cursor.fetchone())[0] or 0)
+        await after_cursor.close()
+        inserted = max(0, total - (0 if replace_existing else before_total))
+
+        await _append_event_log(
+            db,
+            level="info",
+            event_type="bulk_invite_contacts_import_filter",
+            message=f"任务 {task_id} 已按筛选条件从{source_label}导入联系人：新增 {inserted} 个",
+            details={"task_id": task_id, "source": source, "search": search, "replace_existing": replace_existing, "inserted": inserted, "total": total},
+        )
+        await db.commit()
+
+    return {"ok": True, "inserted": inserted, "total": total, "message": f"已导入 {inserted} 个联系人"}
+
+
+async def delete_bulk_invite_contacts(task_id: int, contact_ids: list[int], clear_all: bool = False) -> dict:
+    """删除批量邀请任务中的指定联系人。"""
+    if clear_all:
+        async with aiosqlite.connect(DB_PATH) as db:
+            cursor = await db.execute("DELETE FROM bulk_invite_contacts WHERE task_id = ?", (task_id,))
+            deleted = cursor.rowcount
+            await db.commit()
+        return {"ok": True, "deleted": deleted, "total": 0}
+    ids = [int(item) for item in contact_ids if int(item or 0) > 0]
+    if not ids:
+        return {"ok": False, "message": "请选择要删除的联系人", "deleted": 0}
+    placeholders = ",".join("?" for _ in ids)
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            f"DELETE FROM bulk_invite_contacts WHERE task_id = ? AND id IN ({placeholders})",
+            (task_id, *ids),
+        )
+        deleted = cursor.rowcount
+        count_cursor = await db.execute("SELECT COUNT(*) FROM bulk_invite_contacts WHERE task_id = ?", (task_id,))
+        total = int((await count_cursor.fetchone())[0] or 0)
+        await count_cursor.close()
+        await db.commit()
+    return {"ok": True, "deleted": deleted, "total": total}
+
+
+async def fetch_bulk_invite_task_detail(task_id: int) -> dict:
+    """获取批量邀请任务完整详情，用于前端编辑回填。"""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        task_cursor = await db.execute("SELECT * FROM tasks WHERE id = ?", (task_id,))
+        task_row = await task_cursor.fetchone()
+        await task_cursor.close()
+    if not task_row:
+        return {"ok": False, "message": "任务不存在"}
+    task = dict(task_row)
+    config = await fetch_bulk_invite_config(task_id)
+    contacts_result = await fetch_bulk_invite_contacts(task_id, page=1, page_size=100)
+    contacts = contacts_result.get("items") or []
+    contact_total = int(contacts_result.get("total") or len(contacts))
+    contact_list = [
+        str(item.get("target_identity") or item.get("username") or item.get("telegram_user_id") or "").strip()
+        for item in contacts
+        if str(item.get("target_identity") or item.get("username") or item.get("telegram_user_id") or "").strip()
+    ]
+    try:
+        account_ids = json.loads(task.get("account_ids") or "[]")
+    except json.JSONDecodeError:
+        account_ids = []
+    detail = {
+        "id": int(task.get("id") or task_id),
+        "name": str(task.get("name") or ""),
+        "category": "bulk_invite",
+        "behavior_mode": "bulk_invite",
+        "description": str(task.get("description") or ""),
+        "status": str(task.get("status") or "draft"),
+        "account_ids": account_ids,
+        "contact_list": contact_list,
+        "contact_count": contact_total,
+        "contact_list_truncated": contact_total > len(contact_list),
+    }
+    if config:
+        detail.update(config)
+    return {"ok": True, "item": detail}
+
+
+async def _check_bulk_invite_execution_accounts_in_group(task_id: int, task_row: aiosqlite.Row | None) -> dict:
+    def cached_result(result: dict) -> dict:
+        payload = {**result, "checked_at_ts": time.time()}
+        _BULK_INVITE_IN_GROUP_STATUS_CACHE[task_id] = payload
+        return payload
+
+    if not task_row:
+        return cached_result({"in_group_accounts": None, "total_execution_accounts": 0, "checked_accounts": 0, "failed_accounts": 0, "error": "任务不存在"})
+
+    now_ts = time.time()
+    cached = _BULK_INVITE_IN_GROUP_STATUS_CACHE.get(task_id)
+    if cached and now_ts - float(cached.get("checked_at_ts") or 0) < 45:
+        return cached
+
+    group_link = str(task_row["group_link"] or "").strip()
+    creator_account_id = int(task_row["creator_account_id"] or 0)
+    try:
+        account_ids = [int(item) for item in json.loads(task_row["account_ids"] or "[]") if int(item or 0) > 0]
+    except (TypeError, ValueError, json.JSONDecodeError):
+        account_ids = []
+    total_accounts = len(account_ids)
+    if not account_ids:
+        return cached_result({"in_group_accounts": None, "total_execution_accounts": 0, "checked_accounts": 0, "failed_accounts": 0, "unchecked_accounts": 0, "error": "缺少执行账号"})
+
+    confirmed_ids: set[int] = set()
+    placeholders = ",".join("?" for _ in account_ids)
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        await _backfill_bulk_invite_in_group_status(db, task_id)
+        await db.commit()
+        cursor = await db.execute(
+            f"""
+            SELECT account_id
+            FROM bulk_invite_assignments
+            WHERE task_id = ? AND in_group = 1 AND account_id IN ({placeholders})
+            """,
+            (task_id, *account_ids),
+        )
+        rows = await cursor.fetchall()
+        await cursor.close()
+        confirmed_ids = {int(row["account_id"]) for row in rows}
+
+    if not group_link or not creator_account_id:
+        return cached_result({
+            "in_group_accounts": len(confirmed_ids),
+            "total_execution_accounts": total_accounts,
+            "checked_accounts": len(confirmed_ids),
+            "failed_accounts": 0,
+            "unchecked_accounts": max(0, total_accounts - len(confirmed_ids)),
+            "error": "" if confirmed_ids else "缺少目标链接或主控账号，无法检查执行账号是否在目标内",
+        })
+
+    admin_client = TELEGRAM_CLIENTS.get(creator_account_id)
+    if not admin_client or not admin_client.is_connected():
+        admin_client = next(
+            (
+                TELEGRAM_CLIENTS.get(account_id)
+                for account_id in account_ids
+                if TELEGRAM_CLIENTS.get(account_id) and TELEGRAM_CLIENTS[account_id].is_connected()
+            ),
+            None,
+        )
+    if not admin_client or not admin_client.is_connected():
+        return cached_result({
+            "in_group_accounts": len(confirmed_ids),
+            "total_execution_accounts": total_accounts,
+            "checked_accounts": len(confirmed_ids),
+            "failed_accounts": 0,
+            "unchecked_accounts": max(0, total_accounts - len(confirmed_ids)),
+            "error": "" if confirmed_ids else "没有在线账号，暂未检查执行账号是否在目标内",
+        })
+
+    from telethon.tl.functions.channels import GetParticipantRequest
+
+    try:
+        group_entity = await admin_client.get_entity(group_link)
+    except Exception as exc:
+        return cached_result({
+            "in_group_accounts": len(confirmed_ids),
+            "total_execution_accounts": total_accounts,
+            "checked_accounts": len(confirmed_ids),
+            "failed_accounts": 0,
+            "unchecked_accounts": max(0, total_accounts - len(confirmed_ids)),
+            "error": "" if confirmed_ids else (str(exc).strip() or type(exc).__name__),
+        })
+
+    newly_confirmed_ids: list[int] = []
+    checked_count = len(confirmed_ids)
+    failed_count = 0
+    for account_id in account_ids:
+        if account_id in confirmed_ids:
+            continue
+        target_client = TELEGRAM_CLIENTS.get(account_id)
+        if not target_client or not target_client.is_connected():
+            continue
+        try:
+            target_user = await target_client.get_me()
+            await admin_client(GetParticipantRequest(channel=group_entity, participant=target_user))
+            newly_confirmed_ids.append(account_id)
+            checked_count += 1
+        except Exception as exc:
+            error_type = type(exc).__name__
+            if "Participant" in error_type or "UserNotParticipant" in error_type or "not a participant" in str(exc).lower():
+                checked_count += 1
+            else:
+                failed_count += 1
+        await asyncio.sleep(0.05)
+
+    if newly_confirmed_ids:
+        await mark_bulk_invite_accounts_in_group(task_id, newly_confirmed_ids, "online_participant_check")
+        confirmed_ids.update(newly_confirmed_ids)
+
+    result = {
+        "in_group_accounts": len(confirmed_ids),
+        "total_execution_accounts": total_accounts,
+        "checked_accounts": checked_count,
+        "failed_accounts": failed_count,
+        "unchecked_accounts": max(0, total_accounts - checked_count - failed_count),
+        "error": "",
+        "checked_at_ts": now_ts,
+    }
+    return cached_result(result)
+
+
+async def fetch_bulk_invite_records_summary(task_id: int) -> dict:
+    """获取批量邀请任务进度汇总"""
+    def parse_db_datetime(value: str | None) -> datetime | None:
+        if not value:
+            return None
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        
+        # 统计联系人状态
+        cursor = await db.execute(
+            """
+            SELECT status, COUNT(*) as count
+            FROM bulk_invite_contacts
+            WHERE task_id = ?
+            GROUP BY status
+            """,
+            (task_id,),
+        )
+        status_rows = await cursor.fetchall()
+        await cursor.close()
+        
+        status_counts = {row["status"]: row["count"] for row in status_rows}
+        
+        # 统计账号分配情况
+        assignment_cursor = await db.execute(
+            """
+            SELECT COUNT(*) as total,
+                   COALESCE(SUM(CASE WHEN status = 'preparing' THEN 1 ELSE 0 END), 0) as preparing,
+                   COALESCE(SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END), 0) as working,
+                   COALESCE(SUM(CASE WHEN status = 'completed' AND (next_available_at IS NULL OR next_available_at <= datetime('now')) THEN 1 ELSE 0 END), 0) as completed,
+                   COALESCE(SUM(CASE WHEN status IN ('completed', 'floodwait') AND next_available_at > datetime('now') THEN 1 ELSE 0 END), 0) as cooling,
+                   COALESCE(SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END), 0) as error,
+                   COALESCE(SUM(CASE WHEN status = 'floodwait' THEN 1 ELSE 0 END), 0) as floodwait
+            FROM bulk_invite_assignments
+            WHERE task_id = ?
+            """,
+            (task_id,),
+        )
+        assignment_row = await assignment_cursor.fetchone()
+        await assignment_cursor.close()
+        
+        # 获取任务开始时间
+        task_cursor = await db.execute(
+            """
+            SELECT t.started_at, t.status, t.account_ids, c.group_link, c.creator_account_id, c.invite_interval_seconds
+            FROM tasks t
+            LEFT JOIN bulk_invite_task_configs c ON c.task_id = t.id
+            WHERE t.id = ?
+            """,
+            (task_id,),
+        )
+        task_row = await task_cursor.fetchone()
+        await task_cursor.close()
+
+        started_at = task_row["started_at"] if task_row else None
+        runtime_seconds = 0
+        now = datetime.now(timezone.utc)
+        start_time = parse_db_datetime(started_at)
+        if task_row and str(task_row["status"] or "") == "running" and start_time:
+            runtime_seconds = max(0, int((now - start_time).total_seconds()))
+
+        invite_interval_seconds = int(task_row["invite_interval_seconds"] or 0) if task_row else 0
+        next_invite_at: datetime | None = None
+        next_invite_seconds: int | None = None
+        if task_row and str(task_row["status"] or "") == "running":
+            running_cursor = await db.execute(
+                """
+                SELECT a.account_id,
+                       MAX(c.updated_at) AS last_contact_at
+                FROM bulk_invite_assignments a
+                LEFT JOIN bulk_invite_contacts c
+                  ON c.task_id = a.task_id
+                 AND c.assigned_account_id = a.account_id
+                 AND c.status IN ('success', 'failed', 'skipped', 'floodwait')
+                WHERE a.task_id = ? AND a.status = 'running'
+                GROUP BY a.account_id
+                """,
+                (task_id,),
+            )
+            running_rows = await running_cursor.fetchall()
+            await running_cursor.close()
+            if running_rows:
+                candidates: list[datetime] = []
+                for row in running_rows:
+                    last_contact_at = parse_db_datetime(row["last_contact_at"])
+                    if last_contact_at:
+                        candidates.append(last_contact_at + timedelta(seconds=max(0, invite_interval_seconds)))
+                    else:
+                        candidates.append(now)
+                next_invite_at = min(candidates) if candidates else None
+                if next_invite_at:
+                    next_invite_seconds = max(0, int((next_invite_at - now).total_seconds()))
+
+    actual_member_count: int | None = None
+    actual_member_count_source = ""
+    actual_member_count_error = ""
+    if task_row:
+        group_link = str(task_row["group_link"] or "").strip()
+        try:
+            account_ids = {int(item) for item in json.loads(task_row["account_ids"] or "[]") if int(item or 0) > 0}
+        except (TypeError, ValueError, json.JSONDecodeError):
+            account_ids = set()
+        creator_account_id = int(task_row["creator_account_id"] or 0)
+        if creator_account_id:
+            account_ids.add(creator_account_id)
+        connected_account_ids = {
+            account_id for account_id in account_ids
+            if TELEGRAM_CLIENTS.get(account_id) and TELEGRAM_CLIENTS[account_id].is_connected()
+        }
+        if group_link and connected_account_ids:
+            try:
+                snapshot = await _fetch_telegram_group_snapshot(group_link, connected_account_ids)
+                if snapshot:
+                    actual_member_count = int(snapshot.get("member_count") or 0)
+                    actual_member_count_source = "telegram_account"
+            except Exception as exc:
+                actual_member_count_error = str(exc).strip() or type(exc).__name__
+
+    execution_account_group_status = await _check_bulk_invite_execution_accounts_in_group(task_id, task_row)
+    
+    total = sum(status_counts.values())
+    
+    return {
+        "ok": True,
+        "total": total,
+        "pending": status_counts.get("pending", 0),
+        "assigned": status_counts.get("assigned", 0),
+        "running": status_counts.get("running", 0),
+        "success": status_counts.get("success", 0),
+        "failed": status_counts.get("failed", 0),
+        "skipped": status_counts.get("skipped", 0),
+        "floodwait": status_counts.get("floodwait", 0),
+        "preparing_accounts": assignment_row["preparing"] if assignment_row else 0,
+        "working_accounts": assignment_row["working"] if assignment_row else 0,
+        "completed_accounts": assignment_row["completed"] if assignment_row else 0,
+        "cooling_accounts": assignment_row["cooling"] if assignment_row else 0,
+        "error_accounts": assignment_row["error"] if assignment_row else 0,
+        "floodwait_accounts": assignment_row["floodwait"] if assignment_row else 0,
+        "runtime_seconds": runtime_seconds,
+        "next_invite_at": next_invite_at.isoformat() if next_invite_at else "",
+        "next_invite_seconds": next_invite_seconds,
+        "actual_member_count": actual_member_count,
+        "actual_member_count_source": actual_member_count_source,
+        "actual_member_count_error": actual_member_count_error,
+        "execution_accounts_in_group": execution_account_group_status.get("in_group_accounts"),
+        "execution_accounts_total": execution_account_group_status.get("total_execution_accounts", 0),
+        "execution_accounts_unchecked": execution_account_group_status.get("unchecked_accounts", 0),
+        "execution_accounts_in_group_error": execution_account_group_status.get("error", ""),
+    }
+
+
+async def prepare_bulk_invite_assignments(task_id: int) -> dict:
+    """
+    简化版：初始化账号分配记录，用于实时获取模式
+    
+    不再预先分配联系人，只是为每个账号创建初始记录。
+    账号在执行时会实时从联系人池中获取。
+    """
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        
+        # 1. 获取任务配置
+        config_cursor = await db.execute(
+            "SELECT * FROM bulk_invite_task_configs WHERE task_id = ?",
+            (task_id,),
+        )
+        config_row = await config_cursor.fetchone()
+        await config_cursor.close()
+        
+        if not config_row:
+            return {"ok": False, "message": "任务配置不存在"}
+        
+        config = dict(config_row)
+        invites_per_account = int(config.get("invites_per_account") or 15)
+        
+        # 2. 获取任务的执行账号列表
+        task_cursor = await db.execute(
+            "SELECT account_ids FROM tasks WHERE id = ?",
+            (task_id,),
+        )
+        task_row = await task_cursor.fetchone()
+        await task_cursor.close()
+        
+        if not task_row:
+            return {"ok": False, "message": "任务不存在"}
+        
+        try:
+            account_ids = json.loads(task_row["account_ids"] or "[]")
+        except json.JSONDecodeError:
+            account_ids = []
+        
+        if not account_ids:
+            return {"ok": False, "message": "执行账号列表为空"}
+        
+        # 3. 检查是否有待邀请的联系人
+        contacts_cursor = await db.execute(
+            "SELECT COUNT(*) FROM bulk_invite_contacts WHERE task_id = ? AND status = 'pending'",
+            (task_id,),
+        )
+        pending_contacts_count = int((await contacts_cursor.fetchone())[0] or 0)
+        await contacts_cursor.close()
+        
+        if pending_contacts_count == 0:
+            return {"ok": False, "message": "没有待邀请的联系人"}
+        
+        # 4. 按当前任务账号列表同步分配状态。保留有效冷却记录，避免重启任务清空风控检查节奏。
+        placeholders = ",".join("?" for _ in account_ids)
+        await db.execute(
+            f"DELETE FROM bulk_invite_assignments WHERE task_id = ? AND account_id NOT IN ({placeholders})",
+            (task_id, *account_ids),
+        )
+
+        assignment_rows = []
+        for account_id in account_ids:
+            assignment_rows.append((task_id, account_id, invites_per_account))
+        
+        if assignment_rows:
+            await db.executemany(
+                """
+                INSERT INTO bulk_invite_assignments(task_id, account_id, target_success_count, status)
+                VALUES (?, ?, ?, 'pending')
+                ON CONFLICT(task_id, account_id) DO UPDATE SET
+                    status = CASE
+                        WHEN bulk_invite_assignments.status IN ('completed', 'floodwait')
+                             AND bulk_invite_assignments.next_available_at IS NOT NULL
+                             AND bulk_invite_assignments.next_available_at > datetime('now')
+                            THEN bulk_invite_assignments.status
+                        ELSE 'pending'
+                    END,
+                    target_success_count = excluded.target_success_count,
+                    started_at = CASE
+                        WHEN bulk_invite_assignments.status IN ('completed', 'floodwait')
+                             AND bulk_invite_assignments.next_available_at IS NOT NULL
+                             AND bulk_invite_assignments.next_available_at > datetime('now')
+                            THEN bulk_invite_assignments.started_at
+                        ELSE NULL
+                    END,
+                    completed_at = CASE
+                        WHEN bulk_invite_assignments.status IN ('completed', 'floodwait')
+                             AND bulk_invite_assignments.next_available_at IS NOT NULL
+                             AND bulk_invite_assignments.next_available_at > datetime('now')
+                            THEN bulk_invite_assignments.completed_at
+                        ELSE NULL
+                    END,
+                    next_available_at = CASE
+                        WHEN bulk_invite_assignments.status IN ('completed', 'floodwait')
+                             AND bulk_invite_assignments.next_available_at IS NOT NULL
+                             AND bulk_invite_assignments.next_available_at > datetime('now')
+                            THEN bulk_invite_assignments.next_available_at
+                        ELSE NULL
+                    END,
+                    error_message = CASE
+                        WHEN bulk_invite_assignments.status IN ('completed', 'floodwait')
+                             AND bulk_invite_assignments.next_available_at IS NOT NULL
+                             AND bulk_invite_assignments.next_available_at > datetime('now')
+                            THEN bulk_invite_assignments.error_message
+                        ELSE ''
+                    END,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                assignment_rows,
+            )
+        
+        await db.commit()
+    
+    return {
+        "ok": True,
+        "message": f"已初始化 {len(account_ids)} 个账号，待邀请联系人 {pending_contacts_count} 个",
+        "total_accounts": len(account_ids),
+        "pending_contacts": pending_contacts_count,
+    }
+
+
+async def restore_due_bulk_invite_assignments(task_id: int, normal_target_success_count: int) -> dict:
+    """Restore cooled assignments to pending so the runtime can test or reuse them."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            """
+            SELECT account_id, status
+            FROM bulk_invite_assignments
+            WHERE task_id = ?
+              AND status IN ('completed', 'floodwait')
+              AND (next_available_at IS NULL OR next_available_at <= datetime('now'))
+            ORDER BY id ASC
+            """,
+            (task_id,),
+        )
+        rows = await cursor.fetchall()
+        await cursor.close()
+        if not rows:
+            return {"restored": 0, "account_ids": []}
+
+        restored_ids: list[int] = []
+        for row in rows:
+            account_id = int(row["account_id"] or 0)
+            if account_id <= 0:
+                continue
+            restored_ids.append(account_id)
+            target_success_count = max(1, int(normal_target_success_count or 1))
+            await db.execute(
+                """
+                UPDATE bulk_invite_assignments
+                SET status = 'pending',
+                    target_success_count = ?,
+                    started_at = NULL,
+                    completed_at = NULL,
+                    floodwait_until = NULL,
+                    next_available_at = NULL,
+                    error_message = '',
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE task_id = ? AND account_id = ?
+                """,
+                (target_success_count, task_id, account_id),
+            )
+        await db.commit()
+    return {"restored": len(restored_ids), "account_ids": restored_ids}
+
+
+async def reset_bulk_invite_account_states(task_id: int) -> dict:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            """
+            SELECT id, account_id, status
+            FROM bulk_invite_assignments
+            WHERE task_id = ?
+              AND (
+                status = 'floodwait'
+                OR (status IN ('completed', 'floodwait') AND next_available_at > datetime('now'))
+              )
+            """,
+            (task_id,),
+        )
+        rows = await cursor.fetchall()
+        await cursor.close()
+        if not rows:
+            return {"ok": True, "reset": 0, "cooling_accounts": 0, "floodwait_accounts": 0, "message": "没有需要重置的冷却或限流账号"}
+
+        assignment_ids = [int(row["id"] or 0) for row in rows if int(row["id"] or 0) > 0]
+        if not assignment_ids:
+            return {"ok": True, "reset": 0, "cooling_accounts": 0, "floodwait_accounts": 0, "message": "没有需要重置的冷却或限流账号"}
+        floodwait_accounts = sum(1 for row in rows if str(row["status"] or "") == "floodwait")
+        placeholders = ",".join("?" for _ in assignment_ids)
+        await db.execute(
+            f"""
+            UPDATE bulk_invite_assignments
+            SET status = 'pending',
+                started_at = NULL,
+                completed_at = NULL,
+                floodwait_until = NULL,
+                next_available_at = NULL,
+                error_message = '',
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id IN ({placeholders})
+            """,
+            assignment_ids,
+        )
+        await _append_event_log(
+            db,
+            level="warning",
+            event_type="bulk_invite_account_states_reset",
+            message=f"批量邀请任务 {task_id} 已重置 {len(assignment_ids)} 个冷却/限流账号状态",
+            details={
+                "task_id": task_id,
+                "reset": len(assignment_ids),
+                "cooling_accounts": len(assignment_ids),
+                "floodwait_accounts": floodwait_accounts,
+                "account_ids": [int(row["account_id"] or 0) for row in rows if int(row["account_id"] or 0) > 0],
+            },
+        )
+        await db.commit()
+
+    return {
+        "ok": True,
+        "reset": len(assignment_ids),
+        "cooling_accounts": len(assignment_ids),
+        "floodwait_accounts": floodwait_accounts,
+        "message": f"已重置 {len(assignment_ids)} 个冷却/限流账号状态",
+    }
+
+
+async def fetch_bulk_invite_assignment_wait_state(task_id: int) -> dict:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            """
+            SELECT
+                SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending_accounts,
+                SUM(CASE WHEN status = 'preparing' THEN 1 ELSE 0 END) AS preparing_accounts,
+                SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END) AS running_accounts,
+                SUM(CASE WHEN status IN ('completed', 'floodwait') AND next_available_at > datetime('now') THEN 1 ELSE 0 END) AS cooling_accounts,
+                MIN(CASE WHEN status IN ('completed', 'floodwait') AND next_available_at > datetime('now') THEN next_available_at ELSE NULL END) AS next_available_at
+            FROM bulk_invite_assignments
+            WHERE task_id = ?
+            """,
+            (task_id,),
+        )
+        row = await cursor.fetchone()
+        await cursor.close()
+    return dict(row) if row else {"pending_accounts": 0, "preparing_accounts": 0, "running_accounts": 0, "cooling_accounts": 0, "next_available_at": None}
+
+
+async def fetch_bulk_invite_assignment_target_success(task_id: int, account_id: int, fallback: int) -> int:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            "SELECT target_success_count FROM bulk_invite_assignments WHERE task_id = ? AND account_id = ?",
+            (task_id, account_id),
+        )
+        row = await cursor.fetchone()
+        await cursor.close()
+    value = int(row[0] or 0) if row else 0
+    return max(1, value or int(fallback or 1))
+
+
+async def fetch_assignment_contacts(task_id: int, account_id: int) -> list[dict]:
+    """获取分配给指定账号的联系人列表"""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            """
+            SELECT * FROM bulk_invite_contacts
+            WHERE task_id = ? AND assigned_account_id = ? AND status IN ('assigned', 'running')
+            ORDER BY id ASC
+            """,
+            (task_id, account_id),
+        )
+        rows = await cursor.fetchall()
+        await cursor.close()
+    
+    return [dict(row) for row in rows]
+
+
+async def update_bulk_invite_contact_status(
+    contact_id: int,
+    status: str,
+    invited_by_account_id: int | None = None,
+    error_code: str = "",
+    error_message: str = "",
+) -> None:
+    """更新联系人邀请状态"""
+    async with aiosqlite.connect(DB_PATH) as db:
+        if status == "success":
+            await db.execute(
+                """
+                UPDATE bulk_invite_contacts
+                SET status = ?, invited_by_account_id = ?, invited_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (status, invited_by_account_id, contact_id),
+            )
+            if invited_by_account_id:
+                await db.execute(
+                    """
+                    INSERT INTO bulk_invite_assignments(task_id, account_id, in_group, in_group_checked_at, in_group_source)
+                    SELECT task_id, ?, 1, CURRENT_TIMESTAMP, 'successful_invite'
+                    FROM bulk_invite_contacts
+                    WHERE id = ?
+                    ON CONFLICT(task_id, account_id) DO UPDATE SET
+                        in_group = 1,
+                        in_group_checked_at = CURRENT_TIMESTAMP,
+                        in_group_source = 'successful_invite',
+                        in_group_error = '',
+                        updated_at = CURRENT_TIMESTAMP
+                    """,
+                    (invited_by_account_id, contact_id),
+                )
+        else:
+            await db.execute(
+                """
+                UPDATE bulk_invite_contacts
+                SET status = ?, error_code = ?, error_message = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (status, error_code, error_message, contact_id),
+            )
+        await db.commit()
+
+
+async def mark_bulk_invite_accounts_in_group(task_id: int, account_ids: list[int], source: str = "confirmed") -> None:
+    """Persist accounts that have been confirmed to be inside the target group."""
+    normalized = sorted({int(account_id) for account_id in account_ids if int(account_id or 0) > 0})
+    if not normalized:
+        return
+    source = str(source or "confirmed")[:100]
+    rows = [(task_id, account_id, source) for account_id in normalized]
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.executemany(
+            """
+            INSERT INTO bulk_invite_assignments(task_id, account_id, in_group, in_group_checked_at, in_group_source)
+            VALUES (?, ?, 1, CURRENT_TIMESTAMP, ?)
+            ON CONFLICT(task_id, account_id) DO UPDATE SET
+                in_group = 1,
+                in_group_checked_at = CURRENT_TIMESTAMP,
+                in_group_source = excluded.in_group_source,
+                in_group_error = '',
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            rows,
+        )
+        await db.commit()
+
+
+async def _backfill_bulk_invite_in_group_status(db: aiosqlite.Connection, task_id: int) -> int:
+    """Backfill old tasks from successful invite evidence without assuming all task accounts joined."""
+    await db.execute(
+        """
+        INSERT INTO bulk_invite_assignments(task_id, account_id, in_group, in_group_checked_at, in_group_source)
+        SELECT DISTINCT task_id, invited_by_account_id, 1, CURRENT_TIMESTAMP, 'successful_invite_backfill'
+        FROM bulk_invite_contacts
+        WHERE task_id = ?
+          AND status = 'success'
+          AND invited_by_account_id IS NOT NULL
+          AND invited_by_account_id > 0
+        ON CONFLICT(task_id, account_id) DO NOTHING
+        """,
+        (task_id,),
+    )
+    await db.execute(
+        """
+        UPDATE bulk_invite_assignments
+        SET in_group = 1,
+            in_group_checked_at = COALESCE(in_group_checked_at, CURRENT_TIMESTAMP),
+            in_group_source = CASE WHEN in_group_source = '' THEN 'successful_invite_backfill' ELSE in_group_source END,
+            in_group_error = '',
+            updated_at = CURRENT_TIMESTAMP
+        WHERE task_id = ?
+          AND in_group = 0
+          AND (
+            success_count > 0
+            OR skipped_count > 0
+            OR account_id IN (
+                SELECT invited_by_account_id
+                FROM bulk_invite_contacts
+                WHERE task_id = ?
+                  AND status = 'success'
+                  AND invited_by_account_id IS NOT NULL
+                  AND invited_by_account_id > 0
+            )
+          )
+        """,
+        (task_id, task_id),
+    )
+    cursor = await db.execute(
+        "SELECT changes() AS changed"
+    )
+    row = await cursor.fetchone()
+    await cursor.close()
+    return int(row[0] if row else 0)
+
+
+async def update_bulk_invite_assignment_status(
+    task_id: int,
+    account_id: int,
+    status: str,
+    success_count: int = 0,
+    failed_count: int = 0,
+    skipped_count: int = 0,
+    actual_attempts: int = 0,
+    target_success_count: int = 0,
+    floodwait_until: str | None = None,
+    next_available_at: str | None = None,
+    error_message: str = "",
+) -> None:
+    """更新账号分配状态"""
+    async with aiosqlite.connect(DB_PATH) as db:
+        if status == "preparing":
+            await db.execute(
+                """
+                UPDATE bulk_invite_assignments
+                SET status = ?, error_message = '', updated_at = CURRENT_TIMESTAMP
+                WHERE task_id = ? AND account_id = ?
+                """,
+                (status, task_id, account_id),
+            )
+        elif status == "running":
+            await db.execute(
+                """
+                UPDATE bulk_invite_assignments
+                SET status = ?, started_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+                WHERE task_id = ? AND account_id = ?
+                """,
+                (status, task_id, account_id),
+            )
+        elif status == "completed":
+            # 计算达标率
+            completion_rate = 0.0
+            if target_success_count > 0:
+                completion_rate = success_count / target_success_count
+            
+            await db.execute(
+                """
+                UPDATE bulk_invite_assignments
+                SET status = ?,
+                    success_count = ?, 
+                    failed_count = ?, 
+                    skipped_count = ?,
+                    actual_attempts = ?,
+                    target_success_count = ?,
+                    completion_rate = ?,
+                    completed_at = CURRENT_TIMESTAMP, 
+                    next_available_at = ?, 
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE task_id = ? AND account_id = ?
+                """,
+                (status, success_count, failed_count, skipped_count, actual_attempts, 
+                 target_success_count, completion_rate, next_available_at, task_id, account_id),
+            )
+            if success_count > 0 or skipped_count > 0:
+                await db.execute(
+                    """
+                    UPDATE bulk_invite_assignments
+                    SET in_group = 1,
+                        in_group_checked_at = CURRENT_TIMESTAMP,
+                        in_group_source = CASE WHEN in_group_source = '' THEN 'assignment_activity' ELSE in_group_source END,
+                        in_group_error = '',
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE task_id = ? AND account_id = ?
+                    """,
+                    (task_id, account_id),
+                )
+        elif status == "floodwait":
+            await db.execute(
+                """
+                UPDATE bulk_invite_assignments
+                SET status = ?, 
+                    success_count = ?,
+                    failed_count = ?,
+                    skipped_count = ?,
+                    actual_attempts = ?,
+                    floodwait_until = ?,
+                    next_available_at = ?,
+                    completed_at = CURRENT_TIMESTAMP,
+                    error_message = ?,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE task_id = ? AND account_id = ?
+                """,
+                (status, success_count, failed_count, skipped_count, actual_attempts,
+                 floodwait_until, next_available_at, error_message, task_id, account_id),
+            )
+        else:
+            await db.execute(
+                """
+                UPDATE bulk_invite_assignments
+                SET status = ?, error_message = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE task_id = ? AND account_id = ?
+                """,
+                (status, error_message, task_id, account_id),
+            )
+        await db.commit()
+
+
+async def fetch_next_pending_contact(task_id: int, account_id: int) -> dict | None:
+    """
+    原子操作：从待邀请池中获取一个联系人并立即锁定
+    
+    Args:
+        task_id: 任务ID
+        account_id: 账号ID
+    
+    Returns:
+        联系人信息字典 或 None（池子空了）
+    """
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        
+        # 使用 BEGIN IMMEDIATE 立即获取写锁，避免并发冲突
+        await db.execute("BEGIN IMMEDIATE")
+        
+        try:
+            # 1. 查询第一个 pending 状态的联系人
+            cursor = await db.execute(
+                """
+                SELECT * FROM bulk_invite_contacts
+                WHERE task_id = ? AND status = 'pending'
+                ORDER BY id ASC
+                LIMIT 1
+                """,
+                (task_id,)
+            )
+            row = await cursor.fetchone()
+            await cursor.close()
+            
+            if not row:
+                await db.rollback()
+                return None  # 池子空了
+            
+            contact = dict(row)
+            contact_id = contact["id"]
+            
+            # 2. 立即更新为 assigned 状态（锁定，防止其他账号获取）
+            update_cursor = await db.execute(
+                """
+                UPDATE bulk_invite_contacts
+                SET status = 'assigned',
+                    assigned_account_id = ?,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = ? AND status = 'pending'
+                """,
+                (account_id, contact_id)
+            )
+            
+            # 验证更新是否成功（防止竞态条件）
+            if update_cursor.rowcount == 0:
+                # 被其他账号抢走了
+                await db.rollback()
+                return None
+            
+            await db.commit()
+            return contact
+            
+        except Exception as exc:
+            await db.rollback()
+            print(f"[错误] 获取待邀请联系人失败: {exc}")
+            raise exc
+
+
+async def reset_interrupted_contacts(task_id: int) -> int:
+    """
+    重置中断的联系人状态（任务恢复时调用）
+    
+    将状态为 assigned 或 running 的联系人重置为 pending，
+    以便重新分配和邀请。
+    
+    Args:
+        task_id: 任务ID
+    
+    Returns:
+        重置的联系人数量
+    """
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            """
+            UPDATE bulk_invite_contacts
+            SET status = 'pending',
+                assigned_account_id = NULL,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE task_id = ? AND status IN ('assigned', 'running')
+            """,
+            (task_id,)
+        )
+        reset_count = cursor.rowcount
+        await db.commit()
+        
+        if reset_count > 0:
+            print(f"[恢复] 重置 {reset_count} 个中断的联系人状态")
+        
+        return reset_count
+
+
+async def fetch_pending_bulk_invite_assignments(task_id: int, limit: int = 50, account_ids: list[int] | None = None) -> list[dict]:
+    """获取待执行的账号分配"""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        account_filter = ""
+        params: list = [task_id]
+        if account_ids:
+            placeholders = ",".join("?" for _ in account_ids)
+            account_filter = f"AND account_id IN ({placeholders})"
+            params.extend(account_ids)
+        params.append(limit)
+        cursor = await db.execute(
+            f"""
+            SELECT * FROM bulk_invite_assignments
+            WHERE task_id = ? AND status = 'pending'
+              {account_filter}
+              AND EXISTS (
+                  SELECT 1 FROM accounts
+                  WHERE accounts.id = bulk_invite_assignments.account_id
+                    AND accounts.status = 'online'
+              )
+            ORDER BY id ASC
+            LIMIT ?
+            """,
+            params,
+        )
+        rows = await cursor.fetchall()
+        await cursor.close()
+    
+    return [dict(row) for row in rows]
+
+
+async def retry_bulk_invite_failed_contacts(task_id: int) -> dict:
+    """重试失败的联系人"""
+    async with aiosqlite.connect(DB_PATH) as db:
+        # 将失败的联系人状态重置为 pending
+        cursor = await db.execute(
+            """
+            UPDATE bulk_invite_contacts
+            SET status = 'pending', assigned_account_id = NULL, error_code = '', error_message = '', updated_at = CURRENT_TIMESTAMP
+            WHERE task_id = ? AND status = 'failed'
+            """,
+            (task_id,),
+        )
+        updated = cursor.rowcount
+        await cursor.close()
+        await db.commit()
+    
+    if updated > 0:
+        # 重新分配
+        await prepare_bulk_invite_assignments(task_id)
+    
+    return {"ok": True, "message": f"已重置 {updated} 个失败联系人，等待重新分配"}
+
+
+async def repair_bulk_invite_unresolved_contacts(task_id: int, reset_to_pending: bool = True) -> dict:
+    """Backfill access_hash/username for unresolved numeric contacts from contacts/customers."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            """
+            SELECT id, source, source_id, target_identity, telegram_user_id, username, display_name, access_hash
+            FROM bulk_invite_contacts
+            WHERE task_id = ?
+              AND status = 'skipped'
+              AND error_code = 'USER_NOT_RESOLVED'
+            """,
+            (task_id,),
+        )
+        rows = await cursor.fetchall()
+        await cursor.close()
+
+        repaired = 0
+        reset = 0
+        for row in rows:
+            contact = {
+                "source": row[1],
+                "source_id": row[2],
+                "target_identity": row[3],
+                "telegram_user_id": row[4],
+                "username": row[5],
+                "display_name": row[6],
+                "access_hash": row[7],
+            }
+            enriched = await _enrich_bulk_invite_contact(db, contact)
+            can_resolve = bool(_clean_optional_tg_text(enriched.get("access_hash")) or _clean_optional_tg_text(enriched.get("username")))
+            if not can_resolve:
+                continue
+            repaired += 1
+            if reset_to_pending:
+                reset += 1
+                await db.execute(
+                    """
+                    UPDATE bulk_invite_contacts
+                    SET source = ?, target_identity = ?, telegram_user_id = ?, username = ?, display_name = ?, access_hash = ?,
+                        status = 'pending', assigned_account_id = NULL, invited_by_account_id = NULL,
+                        error_code = '', error_message = '', updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (
+                        str(enriched.get("source") or "manual").strip(),
+                        str(enriched.get("target_identity") or "").strip(),
+                        str(enriched.get("telegram_user_id") or "").strip(),
+                        str(enriched.get("username") or "").strip(),
+                        str(enriched.get("display_name") or "").strip(),
+                        str(enriched.get("access_hash") or "").strip(),
+                        int(row[0]),
+                    ),
+                )
+            else:
+                await db.execute(
+                    """
+                    UPDATE bulk_invite_contacts
+                    SET source = ?, target_identity = ?, telegram_user_id = ?, username = ?, display_name = ?, access_hash = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (
+                        str(enriched.get("source") or "manual").strip(),
+                        str(enriched.get("target_identity") or "").strip(),
+                        str(enriched.get("telegram_user_id") or "").strip(),
+                        str(enriched.get("username") or "").strip(),
+                        str(enriched.get("display_name") or "").strip(),
+                        str(enriched.get("access_hash") or "").strip(),
+                        int(row[0]),
+                    ),
+                )
+        await db.commit()
+    return {"ok": True, "matched": len(rows), "repaired": repaired, "reset": reset}
+
+
+async def rebalance_bulk_invite_assignments(task_id: int) -> dict:
+    """重新分配未完成的联系人"""
+    async with aiosqlite.connect(DB_PATH) as db:
+        # 1. 清除所有未完成联系人的分配
+        await db.execute(
+            """
+            UPDATE bulk_invite_contacts
+            SET status = 'pending', assigned_account_id = NULL, updated_at = CURRENT_TIMESTAMP
+            WHERE task_id = ? AND status IN ('assigned', 'pending')
+            """,
+            (task_id,),
+        )
+        
+        # 2. 清除所有待执行的分配记录
+        await db.execute(
+            """
+            DELETE FROM bulk_invite_assignments
+            WHERE task_id = ? AND status = 'pending'
+            """,
+            (task_id,),
+        )
+        
+        await db.commit()
+    
+    # 3. 重新分配
+    return await prepare_bulk_invite_assignments(task_id)
+
+
+async def _fetch_bulk_invite_prepare_context(task_id: int) -> dict:
+    config = await fetch_bulk_invite_config(task_id)
+    if not config:
+        return {"ok": False, "message": "任务配置不存在"}
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute("SELECT account_ids FROM tasks WHERE id = ?", (task_id,))
+        row = await cursor.fetchone()
+        await cursor.close()
+    if not row:
+        return {"ok": False, "message": "任务不存在"}
+    try:
+        account_ids = [int(item) for item in json.loads(row["account_ids"] or "[]") if item]
+    except (TypeError, ValueError, json.JSONDecodeError):
+        account_ids = []
+    if not account_ids:
+        return {"ok": False, "message": "执行账号列表为空"}
+    return {"ok": True, "config": config, "account_ids": account_ids}
+
+
+async def _join_bulk_invite_accounts(group_link: str, account_ids: list[int], interval_seconds: int) -> dict:
+    from telethon.errors import FloodWaitError, UserAlreadyParticipantError
+    from telethon.tl.functions.channels import JoinChannelRequest
+    from telethon.tl.functions.messages import ImportChatInviteRequest
+
+    success_count = 0
+    skipped_count = 0
+    failed_count = 0
+    results: list[dict] = []
+    invite_hash = ""
+    if "/+" in group_link:
+        invite_hash = group_link.rsplit("/+", 1)[-1].strip()
+    elif "/joinchat/" in group_link:
+        invite_hash = group_link.rsplit("/joinchat/", 1)[-1].strip()
+
+    for account_id in account_ids:
+        client = TELEGRAM_CLIENTS.get(account_id)
+        if not client or not client.is_connected():
+            failed_count += 1
+            results.append({"account_id": account_id, "status": "failed", "message": "账号未连接"})
+            continue
+        try:
+            if invite_hash:
+                await client(ImportChatInviteRequest(invite_hash))
+            else:
+                await client(JoinChannelRequest(group_link))
+            success_count += 1
+            results.append({"account_id": account_id, "status": "success", "message": "已加入目标"})
+        except UserAlreadyParticipantError:
+            skipped_count += 1
+            results.append({"account_id": account_id, "status": "skipped", "message": "账号已在目标内"})
+        except FloodWaitError as exc:
+            failed_count += 1
+            results.append({"account_id": account_id, "status": "floodwait", "message": f"加群限流，需等待 {exc.seconds} 秒"})
+            if exc.seconds <= 300:
+                await asyncio.sleep(exc.seconds + 3)
+        except Exception as exc:
+            failed_count += 1
+            results.append({"account_id": account_id, "status": "failed", "message": str(exc)})
+        await asyncio.sleep(max(1, interval_seconds))
+    return {"success_count": success_count, "skipped_count": skipped_count, "failed_count": failed_count, "results": results}
+
+
+async def _set_bulk_invite_admins(
+    admin_account_id: int,
+    group_link: str,
+    target_account_ids: list[int],
+    *,
+    interval_seconds: int,
+    allow_add_admins: bool = False,
+) -> dict:
+    from telethon.errors import FloodWaitError
+    from telethon.tl.functions.channels import GetParticipantRequest
+    from telethon.tl.functions.channels import EditAdminRequest
+    from telethon.tl.types import ChatAdminRights
+
+    def has_admin_rights(participant_result, *, require_add_admins: bool) -> tuple[bool, str]:
+        participant = getattr(participant_result, "participant", participant_result)
+        participant_type = type(participant).__name__
+        if participant_type == "ChannelParticipantCreator":
+            return True, "频道创建者权限已确认"
+        rights = getattr(participant, "admin_rights", None)
+        if rights is None:
+            return False, f"账号不是频道管理员（{participant_type}）"
+        if not bool(getattr(rights, "invite_users", False)):
+            return False, "账号缺少添加订阅者权限"
+        if require_add_admins and not bool(getattr(rights, "add_admins", False)):
+            return False, "账号缺少添加管理员权限"
+        return True, "邀请权限已确认"
+
+    async def resolve_target_user_for_admin(target_client: object, target_id: int):
+        target_user = await target_client.get_me()
+        target_user_id = getattr(target_user, "id", None)
+        target_username = str(getattr(target_user, "username", "") or "").strip()
+        if int(target_id) == int(admin_account_id):
+            return await admin_client.get_me()
+        if target_username:
+            try:
+                return await admin_client.get_input_entity(target_username)
+            except Exception:
+                pass
+        if target_user_id:
+            try:
+                participant_result = await admin_client(GetParticipantRequest(channel=group_entity, participant=int(target_user_id)))
+                for user in getattr(participant_result, "users", []) or []:
+                    if int(getattr(user, "id", 0) or 0) == int(target_user_id):
+                        return await admin_client.get_input_entity(user)
+            except Exception:
+                pass
+            try:
+                return await admin_client.get_input_entity(int(target_user_id))
+            except Exception:
+                pass
+        raise ValueError(f"主控账号无法解析执行账号 {target_id} 的用户实体，请确认该账号已加入目标且主控可见")
+
+    admin_client = TELEGRAM_CLIENTS.get(admin_account_id)
+    if not admin_client or not admin_client.is_connected():
+        return {"ok": False, "admin_account_id": admin_account_id, "message": f"授权账号 {admin_account_id} 未连接", "success_count": 0, "failed_count": len(target_account_ids), "results": []}
+
+    try:
+        group_entity = await admin_client.get_entity(group_link)
+    except Exception as exc:
+        return {"ok": False, "admin_account_id": admin_account_id, "message": f"授权账号 {admin_account_id} 无法解析目标: {exc}", "success_count": 0, "failed_count": len(target_account_ids), "results": []}
+
+    rights = ChatAdminRights(
+        invite_users=True,
+        add_admins=allow_add_admins,
+        change_info=False,
+        post_messages=False,
+        edit_messages=False,
+        delete_messages=False,
+        ban_users=False,
+        pin_messages=False,
+        manage_call=False,
+    )
+    success_count = 0
+    failed_count = 0
+    results: list[dict] = []
+    for target_id in target_account_ids:
+        target_client = TELEGRAM_CLIENTS.get(target_id)
+        if not target_client or not target_client.is_connected():
+            failed_count += 1
+            results.append({"account_id": target_id, "status": "failed", "message": "执行账号未连接"})
+            continue
+        try:
+            target_user = await resolve_target_user_for_admin(target_client, int(target_id))
+            was_admin = False
+            try:
+                existing = await admin_client(GetParticipantRequest(channel=group_entity, participant=target_user))
+                existing_participant = getattr(existing, "participant", existing)
+                was_admin = type(existing_participant).__name__ == "ChannelParticipantCreator" or getattr(existing_participant, "admin_rights", None) is not None
+                existing_has_rights, existing_message = has_admin_rights(existing, require_add_admins=allow_add_admins)
+                if existing_has_rights:
+                    success_count += 1
+                    results.append({"account_id": target_id, "status": "success", "message": existing_message, "temporary_admin": False})
+                    await asyncio.sleep(max(1, interval_seconds))
+                    continue
+            except Exception:
+                was_admin = False
+            if int(target_id) != int(admin_account_id):
+                await admin_client(EditAdminRequest(channel=group_entity, user_id=target_user, admin_rights=rights, rank="邀请助手"))
+            verified = await admin_client(GetParticipantRequest(channel=group_entity, participant=target_user))
+            has_rights, verify_message = has_admin_rights(verified, require_add_admins=allow_add_admins)
+            if not has_rights:
+                failed_count += 1
+                results.append({"account_id": target_id, "status": "failed", "message": verify_message})
+                continue
+            success_count += 1
+            results.append({"account_id": target_id, "status": "success", "message": verify_message, "temporary_admin": not was_admin})
+        except FloodWaitError as exc:
+            failed_count += 1
+            results.append({"account_id": target_id, "status": "floodwait", "message": f"设置管理员限流，需等待 {exc.seconds} 秒"})
+            if exc.seconds <= 300:
+                await asyncio.sleep(exc.seconds + 3)
+        except Exception as exc:
+            failed_count += 1
+            results.append({"account_id": target_id, "status": "failed", "message": str(exc)})
+        await asyncio.sleep(max(1, interval_seconds))
+    return {"ok": failed_count == 0, "success_count": success_count, "failed_count": failed_count, "results": results}
+
+
+async def cleanup_bulk_invite_admin(task_id: int, account_id: int) -> dict:
+    """Remove invite-only admin rights granted for a bulk invite execution account."""
+    config = await fetch_bulk_invite_config(task_id)
+    if not config:
+        return {"ok": False, "message": "任务配置不存在"}
+    creator_account_id = int(config.get("creator_account_id") or 0)
+    group_link = str(config.get("group_link") or "").strip()
+    if not creator_account_id or not group_link:
+        return {"ok": False, "message": "缺少主控账号或目标链接"}
+    if int(account_id) == creator_account_id:
+        return {"ok": True, "message": "主控账号无需撤销管理员权限"}
+
+    admin_client = TELEGRAM_CLIENTS.get(creator_account_id)
+    if not admin_client or not admin_client.is_connected():
+        ready = await _ensure_account_runtime_ready(creator_account_id, task_id=task_id, action="group_msg_active")
+        if not ready.get("ok"):
+            return {"ok": False, "message": str(ready.get("message") or f"主控账号 {creator_account_id} 未连接")}
+        admin_client = TELEGRAM_CLIENTS.get(creator_account_id)
+    target_client = TELEGRAM_CLIENTS.get(account_id)
+    if not admin_client or not admin_client.is_connected():
+        return {"ok": False, "message": f"主控账号 {creator_account_id} 未连接"}
+    if not target_client or not target_client.is_connected():
+        return {"ok": False, "message": f"执行账号 {account_id} 未连接，无法解析撤权对象"}
+
+    from telethon.tl.functions.channels import EditAdminRequest
+    from telethon.tl.functions.channels import GetParticipantRequest
+    from telethon.tl.types import ChatAdminRights
+
+    try:
+        group_entity = await admin_client.get_entity(group_link)
+        target_user = await target_client.get_me()
+        target_user_id = getattr(target_user, "id", None)
+        target_username = str(getattr(target_user, "username", "") or "").strip()
+        resolved_user = None
+        if target_username:
+            try:
+                resolved_user = await admin_client.get_input_entity(target_username)
+            except Exception:
+                resolved_user = None
+        if resolved_user is None and target_user_id:
+            try:
+                participant_result = await admin_client(GetParticipantRequest(channel=group_entity, participant=int(target_user_id)))
+                for user in getattr(participant_result, "users", []) or []:
+                    if int(getattr(user, "id", 0) or 0) == int(target_user_id):
+                        resolved_user = await admin_client.get_input_entity(user)
+                        break
+            except Exception:
+                resolved_user = None
+        if resolved_user is None:
+            return {"ok": False, "message": f"主控账号无法解析执行账号 {account_id} 的用户实体"}
+
+        participant_result = await admin_client(GetParticipantRequest(channel=group_entity, participant=resolved_user))
+        participant = getattr(participant_result, "participant", participant_result)
+        participant_type = type(participant).__name__
+        if participant_type == "ChannelParticipantCreator":
+            return {"ok": True, "message": f"账号 {account_id} 是群主/频道主，跳过撤权", "skipped": True, "reason": "owner"}
+        if getattr(participant, "admin_rights", None) is None:
+            return {"ok": True, "message": f"账号 {account_id} 当前不是管理员，无需撤权", "skipped": True, "reason": "not_admin"}
+
+        empty_rights = ChatAdminRights(
+            invite_users=False,
+            add_admins=False,
+            change_info=False,
+            post_messages=False,
+            edit_messages=False,
+            delete_messages=False,
+            ban_users=False,
+            pin_messages=False,
+            manage_call=False,
+        )
+        await admin_client(EditAdminRequest(channel=group_entity, user_id=resolved_user, admin_rights=empty_rights, rank=""))
+        return {"ok": True, "message": f"已撤销账号 {account_id} 的临时管理员权限"}
+    except Exception as exc:
+        return {"ok": False, "message": str(exc).strip() or type(exc).__name__}
+
+
+async def cleanup_bulk_invite_admins(task_id: int) -> dict:
+    """Cleanup temporary bulk-invite admins for every execution account in a task."""
+    config = await fetch_bulk_invite_config(task_id)
+    if not config:
+        return {"ok": False, "message": "任务配置不存在"}
+
+    raw_account_ids = config.get("selected_account_ids") or []
+    account_ids: list[int] = []
+    seen: set[int] = set()
+    for item in raw_account_ids:
+        try:
+            resolved = int(item)
+        except (TypeError, ValueError):
+            continue
+        if resolved <= 0 or resolved in seen:
+            continue
+        seen.add(resolved)
+        account_ids.append(resolved)
+
+    if not account_ids:
+        return {"ok": True, "message": "未配置执行账号，无需清理管理员权限", "results": [], "success_count": 0, "failed_count": 0, "skipped_count": 0}
+
+    results: list[dict] = []
+    success_count = 0
+    failed_count = 0
+    skipped_count = 0
+    for account_id in account_ids:
+        result = await cleanup_bulk_invite_admin(task_id, account_id)
+        entry = {
+            "account_id": account_id,
+            "ok": bool(result.get("ok")),
+            "message": str(result.get("message") or ""),
+            "skipped": bool(result.get("skipped")),
+            "reason": result.get("reason"),
+        }
+        results.append(entry)
+        if entry["ok"] and entry["skipped"]:
+            skipped_count += 1
+        elif entry["ok"]:
+            success_count += 1
+        else:
+            failed_count += 1
+
+    if failed_count:
+        message = f"临时管理员权限清理完成，成功 {success_count}，跳过 {skipped_count}，失败 {failed_count}"
+    else:
+        message = f"临时管理员权限清理完成，成功 {success_count}，跳过 {skipped_count}，失败 0"
+    return {
+        "ok": failed_count == 0,
+        "message": message,
+        "results": results,
+        "success_count": success_count,
+        "failed_count": failed_count,
+        "skipped_count": skipped_count,
+    }
+
+
+async def _invite_bulk_invite_accounts_round_robin(group_link: str, inviter_ids: list[int], target_ids: list[int], interval_seconds: int) -> dict:
+
+    from telethon.errors import FloodWaitError, UserAlreadyParticipantError
+    from telethon.tl.functions.channels import InviteToChannelRequest
+
+    active_inviters = [item for item in inviter_ids if item]
+    success_count = 0
+    skipped_count = 0
+    failed_count = 0
+    results: list[dict] = []
+    inviter_index = 0
+    if not active_inviters:
+        return {"success_count": 0, "skipped_count": 0, "failed_count": len(target_ids), "results": [{"account_id": item, "status": "failed", "message": "没有可用邀请账号"} for item in target_ids]}
+    for target_id in target_ids:
+        target_client = TELEGRAM_CLIENTS.get(target_id)
+        if not target_client or not target_client.is_connected():
+            failed_count += 1
+            results.append({"account_id": target_id, "status": "failed", "message": "目标执行账号未连接"})
+            continue
+        attempts = 0
+        invited = False
+        while attempts < len(active_inviters) and active_inviters:
+            inviter_id = active_inviters[inviter_index % len(active_inviters)]
+            inviter_index += 1
+            attempts += 1
+            inviter_client = TELEGRAM_CLIENTS.get(inviter_id)
+            if not inviter_client or not inviter_client.is_connected():
+                continue
+            try:
+                group_entity = await inviter_client.get_entity(group_link)
+                target_user = await target_client.get_me()
+                await inviter_client(InviteToChannelRequest(channel=group_entity, users=[target_user]))
+                success_count += 1
+                results.append({"account_id": target_id, "status": "success", "message": f"已由账号 {inviter_id} 邀请加入目标"})
+                invited = True
+                break
+            except UserAlreadyParticipantError:
+                skipped_count += 1
+                results.append({"account_id": target_id, "status": "skipped", "message": "账号已在目标内"})
+                invited = True
+                break
+            except FloodWaitError as exc:
+                results.append({"account_id": target_id, "status": "floodwait", "message": f"邀请账号 {inviter_id} 限流，需等待 {exc.seconds} 秒"})
+                active_inviters = [item for item in active_inviters if item != inviter_id]
+            except Exception as exc:
+                results.append({"account_id": target_id, "status": "failed_attempt", "message": f"邀请账号 {inviter_id} 失败: {exc}"})
+        if not invited:
+            failed_count += 1
+            results.append({"account_id": target_id, "status": "failed", "message": "所有邀请账号均不可用"})
+        await asyncio.sleep(max(1, interval_seconds))
+    return {"success_count": success_count, "skipped_count": skipped_count, "failed_count": failed_count, "results": results}
+
+
+async def prepare_bulk_invite_accounts(task_id: int, account_ids: list[int] | None = None) -> dict:
+    """按任务配置准备执行账号入群和管理员邀请权限。"""
+    context = await _fetch_bulk_invite_prepare_context(task_id)
+    if not context.get("ok"):
+        return context
+    config = context["config"]
+    task_account_ids = context["account_ids"]
+    account_ids = [int(item) for item in (account_ids or task_account_ids) if int(item) in set(task_account_ids)]
+    if not account_ids:
+        return {"ok": False, "message": "执行账号列表为空"}
+    if not config.get("enable_prepare_accounts", True):
+        return {"ok": True, "strategy": "disabled", "message": "已关闭执行账号准备流程"}
+
+    target_kind = _normalize_bulk_invite_target_kind(config.get("target_kind"))
+    strategy = "auto_join_admin" if target_kind == "channel" else (str(config.get("account_prepare_strategy") or "auto_join_admin").strip() or "auto_join_admin")
+    group_link = str(config.get("group_link") or "").strip()
+    creator_account_id = int(config.get("creator_account_id") or 0)
+    join_interval = int(config.get("join_interval_seconds") or 5)
+    admin_interval = int(config.get("admin_setup_interval_seconds") or 3)
+    bootstrap_count = int(config.get("bootstrap_admin_count") or 10)
+    if not group_link:
+        return {"ok": False, "message": "目标群/频道链接为空"}
+    if not creator_account_id:
+        return {"ok": False, "message": "主控账号未设置"}
+
+    join_result = {"success_count": 0, "skipped_count": 0, "failed_count": 0, "results": []}
+    admin_result = {"success_count": 0, "failed_count": 0, "results": []}
+    invite_result = {"success_count": 0, "skipped_count": 0, "failed_count": 0, "results": []}
+
+    if strategy == "auto_join_admin":
+        join_result = await _join_bulk_invite_accounts(group_link, account_ids, join_interval)
+        admin_result = await _set_bulk_invite_admins(creator_account_id, group_link, account_ids, interval_seconds=admin_interval)
+    elif strategy == "rotating_invite":
+        bootstrap_ids = account_ids[: max(1, bootstrap_count)]
+        remaining_ids = account_ids[len(bootstrap_ids):]
+        join_result = await _join_bulk_invite_accounts(group_link, bootstrap_ids, join_interval)
+        invite_result = await _invite_bulk_invite_accounts_round_robin(group_link, [creator_account_id, *bootstrap_ids], remaining_ids, join_interval)
+        admin_result = await _set_bulk_invite_admins(creator_account_id, group_link, account_ids, interval_seconds=admin_interval)
+    elif strategy == "hierarchical_admin":
+        bootstrap_count = _resolve_bulk_invite_bootstrap_admin_count(len(task_account_ids))
+        global_bootstrap_ids = task_account_ids[: max(1, bootstrap_count)]
+        bootstrap_ids = [item for item in account_ids if item in set(global_bootstrap_ids)]
+        remaining_ids = [item for item in account_ids if item not in set(global_bootstrap_ids)]
+        join_result = await _join_bulk_invite_accounts(group_link, account_ids, join_interval)
+        deputy_result = await _set_bulk_invite_admins(creator_account_id, group_link, bootstrap_ids, interval_seconds=admin_interval, allow_add_admins=True)
+        admin_results = [deputy_result]
+        verified_deputy_ids = [
+            int(item.get("account_id") or 0)
+            for item in deputy_result.get("results", [])
+            if str(item.get("status") or "") == "success" and int(item.get("account_id") or 0) > 0
+        ]
+        if remaining_ids:
+            if not verified_deputy_ids:
+                admin_results.append(await _set_bulk_invite_admins(creator_account_id, group_link, remaining_ids, interval_seconds=admin_interval))
+            else:
+                chunks = [[] for _ in verified_deputy_ids]
+                for index, account_id in enumerate(remaining_ids):
+                    chunks[index % len(verified_deputy_ids)].append(account_id)
+                for deputy_id, chunk in zip(verified_deputy_ids, chunks):
+                    if chunk:
+                        admin_results.append(await _set_bulk_invite_admins(deputy_id, group_link, chunk, interval_seconds=admin_interval))
+        admin_result = {
+            "success_count": sum(int(item.get("success_count") or 0) for item in admin_results),
+            "failed_count": sum(int(item.get("failed_count") or 0) for item in admin_results),
+            "results": [
+                row
+                for item in admin_results
+                for row in (
+                    item.get("results", [])
+                    or ([{"account_id": item.get("admin_account_id") or creator_account_id, "status": "failed", "message": item.get("message") or "授权失败"}]
+                        if int(item.get("failed_count") or 0) > 0 else [])
+                )
+            ],
+        }
+    else:
+        return {"ok": False, "message": f"未知执行账号准备策略: {strategy}"}
+
+    joined_account_ids = [
+        int(item.get("account_id") or 0)
+        for item in [*join_result.get("results", []), *invite_result.get("results", [])]
+        if str(item.get("status") or "") in {"success", "skipped"} and int(item.get("account_id") or 0) > 0
+    ]
+    if joined_account_ids:
+        await mark_bulk_invite_accounts_in_group(task_id, joined_account_ids, "prepare_accounts")
+
+    failed_count = int(join_result.get("failed_count") or 0) + int(invite_result.get("failed_count") or 0) + int(admin_result.get("failed_count") or 0)
+    if failed_count > 0:
+        failed_messages = [
+            f"账号 {item.get('account_id')}: {item.get('message')}"
+            for item in [*join_result.get("results", []), *invite_result.get("results", []), *admin_result.get("results", [])]
+            if str(item.get("status") or "") not in {"success", "skipped"}
+        ]
+        if not failed_messages:
+            failed_messages = [
+                str(message).strip()
+                for message in (join_result.get("message"), invite_result.get("message"), admin_result.get("message"))
+                if str(message or "").strip()
+            ]
+        if not failed_messages:
+            failed_messages = ["未知准备失败，请查看事件详情"]
+        return {
+            "ok": False,
+            "strategy": strategy,
+            "joined_count": int(join_result.get("success_count") or 0) + int(join_result.get("skipped_count") or 0) + int(invite_result.get("success_count") or 0) + int(invite_result.get("skipped_count") or 0),
+            "admin_set_count": int(admin_result.get("success_count") or 0),
+            "failed_count": failed_count,
+            "join_result": join_result,
+            "invite_result": invite_result,
+            "admin_result": admin_result,
+            "message": "执行账号准备失败：" + "；".join(failed_messages[:5]),
+        }
+
+    return {
+        "ok": True,
+        "strategy": strategy,
+        "joined_count": int(join_result.get("success_count") or 0) + int(join_result.get("skipped_count") or 0) + int(invite_result.get("success_count") or 0) + int(invite_result.get("skipped_count") or 0),
+        "admin_set_count": int(admin_result.get("success_count") or 0),
+        "failed_count": failed_count,
+        "join_result": join_result,
+        "invite_result": invite_result,
+        "admin_result": admin_result,
+        "message": f"执行账号准备完成：加入/已在目标内 {int(join_result.get('success_count') or 0) + int(join_result.get('skipped_count') or 0) + int(invite_result.get('success_count') or 0) + int(invite_result.get('skipped_count') or 0)} 个，授权 {int(admin_result.get('success_count') or 0)} 个",
+    }
+
+
+def _resolve_bulk_invite_bootstrap_admin_count(account_count: int) -> int:
+    if account_count <= 0:
+        return 0
+    return min(30, max(3, (int(account_count) + 19) // 20))
+
+
+async def setup_bulk_invite_admins(task_id: int) -> dict:
+    """设置执行账号为群管理员（仅邀请权限）"""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        
+        # 1. 获取任务配置
+        config_cursor = await db.execute(
+            "SELECT * FROM bulk_invite_task_configs WHERE task_id = ?",
+            (task_id,),
+        )
+        config_row = await config_cursor.fetchone()
+        await config_cursor.close()
+        
+        if not config_row:
+            return {"ok": False, "message": "任务配置不存在"}
+        
+        config = dict(config_row)
+        creator_account_id = int(config.get("creator_account_id") or 0)
+        group_link = str(config.get("group_link") or "").strip()
+        
+        if not creator_account_id:
+            return {"ok": False, "message": "主控账号未设置"}
+        
+        if not group_link:
+            return {"ok": False, "message": "目标群/频道链接为空"}
+        
+        # 2. 获取执行账号列表
+        task_cursor = await db.execute(
+            "SELECT account_ids FROM tasks WHERE id = ?",
+            (task_id,),
+        )
+        task_row = await task_cursor.fetchone()
+        await task_cursor.close()
+        
+        if not task_row:
+            return {"ok": False, "message": "任务不存在"}
+        
+        try:
+            account_ids = json.loads(task_row["account_ids"] or "[]")
+        except json.JSONDecodeError:
+            account_ids = []
+        
+        if not account_ids:
+            return {"ok": False, "message": "执行账号列表为空"}
+    
+    # 3. 获取群主客户端
+    creator_client = TELEGRAM_CLIENTS.get(creator_account_id)
+    if not creator_client or not creator_client.is_connected():
+        return {"ok": False, "message": f"群主账号 {creator_account_id} 未连接"}
+    
+    try:
+        # 4. 解析目标群
+        group_entity = await creator_client.get_entity(group_link)
+        
+        # 5. 批量设置管理员权限
+        from telethon.tl.functions.channels import EditAdminRequest
+        from telethon.tl.types import ChatAdminRights
+        
+        success_count = 0
+        failed_count = 0
+        
+        # 只授予邀请用户权限
+        admin_rights = ChatAdminRights(
+            invite_users=True,
+            change_info=False,
+            post_messages=False,
+            edit_messages=False,
+            delete_messages=False,
+            ban_users=False,
+            pin_messages=False,
+            add_admins=False,
+            manage_call=False,
+        )
+        
+        for account_id in account_ids:
+            try:
+                # 获取执行账号的客户端
+                account_client = TELEGRAM_CLIENTS.get(account_id)
+                if not account_client or not account_client.is_connected():
+                    print(f"[批量邀请] 账号 {account_id} 未连接，跳过设置管理员")
+                    failed_count += 1
+                    continue
+                
+                # 获取执行账号的用户实体
+                me = await account_client.get_me()
+                
+                # 使用群主账号设置该执行账号为管理员
+                await creator_client(EditAdminRequest(
+                    channel=group_entity,
+                    user_id=me,
+                    admin_rights=admin_rights,
+                    rank="邀请助手"
+                ))
+                
+                success_count += 1
+                print(f"[批量邀请] 已设置账号 {account_id} 为管理员（仅邀请权限）")
+                
+                # 避免过快触发限制
+                await asyncio.sleep(2)
+                
+            except Exception as exc:
+                print(f"[批量邀请] 设置账号 {account_id} 管理员失败: {exc}")
+                failed_count += 1
+        
+        return {
+            "ok": True,
+            "message": f"管理员设置完成，成功: {success_count}, 失败: {failed_count}",
+            "success_count": success_count,
+            "failed_count": failed_count,
+        }
+        
+    except Exception as exc:
+        return {"ok": False, "message": f"设置管理员失败: {exc}"}

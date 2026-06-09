@@ -53,8 +53,13 @@ export function TgResourcesView({ apiBase, accounts, onShowFeedback }: { apiBase
   const [bulkCategoryTarget, setBulkCategoryTarget] = useState<string>("");
   const [page, setPage] = useState(1);
   const [refreshingIds, setRefreshingIds] = useState<Set<number>>(new Set());
+  const [collectingIds, setCollectingIds] = useState<Set<number>>(new Set());
   const [refreshProgress, setRefreshProgress] = useState<{ total: number; done: number; success: number; failed: number; current: string } | null>(null);
+  const [collectProgress, setCollectProgress] = useState<{ total: number; done: number; success: number; failed: number; inserted: number; existing: number; current: string } | null>(null);
   const [probeStatus, setProbeStatus] = useState("");
+  const [aiClassifying, setAiClassifying] = useState(false);
+  const [aiApplying, setAiApplying] = useState(false);
+  const [aiCategoryMapping, setAiCategoryMapping] = useState<Map<number, string>>(new Map());
   const PAGE_SIZE = 30;
 
   const stats = useMemo(() => ({
@@ -66,6 +71,7 @@ export function TgResourcesView({ apiBase, accounts, onShowFeedback }: { apiBase
   const totalPages = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
   const pagedItems = useMemo(() => items.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE), [items, currentPage]);
+  const selectedAiSuggestionCount = useMemo(() => items.filter((item) => selectedIds.has(item.id) && (item.ai_suggested_category_name || "").trim()).length, [items, selectedIds]);
   const pageStart = items.length === 0 ? 0 : (currentPage - 1) * PAGE_SIZE + 1;
   const pageEnd = Math.min(items.length, currentPage * PAGE_SIZE);
 
@@ -77,7 +83,19 @@ export function TgResourcesView({ apiBase, accounts, onShowFeedback }: { apiBase
     return await response.json() as T;
   }
 
-  async function loadAll() {
+  function preserveResourceOrder(nextItems: TgResource[], previousItems: TgResource[]) {
+    const orderById = new Map(previousItems.map((item, index) => [item.id, index]));
+    return [...nextItems].sort((left, right) => {
+      const leftOrder = orderById.get(left.id);
+      const rightOrder = orderById.get(right.id);
+      if (leftOrder !== undefined && rightOrder !== undefined) return leftOrder - rightOrder;
+      if (leftOrder !== undefined) return -1;
+      if (rightOrder !== undefined) return 1;
+      return 0;
+    });
+  }
+
+  async function loadAll(preserveOrder = false) {
     setLoading(true);
     try {
       const params = new URLSearchParams();
@@ -89,7 +107,11 @@ export function TgResourcesView({ apiBase, accounts, onShowFeedback }: { apiBase
         requestJson<{ items: TgResource[] }>(`/api/tg-resources${params.toString() ? `?${params.toString()}` : ""}`),
         requestJson<{ items: TgResourceCategory[] }>("/api/tg-resource-categories"),
       ]);
-      setItems(resourceData.items);
+      if (preserveOrder) {
+        setItems((prev) => preserveResourceOrder(resourceData.items, prev));
+      } else {
+        setItems(resourceData.items);
+      }
       setCategories(categoryData.items);
     } catch (exc) {
       onShowFeedback("error", exc instanceof Error ? exc.message : "群/频道库加载失败");
@@ -148,6 +170,7 @@ export function TgResourcesView({ apiBase, accounts, onShowFeedback }: { apiBase
   }
 
   type RefreshApiResult = { ok: boolean; message?: string; source?: string; item?: Partial<TgResource> & { group_name?: string; member_count?: number; title?: string; send_permission_status?: string; send_permission_reason?: string } };
+  type CollectApiResult = { ok: boolean; message?: string; already_collected?: boolean; total?: number; processed?: number; failed?: number; candidates?: number; confirmed_groups?: number; inserted?: number; skipped_existing?: number; skipped_non_group?: number };
 
   function applyRefreshedItem(id: number, patch: Partial<TgResource>) {
     setItems((prev) => prev.map((row) => (row.id === id ? { ...row, ...patch } : row)));
@@ -181,6 +204,90 @@ export function TgResourcesView({ apiBase, accounts, onShowFeedback }: { apiBase
       onShowFeedback("error", message);
     } finally {
       setRefreshingIds((prev) => { const next = new Set(prev); next.delete(item.id); return next; });
+    }
+  }
+
+  async function collectChannelLinks(item: TgResource) {
+    if (collectingIds.has(item.id)) return;
+    const force = Boolean(item.channel_links_collected_at) && window.confirm("该频道已采集过，是否重新采集？");
+    if (item.channel_links_collected_at && !force) return;
+    setCollectingIds((prev) => { const next = new Set(prev); next.add(item.id); return next; });
+    setProbeStatus(`正在采集频道群链接：${item.title || item.display_link || item.link}…`);
+    try {
+      const result = await requestJson<CollectApiResult>(`/api/tg-resources/${item.id}/collect-preview-group-links`, { method: "POST", body: JSON.stringify({ force }) });
+      if (!result.ok) throw new Error(result.message || "采集失败");
+      await loadAll(true);
+      const message = result.already_collected
+        ? "该频道已采集过"
+        : `采集完成：候选 ${result.candidates || 0}，确认群 ${result.confirmed_groups || 0}，新增 ${result.inserted || 0}，已存在 ${result.skipped_existing || 0}`;
+      setProbeStatus(message);
+      onShowFeedback("success", message);
+    } catch (exc) {
+      const message = `采集失败：${item.display_link || item.link} · ${exc instanceof Error ? exc.message : String(exc)}`;
+      setProbeStatus(message);
+      onShowFeedback("error", message);
+    } finally {
+      setCollectingIds((prev) => { const next = new Set(prev); next.delete(item.id); return next; });
+    }
+  }
+
+  async function bulkCollectChannelLinks() {
+    if (collectProgress) return;
+    const targets = items.filter((item) => selectedIds.has(item.id) && (item.kind === "channel" || !item.kind));
+    if (targets.length === 0) {
+      onShowFeedback("error", "请选择频道或未知类型资源");
+      return;
+    }
+    const collectedCount = targets.filter((item) => item.channel_links_collected_at).length;
+    const force = collectedCount > 0 && window.confirm(`选中资源中有 ${collectedCount} 个已采集过，是否重新采集这些频道？\n\n确定：全部重新采集；取消：只采集未采集频道。`);
+    const ids = (force ? targets : targets.filter((item) => !item.channel_links_collected_at)).map((item) => item.id);
+    if (ids.length === 0) return;
+    const runTargets = targets.filter((item) => ids.includes(item.id));
+    const total = runTargets.length;
+    setProbeStatus(`开始批量采集 ${total} 个频道…`);
+    setCollectProgress({ total, done: 0, success: 0, failed: 0, inserted: 0, existing: 0, current: runTargets[0]?.display_link || runTargets[0]?.link || "" });
+    let cursor = 0;
+    let success = 0;
+    let failed = 0;
+    let inserted = 0;
+    let existing = 0;
+    const CONCURRENCY = 3;
+
+    async function worker() {
+      while (true) {
+        const index = cursor++;
+        if (index >= total) return;
+        const row = runTargets[index];
+        setCollectingIds((prev) => { const next = new Set(prev); next.add(row.id); return next; });
+        setCollectProgress((prev) => prev ? { ...prev, current: row.display_link || row.link } : prev);
+        try {
+          const result = await requestJson<CollectApiResult>(`/api/tg-resources/${row.id}/collect-preview-group-links`, { method: "POST", body: JSON.stringify({ force }) });
+          if (!result.ok) throw new Error(result.message || "采集失败");
+          success += 1;
+          inserted += Number(result.inserted || 0);
+          existing += Number(result.skipped_existing || 0);
+        } catch (exc) {
+          failed += 1;
+          setProbeStatus(`采集失败：${row.display_link || row.link} · ${exc instanceof Error ? exc.message : String(exc)}`);
+        } finally {
+          setCollectingIds((prev) => { const next = new Set(prev); next.delete(row.id); return next; });
+          setCollectProgress((prev) => prev ? { ...prev, done: prev.done + 1, success, failed, inserted, existing } : prev);
+        }
+      }
+    }
+
+    try {
+      await Promise.all(Array.from({ length: Math.min(CONCURRENCY, total) }, () => worker()));
+      await loadAll(true);
+      const message = `批量采集完成：处理 ${success + failed} 个频道，新增群 ${inserted}，已存在 ${existing}，失败 ${failed} 个`;
+      setProbeStatus(message);
+      onShowFeedback(failed ? "error" : "success", message);
+    } catch (exc) {
+      const message = exc instanceof Error ? exc.message : "批量采集失败";
+      setProbeStatus(message);
+      onShowFeedback("error", message);
+    } finally {
+      setCollectProgress(null);
     }
   }
 
@@ -426,6 +533,92 @@ export function TgResourcesView({ apiBase, accounts, onShowFeedback }: { apiBase
     }
   }
 
+  async function bulkAiClassify() {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0 || aiClassifying) return;
+    const currentPageNum = page; // 保存当前页码
+    const overwrite = window.confirm(`将选中的 ${ids.length} 条群/频道信息发给AI进行批量分类。\n\n点击"确定"会覆盖已有AI建议；点击"取消"则只分类尚无建议的资源。`);
+    setAiClassifying(true);
+    try {
+      const result = await requestJson<{ ok: boolean; total?: number; classified?: number; message?: string }>("/api/tg-resources/batch-ai-classify", { method: "POST", body: JSON.stringify({ resource_ids: ids, overwrite }) });
+      if (!result.ok) throw new Error(result.message || "AI分类失败");
+      await loadAll();
+      // 确保页码不变
+      if (page !== currentPageNum) {
+        setPage(currentPageNum);
+      }
+      onShowFeedback("success", `AI分类完成：处理 ${result.total || 0} 条，生成 ${result.classified || 0} 条建议。请查看分类列的"AI建议"并选中后点击"应用AI建议"按钮。`);
+    } catch (exc) {
+      onShowFeedback("error", exc instanceof Error ? exc.message : "AI分类失败");
+    } finally {
+      setAiClassifying(false);
+    }
+  }
+
+  function selectedWithAiSuggestion() {
+    return items.filter((item) => selectedIds.has(item.id) && (item.ai_suggested_category_name || "").trim());
+  }
+
+  async function applySelectedAiClassifications() {
+    const targets = selectedWithAiSuggestion();
+    if (targets.length === 0 || aiApplying) return;
+    if (!window.confirm(`确认应用选中资源中的 ${targets.length} 条AI分类建议？不存在的分类会自动创建。`)) return;
+    setAiApplying(true);
+    try {
+      // Build category_mapping from user selections
+      const categoryMapping: Record<number, string> = {};
+      for (const item of targets) {
+        if (aiCategoryMapping.has(item.id)) {
+          categoryMapping[item.id] = aiCategoryMapping.get(item.id)!;
+        }
+      }
+      
+      const result = await requestJson<{ ok: boolean; applied?: number; message?: string; created_categories?: string[] }>("/api/tg-resources/apply-ai-classifications", { 
+        method: "POST", 
+        body: JSON.stringify({ 
+          resource_ids: targets.map((item) => item.id),
+          category_mapping: Object.keys(categoryMapping).length > 0 ? categoryMapping : undefined
+        }) 
+      });
+      if (!result.ok) throw new Error(result.message || "应用AI分类失败");
+      
+      // Clear the mapping for applied resources
+      const newMapping = new Map(aiCategoryMapping);
+      targets.forEach(item => newMapping.delete(item.id));
+      setAiCategoryMapping(newMapping);
+      
+      clearSelection();
+      await loadAll();
+      const created = result.created_categories?.length ? `，新建分类 ${result.created_categories.join("、")}` : "";
+      onShowFeedback("success", `已应用 ${result.applied || targets.length} 条AI分类${created}`);
+    } catch (exc) {
+      onShowFeedback("error", exc instanceof Error ? exc.message : "应用AI分类失败");
+    } finally {
+      setAiApplying(false);
+    }
+  }
+
+  async function clearSelectedAiClassifications() {
+    const targets = selectedWithAiSuggestion();
+    if (targets.length === 0) return;
+    if (!window.confirm(`确认忽略选中资源中的 ${targets.length} 条AI分类建议？`)) return;
+    try {
+      const result = await requestJson<{ ok: boolean; updated?: number; message?: string }>("/api/tg-resources/clear-ai-classifications", { method: "POST", body: JSON.stringify({ resource_ids: targets.map((item) => item.id) }) });
+      if (!result.ok) throw new Error(result.message || "忽略AI建议失败");
+      
+      // Clear the mapping for cleared resources
+      const newMapping = new Map(aiCategoryMapping);
+      targets.forEach(item => newMapping.delete(item.id));
+      setAiCategoryMapping(newMapping);
+      
+      clearSelection();
+      await loadAll();
+      onShowFeedback("success", `已忽略 ${result.updated || targets.length} 条AI分类建议`);
+    } catch (exc) {
+      onShowFeedback("error", exc instanceof Error ? exc.message : "忽略AI建议失败");
+    }
+  }
+
   return <div className="tg-resource-page">
     <div className="page-heading">
       <div><span className="eyebrow">RESOURCE LIBRARY</span><h1>群/频道库</h1><p>集中维护群和频道资源，后续任务可直接复用。</p></div>
@@ -446,10 +639,16 @@ export function TgResourcesView({ apiBase, accounts, onShowFeedback }: { apiBase
       {selectedIds.size > 0 && <div className="tg-resource-bulk-bar">
          <span>已选 {selectedIds.size} 条</span>
          <div className="tg-resource-bulk-actions">
-           <Button size="small" icon={<ArrowSyncRegular />} onClick={() => void bulkRefresh()} disabled={Boolean(refreshProgress)}>批量探测选中（{selectedIds.size}）</Button>
+            <Button size="small" icon={<ArrowSyncRegular />} onClick={() => void bulkRefresh()} disabled={Boolean(refreshProgress)}>批量探测选中（{selectedIds.size}）</Button>
+            <Button size="small" onClick={() => void bulkCollectChannelLinks()} disabled={Boolean(collectProgress)}>批量采集频道群链接</Button>
            <Button size="small" onClick={() => void exportResources("selected")}>导出选中</Button>
            <Button size="small" onClick={openBulkCategory}>变更分类</Button>
            <Button size="small" onClick={() => void bulkClearProfiles()}>清空画像</Button>
+           <Button size="small" onClick={() => void bulkAiClassify()} disabled={aiClassifying}>AI智能分类</Button>
+           {selectedWithAiSuggestion().length > 0 && <>
+             <Button size="small" appearance="primary" onClick={() => void applySelectedAiClassifications()} disabled={aiApplying}>应用AI建议（{selectedWithAiSuggestion().length}）</Button>
+             <Button size="small" onClick={() => void clearSelectedAiClassifications()}>忽略AI建议</Button>
+           </>}
            <Button size="small" appearance="primary" icon={<DeleteRegular />} onClick={() => void bulkDelete()}>批量删除</Button>
            <Button size="small" appearance="subtle" onClick={clearSelection}>取消选择</Button>
          </div>
@@ -464,6 +663,18 @@ export function TgResourcesView({ apiBase, accounts, onShowFeedback }: { apiBase
           {refreshProgress.current && <span className="tg-resource-progress-current" title={refreshProgress.current}>当前：{refreshProgress.current}</span>}
         </div>
         <div className="tg-resource-progress-track"><div className="tg-resource-progress-fill" style={{ width: `${refreshProgress.total ? Math.min(100, Math.round((refreshProgress.done / refreshProgress.total) * 100)) : 0}%` }} /></div>
+      </div>}
+      {collectProgress && <div className="tg-resource-progress-bar" role="status" aria-live="polite">
+        <div className="tg-resource-progress-text">
+          <strong>批量采集中</strong>
+          <span>{collectProgress.done}/{collectProgress.total}</span>
+          <span>成功 {collectProgress.success}</span>
+          <span>失败 {collectProgress.failed}</span>
+          <span>新增 {collectProgress.inserted}</span>
+          <span>已存在 {collectProgress.existing}</span>
+          {collectProgress.current && <span className="tg-resource-progress-current" title={collectProgress.current}>当前：{collectProgress.current}</span>}
+        </div>
+        <div className="tg-resource-progress-track"><div className="tg-resource-progress-fill" style={{ width: `${collectProgress.total ? Math.min(100, Math.round((collectProgress.done / collectProgress.total) * 100)) : 0}%` }} /></div>
       </div>}
       <div className="table-grid-header tg-resource-row-layout">
         <span><Checkbox checked={pagedItems.length > 0 && pagedItems.every((item) => selectedIds.has(item.id)) ? true : (pagedItems.some((item) => selectedIds.has(item.id)) ? "mixed" : false)} onChange={() => togglePageSelectAll()} aria-label="全选当前页" /></span>
@@ -486,11 +697,30 @@ export function TgResourcesView({ apiBase, accounts, onShowFeedback }: { apiBase
           <span className="tg-resource-cell-copyable">{renderKind(item.kind)}</span>
           <span className="tg-resource-cell-copyable">{item.language || "-"}</span>
           <span className="tg-resource-cell-copyable">{item.member_count ? item.member_count.toLocaleString() : "-"}</span>
-          <span className="tg-resource-cell-copyable">{item.category_name || "未分类"}</span>
+          <span className="tg-resource-cell-copyable" title={item.ai_classification_reason || ""}>
+            {item.ai_suggested_category_name ? (
+              <Select 
+                value={aiCategoryMapping.get(item.id) || item.ai_suggested_category_name}
+                onChange={(_, data) => {
+                  const newMapping = new Map(aiCategoryMapping);
+                  newMapping.set(item.id, data.value);
+                  setAiCategoryMapping(newMapping);
+                }}
+                size="small"
+              >
+                {categories.map((category) => (
+                  <option key={category.id} value={category.name}>{category.name}</option>
+                ))}
+              </Select>
+            ) : (
+              item.category_name || "未分类"
+            )}
+          </span>
           <span className="tg-resource-cell-copyable" title={item.profile_summary || ""}>{item.profile_style || "-"}</span>
-          <span>{refreshingIds.has(item.id) ? <span className="availability-pill refreshing">探测中…</span> : renderAvailability(item.availability, item.slow_mode_seconds)}</span>
+          <span className="tg-resource-status-cell">{refreshingIds.has(item.id) ? <span className="availability-pill refreshing">探测中…</span> : <>{renderAvailability(item.availability, item.slow_mode_seconds)}{item.channel_links_collected_at && <span className="availability-pill" title={`上次采集：${item.channel_links_collected_at}${item.channel_links_collect_error ? ` · 错误：${item.channel_links_collect_error}` : ` · 新增：${item.channel_links_collect_count || 0}`}`}>已采集</span>}</>}</span>
           <span className="row-actions">
             <Button size="small" appearance="subtle" icon={<ArrowSyncRegular />} title={refreshingIds.has(item.id) ? "探测中…" : "探测"} aria-label="探测" disabled={refreshingIds.has(item.id)} onClick={() => void refreshResource(item)} />
+            {(item.kind === "channel" || !item.kind) && <Button size="small" appearance="subtle" title={collectingIds.has(item.id) ? "采集中…" : "采集群链接"} aria-label="采集群链接" disabled={collectingIds.has(item.id)} onClick={() => void collectChannelLinks(item)}>采集</Button>}
             <Button size="small" appearance="subtle" icon={<EditRegular />} title="编辑" aria-label="编辑" onClick={() => openEditResource(item)} />
             <Button size="small" appearance="subtle" icon={<DeleteRegular />} title="删除" aria-label="删除" onClick={() => void deleteResource(item)} />
           </span>

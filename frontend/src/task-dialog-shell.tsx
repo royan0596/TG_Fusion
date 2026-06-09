@@ -111,9 +111,11 @@ type Props = {
     accountIds: number[],
   ) => Promise<void>;
   onSave: (nextStatus?: TaskDraft["status"]) => void;
+  onSetStatus?: (taskId: number, status: "running" | "stopped") => Promise<void>;
   open: boolean;
   saving?: boolean;
   starting?: boolean;
+  statusChanging?: boolean;
 };
 
 function inferGroupName(groupLink: string) {
@@ -268,9 +270,11 @@ export function TaskDialogShell({
   refreshingGroupIndex,
   onRefreshTaskGroupSnapshot,
   onSave,
+  onSetStatus,
   open,
   saving = false,
   starting = false,
+  statusChanging = false,
 }: Props) {
   const [activeTab, setActiveTab] = useState<DialogTab>("basic");
   const [pendingGroupLink, setPendingGroupLink] = useState("");
@@ -658,6 +662,20 @@ export function TaskDialogShell({
   const accountCount = selectedAccountIds.length;
   const visibleActiveTab =
     !editing && activeTab === "hits" ? "basic" : activeTab;
+  const busy = saving || starting || statusChanging;
+  const statusButtonLabel = editing && taskId
+    ? draft.status === "running"
+      ? statusChanging ? "停止中..." : "停止"
+      : statusChanging ? "启动中..." : "启动"
+    : starting ? "启动中..." : "启动";
+
+  function handleToggleStatus() {
+    if (editing && taskId && onSetStatus) {
+      void onSetStatus(taskId, draft.status === "running" ? "stopped" : "running");
+      return;
+    }
+    onSave("running");
+  }
 
   return (
     <>
@@ -665,7 +683,7 @@ export function TaskDialogShell({
         <DialogSurface className="monitor-task-dialog-surface">
           <DialogBody className="group-message-dialog-body">
             <DialogTitle>
-              {editing ? "编辑监控任务" : "新建监控任务"}
+              {editing ? "编辑群组信息监控" : "新建群组信息监控"}
             </DialogTitle>
             <DialogContent className="group-message-dialog-content gmt-dialog-content-fixed">
               <TabList
@@ -1269,22 +1287,22 @@ export function TaskDialogShell({
               </div>
             </DialogContent>
             <DialogActions>
-              <Button disabled={saving} onClick={onClose}>
+              <Button disabled={busy} onClick={onClose}>
                 取消
               </Button>
               <Button
                 appearance="secondary"
-                disabled={saving}
+                disabled={busy}
                 onClick={() => onSave("draft")}
               >
-                {saving && !starting ? "保存中..." : "保存草稿"}
+                {saving && !starting ? "保存中..." : "保存"}
               </Button>
               <Button
                 appearance="primary"
-                disabled={saving}
-                onClick={() => onSave("running")}
+                disabled={busy}
+                onClick={handleToggleStatus}
               >
-                {starting ? "正在启动..." : "保存并启动"}
+                {statusButtonLabel}
               </Button>
             </DialogActions>
           </DialogBody>

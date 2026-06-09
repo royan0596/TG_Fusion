@@ -13,6 +13,10 @@ type Customer = {
   source: string;
   hit_records: string;
   notes: string;
+  can_message: number | null;
+  can_message_reason: string;
+  can_invite: number | null;
+  can_invite_reason: string;
   status: string;
   created_at: string;
   updated_at: string;
@@ -34,6 +38,10 @@ type Contact = {
   sampled_messages: string;
   source_task_ids: string;
   tags: string;
+  can_message: number | null;
+  can_message_reason: string;
+  can_invite: number | null;
+  can_invite_reason: string;
   status: string;
   last_seen_at: string;
   created_at: string;
@@ -57,6 +65,8 @@ export function CustomersView({ apiBase, onShowFeedback }: { apiBase: string; on
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [sourceFilter, setSourceFilter] = useState("");
+  const [messageFilter, setMessageFilter] = useState("");
+  const [inviteFilter, setInviteFilter] = useState("");
   const [loading, setLoading] = useState(false);
   const [addDialogOpen, setAddDialogOpen] = useState(false);
   const [addDraft, setAddDraft] = useState({ telegram_user_id: "", username: "", display_name: "", notes: "", tags: "" });
@@ -77,13 +87,15 @@ export function CustomersView({ apiBase, onShowFeedback }: { apiBase: string; on
       if (search) params.set("search", search);
       if (statusFilter) params.set("status", statusFilter);
       if (sourceFilter) params.set("source", sourceFilter);
+      if (messageFilter) params.set("can_message", messageFilter);
+      if (inviteFilter) params.set("can_invite", inviteFilter);
       const res = await fetch(`${apiBase}/api/customers?${params}`);
       const data = await res.json();
       setItems(data.items || []);
       setTotal(data.total || 0);
     } catch { /* ignore */ }
     setLoading(false);
-  }, [apiBase, page, search, statusFilter, sourceFilter]);
+  }, [apiBase, page, search, statusFilter, sourceFilter, messageFilter, inviteFilter]);
 
   const loadStats = useCallback(async () => {
     try {
@@ -110,6 +122,11 @@ export function CustomersView({ apiBase, onShowFeedback }: { apiBase: string; on
   const parseHitRecords = (raw: string): HitRecord[] => {
     try { const arr = JSON.parse(raw); return Array.isArray(arr) ? arr : []; } catch { return []; }
   };
+  const renderPolicy = (value: number | null | undefined, reason?: string) => (
+    <span className={`customers-policy-chip ${value === 1 ? "allowed" : value === 0 ? "blocked" : "unknown"}`} title={reason || ""}>
+      {value === 1 ? "可以" : value === 0 ? "不可以" : "-"}
+    </span>
+  );
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
@@ -213,6 +230,16 @@ export function CustomersView({ apiBase, onShowFeedback }: { apiBase: string; on
           <option value="monitor">监控</option>
           <option value="contact">联系人</option>
         </Select>
+        <Select value={messageFilter} onChange={(_, d) => { setMessageFilter(d.value); setPage(1); }}>
+          <option value="">私信策略</option>
+          <option value="true">可以</option>
+          <option value="false">不可以</option>
+        </Select>
+        <Select value={inviteFilter} onChange={(_, d) => { setInviteFilter(d.value); setPage(1); }}>
+          <option value="">受邀策略</option>
+          <option value="true">可以</option>
+          <option value="false">不可以</option>
+        </Select>
         <Button appearance="primary" onClick={() => setAddDialogOpen(true)}>+ 添加</Button>
         {selectedIds.size > 0 && <Button appearance="secondary" onClick={handleBatchDelete}>批量删除({selectedIds.size})</Button>}
       </div>
@@ -220,7 +247,7 @@ export function CustomersView({ apiBase, onShowFeedback }: { apiBase: string; on
       <div className="customers-table">
         <div className="customers-table-header">
           <span className="customers-cell-check"><input type="checkbox" checked={allSelected} onChange={toggleAll} /></span>
-          <span>昵称</span><span>用户名</span><span>标签</span><span>来源</span><span>命中次数</span><span>状态</span><span>更新时间</span><span>操作</span>
+          <span>昵称</span><span>用户名</span><span>标签</span><span>来源</span><span>命中次数</span><span>私信策略</span><span>受邀策略</span><span>状态</span><span>更新时间</span><span>操作</span>
         </div>
         <div className="customers-table-body">
           {loading && <div className="customers-table-empty">加载中...</div>}
@@ -236,6 +263,8 @@ export function CustomersView({ apiBase, onShowFeedback }: { apiBase: string; on
                 <span className="customers-cell-tags">{tags.length > 0 ? tags.map(t => <span className="customers-tag" key={t}>{t}</span>) : "-"}</span>
                 <span>{c.source === "monitor" ? "监控" : "手动"}</span>
                 <span className="customers-cell-hit" onClick={() => setDetailCustomer(c)} style={{ cursor: hitCount > 0 ? "pointer" : "default", textDecoration: hitCount > 0 ? "underline" : "none" }}>{hitCount}</span>
+                <span>{renderPolicy(c.can_message, c.can_message_reason)}</span>
+                <span>{renderPolicy(c.can_invite, c.can_invite_reason)}</span>
                 <span><span className={`status-chip customer-status-${c.status}`}>{STATUS_OPTIONS.find(o => o.value === c.status)?.label || c.status}</span></span>
                 <span className="customers-cell-ellipsis">{c.updated_at?.slice(0, 16) || "-"}</span>
                 <span className="customers-cell-actions">
@@ -343,6 +372,8 @@ function ContactsPanel({ apiBase, onShowFeedback, parseTags }: { apiBase: string
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [minMessageCount, setMinMessageCount] = useState("");
+  const [messageFilter, setMessageFilter] = useState("");
+  const [inviteFilter, setInviteFilter] = useState("");
   const [loading, setLoading] = useState(false);
   const [detailContact, setDetailContact] = useState<Contact | null>(null);
   const pageSize = 50;
@@ -354,6 +385,8 @@ function ContactsPanel({ apiBase, onShowFeedback, parseTags }: { apiBase: string
       if (search) params.set("search", search);
       if (statusFilter) params.set("status", statusFilter);
       if (minMessageCount) params.set("min_message_count", minMessageCount);
+      if (messageFilter) params.set("can_message", messageFilter);
+      if (inviteFilter) params.set("can_invite", inviteFilter);
       const res = await fetch(`${apiBase}/api/contacts?${params}`);
       const data = await res.json();
       setItems(data.items || []);
@@ -363,7 +396,7 @@ function ContactsPanel({ apiBase, onShowFeedback, parseTags }: { apiBase: string
       setTotal(0);
     }
     setLoading(false);
-  }, [apiBase, page, search, statusFilter, minMessageCount]);
+  }, [apiBase, page, search, statusFilter, minMessageCount, messageFilter, inviteFilter]);
 
   const loadStats = useCallback(async () => {
     try {
@@ -397,6 +430,11 @@ function ContactsPanel({ apiBase, onShowFeedback, parseTags }: { apiBase: string
   const parseJsonList = (raw: string): any[] => {
     try { const arr = JSON.parse(raw); return Array.isArray(arr) ? arr : []; } catch { return []; }
   };
+  const renderPolicy = (value: number | null | undefined, reason?: string) => (
+    <span className={`customers-policy-chip ${value === 1 ? "allowed" : value === 0 ? "blocked" : "unknown"}`} title={reason || ""}>
+      {value === 1 ? "可以" : value === 0 ? "不可以" : "-"}
+    </span>
+  );
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
@@ -417,10 +455,20 @@ function ContactsPanel({ apiBase, onShowFeedback, parseTags }: { apiBase: string
           <option value="excluded">已排除</option>
         </Select>
         <Input style={{ width: 150 }} placeholder="最少消息数" value={minMessageCount} onChange={(_, d) => { setMinMessageCount(d.value.replace(/\D/g, "")); setPage(1); }} />
+        <Select value={messageFilter} onChange={(_, d) => { setMessageFilter(d.value); setPage(1); }}>
+          <option value="">私信策略</option>
+          <option value="true">可以</option>
+          <option value="false">不可以</option>
+        </Select>
+        <Select value={inviteFilter} onChange={(_, d) => { setInviteFilter(d.value); setPage(1); }}>
+          <option value="">受邀策略</option>
+          <option value="true">可以</option>
+          <option value="false">不可以</option>
+        </Select>
       </div>
       <div className="customers-table">
         <div className="customers-table-header contacts-table-row">
-          <span>昵称</span><span>用户名</span><span>标签</span><span>语言</span><span>消息数</span><span>末次活跃</span><span>状态</span><span>操作</span>
+          <span>昵称</span><span>用户名</span><span>标签</span><span>语言</span><span>消息数</span><span>私信策略</span><span>受邀策略</span><span>末次活跃</span><span>状态</span><span>操作</span>
         </div>
         <div className="customers-table-body">
           {loading && <div className="customers-table-empty">加载中...</div>}
@@ -434,6 +482,8 @@ function ContactsPanel({ apiBase, onShowFeedback, parseTags }: { apiBase: string
                 <span className="customers-cell-tags">{tags.length > 0 ? tags.map(t => <span className="customers-tag" key={t}>{t}</span>) : "-"}</span>
                 <span>{item.language_code || "-"}</span>
                 <span className="customers-cell-hit" onClick={() => setDetailContact(item)} style={{ cursor: "pointer", textDecoration: "underline" }}>{item.message_count}</span>
+                <span>{renderPolicy(item.can_message, item.can_message_reason)}</span>
+                <span>{renderPolicy(item.can_invite, item.can_invite_reason)}</span>
                 <span className="customers-cell-ellipsis">{item.last_seen_at?.slice(0, 16).replace("T", " ") || "-"}</span>
                 <span><span className={`status-chip customer-status-${item.status}`}>{item.status === "promoted" ? "已提升" : item.status === "excluded" ? "已排除" : "活跃"}</span></span>
                 <span className="customers-cell-actions">
