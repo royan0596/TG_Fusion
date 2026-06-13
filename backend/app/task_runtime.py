@@ -2349,16 +2349,21 @@ class GroupMessageTaskWorker:
                 if permission.get("known") and permission.get("can_send_messages") is False:
                     reason = str(permission.get("reason") or "该群当前不可发言")
                     perm_status = permission.get("send_permission_status")
+                    perm_scope = str(permission.get("send_permission_scope") or "").strip()
                     status = "muted" if perm_status == "muted" else "read_only"
                     await self._update_latest_record_for_group(group["group_link"], account_id, "skipped", f"群不可发言：{reason}（已自动跳过该群后续发送）")
                     await _update_binding(self.task_id, group["group_link"], account_id, status=status, in_group=False, reason=reason)
-                    # 同步标记到资源库
-                    availability = "muted" if perm_status == "muted" else ("read_only" if perm_status == "channel" else "muted")
-                    await mark_tg_resource_availability(group["group_link"], availability, reason=reason, account_id=account_id)
+                    availability = None
+                    if perm_status == "channel":
+                        availability = "read_only"
+                    elif perm_status == "muted" and perm_scope != "account":
+                        availability = "muted"
+                    if availability:
+                        await mark_tg_resource_availability(group["group_link"], availability, reason=reason, account_id=account_id)
                     await _log_event(
                         "warning",
                         "group_message_send_permission_blocked",
-                        f"⏭️ 账号 {account_id} 加群前检测到 {group['group_name']} 不可发言：{reason}（群已自动标记为不可用）",
+                        f"⏭️ 账号 {account_id} 加群前检测到 {group['group_name']} 不可发言：{reason}" + ("（群已自动标记为不可用）" if availability else "（仅跳过当前账号/任务记录）"),
                         {"task_id": self.task_id, "account_id": account_id, "group_link": group["group_link"], "permission": permission, "marked_availability": availability},
                     )
                     return None

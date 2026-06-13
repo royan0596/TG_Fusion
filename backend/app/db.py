@@ -8545,18 +8545,21 @@ def _banned_rights_block_text(rights: object) -> bool:
 def _group_send_permission_from_entity(entity: object, full_chat: object | None = None) -> dict:
     slow_mode_seconds = int(getattr(full_chat, "slowmode_seconds", 0) or 0)
     if bool(getattr(entity, "broadcast", False)) and not bool(getattr(entity, "megagroup", False) or getattr(entity, "gigagroup", False)):
-        return {"known": True, "can_send_messages": False, "send_permission_status": "channel", "slow_mode_seconds": slow_mode_seconds, "reason": "目标是频道，普通账号不能直接群内发言"}
-    if _banned_rights_block_text(getattr(entity, "banned_rights", None)):
-        return {"known": True, "can_send_messages": False, "send_permission_status": "muted", "slow_mode_seconds": slow_mode_seconds, "reason": "当前账号在该群被禁言"}
+        return {"known": True, "can_send_messages": False, "send_permission_status": "channel", "send_permission_scope": "group", "slow_mode_seconds": slow_mode_seconds, "reason": "目标是频道，普通账号不能直接群内发言"}
     if _banned_rights_block_text(getattr(entity, "default_banned_rights", None)):
-        return {"known": True, "can_send_messages": False, "send_permission_status": "muted", "slow_mode_seconds": slow_mode_seconds, "reason": "该群默认禁止成员发言"}
-    return {"known": True, "can_send_messages": True, "send_permission_status": "can_send", "slow_mode_seconds": slow_mode_seconds, "reason": ""}
+        return {"known": True, "can_send_messages": False, "send_permission_status": "muted", "send_permission_scope": "group", "slow_mode_seconds": slow_mode_seconds, "reason": "该群默认禁止成员发言"}
+    if _banned_rights_block_text(getattr(entity, "banned_rights", None)):
+        return {"known": True, "can_send_messages": False, "send_permission_status": "muted", "send_permission_scope": "account", "slow_mode_seconds": slow_mode_seconds, "reason": "当前账号在该群被禁言"}
+    return {"known": True, "can_send_messages": True, "send_permission_status": "can_send", "send_permission_scope": "none", "slow_mode_seconds": slow_mode_seconds, "reason": ""}
 
 
 def _availability_from_send_permission(permission: dict | None, *, fallback: str = "accessible") -> str:
     status = str((permission or {}).get("send_permission_status") or "").strip()
+    scope = str((permission or {}).get("send_permission_scope") or "").strip()
     if status == "can_send":
         return "can_send"
+    if scope == "account":
+        return fallback
     if status == "muted":
         return "muted"
     if status == "channel":
@@ -8625,10 +8628,15 @@ async def _update_tg_resource_probe_status(db: aiosqlite.Connection, raw_link: s
     availability = _availability_from_send_permission(snapshot)
     kind = _normalize_tg_resource_kind(snapshot.get("kind"))
     language = str(snapshot.get("language") or "").strip()
+    send_permission_scope = str(snapshot.get("send_permission_scope") or "").strip()
+    can_send_messages = snapshot.get("can_send_messages")
+    if send_permission_scope == "account":
+        availability = None
+        can_send_messages = None
     await db.execute(
         """
         UPDATE tg_resources
-        SET title = COALESCE(NULLIF(?, ''), title), language = COALESCE(NULLIF(?, ''), language), kind = COALESCE(NULLIF(?, ''), kind), member_count = ?, availability = ?, can_send_messages = ?, slow_mode_seconds = ?,
+        SET title = COALESCE(NULLIF(?, ''), title), language = COALESCE(NULLIF(?, ''), language), kind = COALESCE(NULLIF(?, ''), kind), member_count = ?, availability = COALESCE(?, availability), can_send_messages = COALESCE(?, can_send_messages), slow_mode_seconds = ?,
             last_checked_at = CURRENT_TIMESTAMP, last_checked_by_account_id = ?, updated_at = CURRENT_TIMESTAMP
         WHERE link = ? OR display_link = ? OR lower(replace(replace(replace(display_link, 'https://t.me/', ''), 'http://t.me/', ''), '@', '')) = ?
         """,
@@ -8638,7 +8646,7 @@ async def _update_tg_resource_probe_status(db: aiosqlite.Connection, raw_link: s
             kind,
             int(snapshot.get("member_count") or 0),
             availability,
-            0 if kind == "channel" else (1 if snapshot.get("can_send_messages") else 0),
+            0 if kind == "channel" else (None if can_send_messages is None else (1 if can_send_messages else 0)),
             int(snapshot.get("slow_mode_seconds") or 0),
             account_id,
             normalized_link,
@@ -8656,11 +8664,11 @@ async def inspect_group_send_permission(client: object, raw_link: str) -> dict:
 
     target = (raw_link or "").strip()
     if not target:
-        return {"known": False, "can_send_messages": None, "send_permission_status": "unknown", "slow_mode_seconds": 0, "reason": "群链接为空"}
+        return {"known": False, "can_send_messages": None, "send_permission_status": "unknown", "send_permission_scope": "unknown", "slow_mode_seconds": 0, "reason": "群链接为空"}
     try:
         entity = await client.get_entity(target)
     except Exception as exc:
-        return {"known": False, "can_send_messages": None, "send_permission_status": "unknown", "slow_mode_seconds": 0, "reason": str(exc).strip() or type(exc).__name__}
+        return {"known": False, "can_send_messages": None, "send_permission_status": "unknown", "send_permission_scope": "unknown", "slow_mode_seconds": 0, "reason": str(exc).strip() or type(exc).__name__}
     full_chat = None
     try:
         if isinstance(entity, Channel):
@@ -8778,7 +8786,7 @@ async def refresh_task_group_snapshot(group_link: str, account_ids: list[int]) -
         await _update_tg_resource_probe_status(db, normalized_link, snapshot, int(account_ids[0]) if account_ids else None)
         await db.commit()
     kind = _normalize_tg_resource_kind(snapshot.get("kind"))
-    return {"ok": True, "source": source, "item": {"group_link": normalized_link, "group_name": snapshot.get("group_name") or _infer_group_name_from_link(normalized_link), "kind": kind, "member_count": int(snapshot.get("member_count") or 0), "can_send_messages": False if kind == "channel" else snapshot.get("can_send_messages"), "send_permission_status": snapshot.get("send_permission_status") or ("channel" if kind == "channel" else "unknown"), "slow_mode_seconds": int(snapshot.get("slow_mode_seconds") or 0), "send_permission_reason": snapshot.get("reason") or ""}}
+    return {"ok": True, "source": source, "item": {"group_link": normalized_link, "group_name": snapshot.get("group_name") or _infer_group_name_from_link(normalized_link), "kind": kind, "member_count": int(snapshot.get("member_count") or 0), "can_send_messages": False if kind == "channel" else snapshot.get("can_send_messages"), "send_permission_status": snapshot.get("send_permission_status") or ("channel" if kind == "channel" else "unknown"), "send_permission_scope": snapshot.get("send_permission_scope") or ("group" if kind == "channel" else "unknown"), "slow_mode_seconds": int(snapshot.get("slow_mode_seconds") or 0), "send_permission_reason": snapshot.get("reason") or ""}}
 
 
 async def set_task_status(task_id: int, status: str) -> dict:

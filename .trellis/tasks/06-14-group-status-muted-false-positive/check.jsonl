@@ -1,0 +1,4 @@
+{"_example": "Fill with {\"file\": \"<path>\", \"reason\": \"<why>\"}. Put spec/research files only — no code paths. Run `python .trellis/scripts/get_context.py --mode packages` to list available specs. Delete this line once real entries are added."}
+{"file": ".trellis/tasks/06-14-group-status-muted-false-positive/research/log-diagnosis.md", "reason": "Verify fix against observed logs and DB evidence"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Check cross-layer availability/status effects"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Available quality checklist for verification"}
