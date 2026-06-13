@@ -3460,6 +3460,7 @@ function AccountsView({ accounts, apiProfiles, groups, proxies, selectedAccountI
   const [bulkProfileSequenceStart, setBulkProfileSequenceStart] = useState("1");
   const [bulkProfileRandomDigitLength, setBulkProfileRandomDigitLength] = useState("6");
   const [bulkProfileProgress, setBulkProfileProgress] = useState<BulkProgress>({ running: false, total: 0, done: 0, success: 0, failed: 0, current: "", message: "", errors: [] });
+  const [accountStatusDraft, setAccountStatusDraft] = useState("all");
   const [accountStatusFilter, setAccountStatusFilter] = useState("all");
   const [accountPhoneDraft, setAccountPhoneDraft] = useState("");
   const [accountPhoneQuery, setAccountPhoneQuery] = useState("");
@@ -3875,6 +3876,7 @@ function AccountsView({ accounts, apiProfiles, groups, proxies, selectedAccountI
 
   function handleAccountFilterSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    setAccountStatusFilter(accountStatusDraft);
     setAccountPhoneQuery(accountPhoneDraft.trim());
   }
 
@@ -3925,7 +3927,7 @@ function AccountsView({ accounts, apiProfiles, groups, proxies, selectedAccountI
         <div className="group-list">{groups.map((group) => <AccountGroupCard count={group.account_count} description={group.description} dragActive={dragOverGroupId === group.id} groupId={group.id} key={group.id} name={group.name} onClick={() => handleGroupClick(group.id)} onDelete={(event) => { event.stopPropagation(); onDeleteGroup(group.id); }} onEdit={(event) => { event.stopPropagation(); onEditGroup(group); }} proxyName={group.proxy_name} apiName={group.api_profile_name} riskPolicy={group.risk_policy} selected={selectedGroupId === group.id} />)}</div>
       </section>
       <section className="panel table-panel" ref={accountTableRef}>
-        <div className="table-toolbar"><div><h2>账号列表</h2><p>{loading ? "正在加载..." : `当前列表，共 ${visibleAccounts.length} 个`}</p></div><form className="account-toolbar-filter" onSubmit={handleAccountFilterSubmit}><select aria-label="状态筛选" value={accountStatusFilter} onChange={(event) => setAccountStatusFilter(event.target.value)}><option value="all">全部状态</option><option value="online">在线</option><option value="offline">离线</option><option value="validating">验证中</option><option value="connecting">连接中</option><option value="missing_api_config">缺API配置</option><option value="missing_proxy_config">缺代理配置</option><option value="missing_session">缺Session</option><option value="session_revoked">Session作废</option><option value="unauthorized">未授权</option><option value="exception">异常</option></select><Input className="account-toolbar-phone-input" placeholder="手机号搜索" value={accountPhoneDraft} onChange={(_, data) => setAccountPhoneDraft(data.value)} /><Button type="submit">搜索</Button></form><div className="hero-actions">{renderBulkActionsMenu()}{renderAddAccountMenu()}</div></div>
+        <div className="table-toolbar"><div><h2>账号列表</h2><p>{loading ? "正在加载..." : `当前列表，共 ${visibleAccounts.length} 个`}</p></div><form className="account-toolbar-filter" onSubmit={handleAccountFilterSubmit}><select aria-label="状态筛选" value={accountStatusDraft} onChange={(event) => setAccountStatusDraft(event.target.value)}><option value="all">全部状态</option><option value="online">在线</option><option value="offline">离线</option><option value="validating">验证中</option><option value="connecting">连接中</option><option value="missing_api_config">缺API配置</option><option value="missing_proxy_config">缺代理配置</option><option value="missing_session">缺Session</option><option value="session_revoked">Session作废</option><option value="unauthorized">未授权</option><option value="exception">异常</option></select><Input className="account-toolbar-phone-input" placeholder="手机号搜索" value={accountPhoneDraft} onChange={(_, data) => setAccountPhoneDraft(data.value)} /><Button type="submit">搜索</Button></form><div className="hero-actions">{renderBulkActionsMenu()}{renderAddAccountMenu()}</div></div>
         {message && <strong className="success-text">{message}</strong>}
         {error && <strong className="error-text">{error}</strong>}
         <ResponsiveGrid items={pagedAccounts} columns={columns} getRowId={(account) => account.id} onRowContextMenu={openAccountContextMenu} emptyText="暂无账号记录，点击账号列表中的“新增账号”创建第一条。" />
