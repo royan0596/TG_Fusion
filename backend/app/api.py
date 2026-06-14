@@ -621,21 +621,24 @@ async def click_verification_button(conversation_id: int, request: Request) -> d
     if button_index >= len(buttons):
         return {"ok": False, "message": "按钮索引无效"}
     
-    # 3. 获取 Telegram 客户端并执行按钮动作
-    account_id = conversation["account_id"]
-    group_link = str(conversation.get("group_link") or conversation.get("source_group_link") or "")
-    risk = await _check_group_reply_risk(account_id, group_link)
-    if not risk.get("allow"):
-        return {"ok": False, "message": str(risk.get("reason") or "风控阻止"), "cooldown_seconds": int(risk.get("cooldown_seconds") or 0)}
-    client = TELEGRAM_CLIENTS.get(account_id)
-    
-    if not client:
-        return {"ok": False, "message": "账号客户端未连接"}
-    
     try:
         button = buttons[button_index]
         button_type = str(button.get("type") or "")
         action_hint = str(button.get("action_hint") or "")
+
+        if button_type == "callback" and action_hint == "confirm_joined":
+            return await finalize_manual_verification(conversation_id, action_text="人工确认已加入 / Manual join confirmed")
+
+        # 3. 获取 Telegram 客户端并执行按钮动作
+        account_id = conversation["account_id"]
+        group_link = str(conversation.get("group_link") or conversation.get("source_group_link") or "")
+        risk = await _check_group_reply_risk(account_id, group_link)
+        if not risk.get("allow"):
+            return {"ok": False, "message": str(risk.get("reason") or "风控阻止"), "cooldown_seconds": int(risk.get("cooldown_seconds") or 0)}
+        client = TELEGRAM_CLIENTS.get(account_id)
+        
+        if not client:
+            return {"ok": False, "message": "账号客户端未连接"}
 
         if button_type == "url" and action_hint == "join_channel":
             from telethon.tl.functions.channels import JoinChannelRequest
@@ -662,11 +665,11 @@ async def click_verification_button(conversation_id: int, request: Request) -> d
                         raise
             else:
                 return {"ok": False, "message": "URL 按钮缺少可加入的频道链接"}
-            action_text = f"已执行按钮：{button.get('text') or '加入频道'}"
+            action_text = f"已执行加入频道按钮 / Join channel button clicked: {button.get('text') or '加入频道'}"
         elif button_type == "callback" or button.get("data"):
             peer = await resolve_verification_peer(client, verification_data.get("chat_id"), group_link)
             await click_verification_callback(client, peer, str(verification_data["message_id"]), button, group_link=group_link)
-            action_text = f"已点击按钮：{button.get('text') or '验证按钮'}"
+            action_text = f"已点击验证按钮 / Verification button clicked: {button.get('text') or '验证按钮'}"
         else:
             return {"ok": False, "message": "该按钮无法自动执行，请手动处理"}
 
@@ -679,8 +682,8 @@ async def click_verification_button(conversation_id: int, request: Request) -> d
             await db.commit()
 
         if action_hint == "join_channel":
-            return {"ok": True, "message": "已加入频道，请继续点击确认验证按钮"}
-        return await finalize_manual_verification(conversation_id, action_text="人工完成验证")
+            return {"ok": True, "message": "已加入频道，请继续点击确认验证按钮 / Joined the channel. Please click the confirmation button to finish verification."}
+        return await finalize_manual_verification(conversation_id, action_text="人工完成验证 / Manual verification completed")
         
     except Exception as exc:
         return {"ok": False, "message": f"点击按钮失败：{str(exc)}"}
@@ -755,7 +758,7 @@ async def answer_verification_text(conversation_id: int, request: Request) -> di
             
             await db.commit()
 
-        return await finalize_manual_verification(conversation_id, action_text="人工发送验证回答")
+        return await finalize_manual_verification(conversation_id, action_text="人工发送验证回答 / Manual verification answer sent")
         
     except Exception as exc:
         return {"ok": False, "message": f"发送回答失败：{str(exc)}"}

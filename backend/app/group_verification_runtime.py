@@ -682,7 +682,14 @@ async def _create_manual_conversation(request: GroupVerificationRequest, match: 
 
 def _format_manual_message(match: VerificationMatch, reason: str) -> str:
     channels = ", ".join(match.channel_links) if match.channel_links else "无"
-    return f"群组验证需要处理\n\n原因：{reason}\n\n验证内容：{match.text or '-'}\n\n频道/链接：{channels}"
+    return (
+        "群组验证需要人工处理 / Group verification needs manual handling\n\n"
+        f"原因 / Reason：{reason}\n\n"
+        "操作说明 / Instructions：先点击加入频道按钮，再点击我已加入确认完成。 / "
+        "Click the join-channel button first, then click I’ve joined to confirm completion.\n\n"
+        f"验证内容 / Verification content：{match.text or '-'}\n\n"
+        f"频道/链接 / Channel links：{channels}"
+    )
 
 
 async def _log_verification_event(request: GroupVerificationRequest, level: str, event_type: str, message: str, details: dict[str, Any] | None = None) -> None:
