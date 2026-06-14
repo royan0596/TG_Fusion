@@ -328,6 +328,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     first_reply_templates TEXT NOT NULL DEFAULT '',
     forward_as_original INTEGER NOT NULL DEFAULT 0,
     ai_prompt_enabled INTEGER NOT NULL DEFAULT 0,
+    enable_group_profile INTEGER NOT NULL DEFAULT 0,
     ai_followup_enabled INTEGER NOT NULL DEFAULT 1,
     ai_knowledge_base_source TEXT NOT NULL DEFAULT 'default',
     ai_knowledge_base_id INTEGER,
@@ -466,6 +467,7 @@ CREATE TABLE IF NOT EXISTS group_message_task_configs (
     template_mode TEXT NOT NULL DEFAULT 'rotation',
     templates TEXT NOT NULL DEFAULT '[]',
     ai_prompt TEXT NOT NULL DEFAULT '',
+    enable_group_profile INTEGER NOT NULL DEFAULT 0,
     schedule_mode TEXT NOT NULL DEFAULT 'immediate',
     scheduled_at TEXT NOT NULL DEFAULT '',
     recurring_type TEXT NOT NULL DEFAULT 'daily',
@@ -7102,7 +7104,7 @@ async def fetch_tasks() -> list[dict]:
             """
             SELECT id, name, category, behavior_mode, description, keywords,
                    daily_user_trigger_limit, monitor_collect_group_links, skip_join_monitor, poll_interval_seconds,
-                   first_reply_templates, forward_as_original, ai_prompt_enabled, ai_followup_enabled, ai_knowledge_base_source, ai_knowledge_base_id, ai_knowledge_base, ai_followup_auto_handoff_keywords, ai_followup_safety_mode, ai_intent_enabled, ai_intent_prompt, ai_intent_match_action, forward_append_context, task_groups, group_links, account_ids, account_group_ids,
+                   first_reply_templates, forward_as_original, ai_prompt_enabled, enable_group_profile, ai_followup_enabled, ai_knowledge_base_source, ai_knowledge_base_id, ai_knowledge_base, ai_followup_auto_handoff_keywords, ai_followup_safety_mode, ai_intent_enabled, ai_intent_prompt, ai_intent_match_action, forward_append_context, task_groups, group_links, account_ids, account_group_ids,
                    nurture_strategy, nurture_online_batch_size, nurture_rotation_interval_minutes, nurture_online_duration_minutes, nurture_actions_config,
                    hit_count, status, started_at, created_at, updated_at
             FROM tasks
@@ -7162,6 +7164,7 @@ async def fetch_tasks() -> list[dict]:
         item["skip_join_monitor"] = bool(item.get("skip_join_monitor", 0))
         item["poll_interval_seconds"] = max(3, min(60, int(item.get("poll_interval_seconds") or 5)))
         item["ai_prompt_enabled"] = bool(item.get("ai_prompt_enabled"))
+        item["enable_group_profile"] = bool(item.get("enable_group_profile", 0))
         item["ai_followup_enabled"] = bool(item.get("ai_followup_enabled", 1))
         item["ai_knowledge_base_id"] = int(item.get("ai_knowledge_base_id") or 0) or None
         item["ai_intent_enabled"] = bool(item.get("ai_intent_enabled", 0))
@@ -7475,6 +7478,7 @@ def _normalize_group_message_config_payload(payload: dict) -> dict:
         "template_mode": _enum_text(raw.get("template_mode"), {"rotation", "ai"}, "rotation"),
         "templates": json.dumps(templates, ensure_ascii=True),
         "ai_prompt": str(raw.get("ai_prompt") or "").strip(),
+        "enable_group_profile": _bool_int(raw.get("enable_group_profile"), False),
         "enable_dm_reply": _bool_int(raw.get("enable_dm_reply"), False),
         "dm_reply_mode": _enum_text(raw.get("dm_reply_mode"), {"manual", "ai"}, "manual"),
         "ai_knowledge_base_source": _enum_text(raw.get("ai_knowledge_base_source"), {"default", "select", "custom"}, "default"),
@@ -7509,12 +7513,14 @@ def _normalize_group_message_config_payload(payload: dict) -> dict:
 
 def _decode_group_message_config_row(row: dict | None) -> dict:
     if not row:
-        return _normalize_group_message_config_payload({"group_message_config": {}})
-    item = dict(row)
+        item = _normalize_group_message_config_payload({"group_message_config": {}})
+    else:
+        item = dict(row)
     item["templates"] = _json_load_list(item.get("templates"))
     item["attachment"] = _json_load_dict(item.get("attachment_json"))
     item["dedupe_per_group"] = bool(item.get("dedupe_per_group"))
     item["allow_multi_account"] = bool(item.get("allow_multi_account"))
+    item["enable_group_profile"] = bool(item.get("enable_group_profile"))
     item["enable_dm_reply"] = bool(item.get("enable_dm_reply"))
     item["ai_knowledge_base_id"] = int(item.get("ai_knowledge_base_id") or 0) or None
     return item
@@ -7633,17 +7639,18 @@ async def _upsert_group_message_config(db: aiosqlite.Connection, task_id: int, p
     await db.execute(
         """
         INSERT INTO group_message_task_configs(
-            task_id, template_mode, templates, ai_prompt, schedule_mode, scheduled_at, recurring_type, recurring_minutes,
+            task_id, template_mode, templates, ai_prompt, enable_group_profile, schedule_mode, scheduled_at, recurring_type, recurring_minutes,
             active_window_start, active_window_end, end_condition, end_until, end_rounds, messages_per_group,
             intra_group_interval, dedupe_per_group, retry_max, retry_interval, floodwait_strategy, not_in_group_strategy,
             consecutive_fail_threshold, assign_strategy, allow_multi_account, offline_strategy, enable_dm_reply, dm_reply_mode,
             ai_knowledge_base_source, ai_knowledge_base_id, ai_knowledge_base, ai_followup_auto_handoff_keywords, ai_followup_safety_mode,
             note, attachment_json, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
         ON CONFLICT(task_id) DO UPDATE SET
             template_mode = excluded.template_mode,
             templates = excluded.templates,
             ai_prompt = excluded.ai_prompt,
+            enable_group_profile = excluded.enable_group_profile,
             schedule_mode = excluded.schedule_mode,
             scheduled_at = excluded.scheduled_at,
             recurring_type = excluded.recurring_type,
@@ -7680,6 +7687,7 @@ async def _upsert_group_message_config(db: aiosqlite.Connection, task_id: int, p
             config["template_mode"],
             config["templates"],
             config["ai_prompt"],
+            config["enable_group_profile"],
             config["schedule_mode"],
             config["scheduled_at"],
             config["recurring_type"],
@@ -7713,7 +7721,7 @@ async def _upsert_group_message_config(db: aiosqlite.Connection, task_id: int, p
     )
 
 
-def _task_payload(payload: dict) -> tuple[str, str, str, int, int, int, int, str, str, str, int, int, int, str, int | None, str, str, str, int, str, int, str, str, str, str, str]:
+def _task_payload(payload: dict) -> tuple[str, str, str, int, int, int, int, str, str, str, int, int, int, int, str, int | None, str, str, str, int, str, int, str, str, str, str, str]:
     raw_task_groups = payload.get("task_groups") or []
     task_groups: list[dict] = []
     for item in raw_task_groups:
@@ -7783,6 +7791,7 @@ def _task_payload(payload: dict) -> tuple[str, str, str, int, int, int, int, str
         str(payload.get("first_reply_templates") or "").strip(),
         1 if payload.get("forward_as_original") else 0,
         1 if payload.get("ai_prompt_enabled") else 0,
+        1 if payload.get("enable_group_profile") else 0,
         1 if payload.get("ai_followup_enabled", True) else 0,
         _enum_text(payload.get("ai_knowledge_base_source"), {"default", "select", "custom"}, "default"),
         _bounded_int(payload.get("ai_knowledge_base_id"), 0, 0) or None,
@@ -7911,8 +7920,8 @@ async def create_task(payload: dict) -> dict:
         cursor = await db.execute(
             """
             INSERT INTO tasks(name, category, behavior_mode, daily_user_trigger_limit, monitor_collect_group_links, skip_join_monitor, poll_interval_seconds, description, keywords, first_reply_templates,
-                               forward_as_original, ai_prompt_enabled, ai_followup_enabled, ai_knowledge_base_source, ai_knowledge_base_id, ai_knowledge_base, ai_followup_auto_handoff_keywords, ai_followup_safety_mode, ai_intent_enabled, ai_intent_prompt, ai_intent_match_action, forward_append_context, task_groups, group_links, account_ids, status)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                               forward_as_original, ai_prompt_enabled, enable_group_profile, ai_followup_enabled, ai_knowledge_base_source, ai_knowledge_base_id, ai_knowledge_base, ai_followup_auto_handoff_keywords, ai_followup_safety_mode, ai_intent_enabled, ai_intent_prompt, ai_intent_match_action, forward_append_context, task_groups, group_links, account_ids, status)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             values,
         )
@@ -7953,7 +7962,7 @@ async def update_task(task_id: int, payload: dict) -> dict:
             """
             UPDATE tasks
             SET name = ?, category = ?, behavior_mode = ?, daily_user_trigger_limit = ?, monitor_collect_group_links = ?, skip_join_monitor = ?, poll_interval_seconds = ?, description = ?, keywords = ?, first_reply_templates = ?,
-                forward_as_original = ?, ai_prompt_enabled = ?, ai_followup_enabled = ?, ai_knowledge_base_source = ?, ai_knowledge_base_id = ?, ai_knowledge_base = ?, ai_followup_auto_handoff_keywords = ?, ai_followup_safety_mode = ?, ai_intent_enabled = ?, ai_intent_prompt = ?, ai_intent_match_action = ?, forward_append_context = ?, task_groups = ?, group_links = ?, account_ids = ?, 
+                forward_as_original = ?, ai_prompt_enabled = ?, enable_group_profile = ?, ai_followup_enabled = ?, ai_knowledge_base_source = ?, ai_knowledge_base_id = ?, ai_knowledge_base = ?, ai_followup_auto_handoff_keywords = ?, ai_followup_safety_mode = ?, ai_intent_enabled = ?, ai_intent_prompt = ?, ai_intent_match_action = ?, forward_append_context = ?, task_groups = ?, group_links = ?, account_ids = ?,
                 account_group_ids = ?, nurture_strategy = ?, nurture_online_batch_size = ?, nurture_rotation_interval_minutes = ?, nurture_online_duration_minutes = ?, nurture_actions_config = ?,
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = ?

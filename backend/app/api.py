@@ -372,6 +372,7 @@ class TaskPayload(BaseModel):
     first_reply_templates: str = ""
     forward_as_original: bool = False
     ai_prompt_enabled: bool = False
+    enable_group_profile: bool = False
     ai_followup_enabled: bool = True
     ai_knowledge_base_source: str = "default"
     ai_knowledge_base_id: int | None = None
