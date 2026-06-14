@@ -391,27 +391,65 @@ async def _collect_verification_messages(request: GroupVerificationRequest) -> l
     return messages
 
 
-async def _sender_info(message: Any) -> dict[str, Any]:
+def _participant_has_admin_or_creator_rights(participant_result: Any) -> bool:
+    participant = getattr(participant_result, "participant", participant_result)
+    participant_type = type(participant).__name__
+    if participant_type in {"ChannelParticipantCreator", "ChatParticipantCreator"}:
+        return True
+    if participant_type in {"ChannelParticipantAdmin", "ChatParticipantAdmin"}:
+        return True
+    return bool(getattr(participant, "creator", False) or getattr(participant, "admin", False))
+
+
+async def _sender_has_admin_or_creator_rights(client: Any, chat: Any, sender: Any) -> bool:
+    if client is None or chat is None or sender is None:
+        return False
+    sender_id = getattr(sender, "id", None)
+    if sender_id is None:
+        return False
+    try:
+        from telethon.tl.functions.channels import GetParticipantRequest
+
+        participant_result = await client(GetParticipantRequest(channel=chat, participant=int(sender_id)))
+        return _participant_has_admin_or_creator_rights(participant_result)
+    except Exception:
+        pass
+    try:
+        from telethon.tl.functions.messages import GetFullChatRequest
+
+        full_chat = await client(GetFullChatRequest(chat_id=int(getattr(chat, "id", chat))))
+        participants = getattr(getattr(full_chat, "full_chat", None), "participants", None)
+        for participant in getattr(participants, "participants", []) or []:
+            if str(getattr(participant, "user_id", "")) == str(sender_id):
+                return _participant_has_admin_or_creator_rights(participant)
+    except Exception:
+        pass
+    return False
+
+
+async def _sender_info(message: Any, client: Any = None, chat: Any = None) -> dict[str, Any]:
     sender = None
     try:
         sender = await message.get_sender()
     except Exception:
         sender = getattr(message, "sender", None)
     if sender is None:
-        return {"is_likely_verification_sender": False}
+        return {"is_likely_verification_sender": False, "sender_trust_source": "unknown"}
     first_name = str(getattr(sender, "first_name", "") or "")
     last_name = str(getattr(sender, "last_name", "") or "")
     title = str(getattr(sender, "title", "") or "")
     username = str(getattr(sender, "username", "") or "")
     display = " ".join(item for item in (first_name, last_name, title, username) if item).strip()
-    lower_display = display.lower()
     is_bot = bool(getattr(sender, "bot", False))
-    is_likely = is_bot or any(keyword in lower_display for keyword in ("bot", "机器人", "验证", "verify", "captcha", "guard", "admin"))
+    has_admin_rights = False if is_bot else await _sender_has_admin_or_creator_rights(client, chat, sender)
+    is_likely = is_bot or has_admin_rights
     return {
         "sender_id": str(getattr(sender, "id", "") or ""),
         "sender_username": username,
         "sender_display": display,
         "sender_is_bot": is_bot,
+        "sender_is_admin_or_creator": has_admin_rights,
+        "sender_trust_source": "bot" if is_bot else "admin_or_creator" if has_admin_rights else "untrusted",
         "is_likely_verification_sender": is_likely,
     }
 
@@ -467,7 +505,7 @@ def _has_channel_follow_instruction(text: str) -> bool:
     )
 
 
-async def _match_message(message: Any, chat_id: Any) -> VerificationMatch | None:
+async def _match_message(message: Any, chat_id: Any, client: Any = None, chat: Any = None) -> VerificationMatch | None:
     text = _message_text(message)
     buttons = extract_buttons(message)
     channel_links = _extract_channel_links(text)
@@ -484,7 +522,7 @@ async def _match_message(message: Any, chat_id: Any) -> VerificationMatch | None
     has_verify_callback = any(_is_verify_callback_button(button) for button in buttons)
     has_callback = any(button.get("type") == "callback" for button in buttons)
     message_id = str(getattr(message, "id", ""))
-    sender = await _sender_info(message)
+    sender = await _sender_info(message, client, chat)
     likely_sender = bool(sender.get("is_likely_verification_sender"))
     # 普通欢迎、广告、搜索、签到、导航类消息经常带用户和按钮，必须先排除。
     if has_non_verify_context and not ((has_strong_verify or has_consequence) and has_verify_callback):
@@ -493,7 +531,7 @@ async def _match_message(message: Any, chat_id: Any) -> VerificationMatch | None
         return None
     if not (has_strong_verify or has_consequence or has_verify_callback):
         return None
-    if not likely_sender and not (has_joined_user or has_verify_callback):
+    if not likely_sender:
         return None
     if channel_links and has_verify_callback and _has_channel_follow_instruction(text):
         return VerificationMatch(True, 0.96 if likely_sender else 0.82, "channel_follow_confirm", "ChannelFollowConfirmHandler", message, message_id, chat_id, text, buttons, channel_links, "检测到频道关注验证", sender)
@@ -661,7 +699,7 @@ async def handle_group_verification(request: GroupVerificationRequest) -> GroupV
     messages = await _collect_verification_messages(request)
     matches: list[VerificationMatch] = []
     for message in messages:
-        match = await _match_message(message, getattr(request.entity, "id", request.group_link))
+        match = await _match_message(message, getattr(request.entity, "id", request.group_link), request.client, request.entity)
         if match:
             matches.append(match)
     matches.sort(key=lambda item: item.confidence, reverse=True)
