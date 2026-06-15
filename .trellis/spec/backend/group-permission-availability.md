@@ -105,6 +105,103 @@ if permission["send_permission_status"] == "muted" and permission.get("send_perm
 
 ---
 
+## Scenario: 批量邀请目标解析与管理员名额恢复
+
+### 1. Scope / Trigger
+
+触发条件：批量邀请准备阶段需要执行账号加入目标、邀请其它执行账号入场，或用主控/副管理员账号调用 `EditAdminRequest` 给执行账号授予邀请权限。
+
+问题背景：同一任务内按账号链条重复解析同一个公开群/频道链接，会反复触发 Telegram `ResolveUsernameRequest`，账号多时容易产生长时间 `FloodWaitError`。同时，旧任务遗留的临时“邀请助手”管理员可能占满管理员名额，导致新的 `EditAdminRequest` 返回 `Too many admins`。
+
+### 2. Signatures
+
+批量邀请准备入口：
+
+```python
+await prepare_bulk_invite_accounts(task_id: int, account_ids: list[int] | None = None)
+```
+
+管理员授权 helper 必须支持复用已解析目标实体：
+
+```python
+await _set_bulk_invite_admins(
+    admin_account_id,
+    group_link,
+    target_account_ids,
+    group_entity=resolved_entity,
+    interval_seconds=admin_interval,
+    protected_account_ids=task_account_ids,
+)
+```
+
+目标解析 FloodWait 的结构化结果：
+
+```python
+{
+    "ok": False,
+    "error_code": "TARGET_RESOLVE_FLOODWAIT",
+    "floodwait_seconds": 31775,
+    "floodwait_until": "2026-06-16T12:34:56+00:00",
+    "message": "解析目标群/频道触发 Telegram 限流，需等待 31775 秒后重试",
+}
+```
+
+### 3. Contracts
+
+* 同一任务、同一授权账号、同一目标链接的目标实体解析应尽量复用；缓存 key 至少包含 `task_id`、`admin_account_id`、`group_link`。
+* `_set_bulk_invite_admins()` 如果收到 `group_entity`，不得再无条件调用 `admin_client.get_entity(group_link)`。
+* 目标解析触发 `FloodWaitError` 时，调用方必须透传 `TARGET_RESOLVE_FLOODWAIT`、等待秒数和恢复时间。
+* 运行时看到 `TARGET_RESOLVE_FLOODWAIT` 时，应把账号分配标记为 `floodwait`/冷却，并释放已分配联系人，不应包装成普通 `ACCOUNT_PREPARE_FAILED`。
+* 自动清理管理员名额只能清理低风险、rank 为 `邀请助手` 的历史临时管理员；必须保护群主、主控账号、本任务账号和高权限管理员。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 行为 |
+|---|---|
+| 首次解析目标成功 | 写入进程内目标实体缓存，后续同 key 复用 |
+| 目标解析 `FloodWaitError` | 返回 `TARGET_RESOLVE_FLOODWAIT`，包含 `floodwait_seconds` / `floodwait_until` |
+| 当前缓存 FloodWait 未到期 | 直接返回缓存的 FloodWait 结果，不再次请求 Telegram |
+| 当前缓存 FloodWait 已到期 | 清除缓存并允许重新解析 |
+| `EditAdminRequest` 返回管理员数量已满 | 最多清理一个低风险历史 `邀请助手`，再重试一次当前授权 |
+| 无可安全清理管理员 | 当前账号准备失败，消息明确说明管理员名额已满且无法安全释放 |
+
+### 5. Good/Base/Bad Cases
+
+* Good：100 个账号使用同一个主控准备同一目标，主控只在任务内首次解析目标；后续授权复用实体。
+* Base：主控解析目标被限流，当前账号标记 `floodwait`，日志保留恢复时间，其它链条不被错误包装误导。
+* Bad：每个执行账号链条都调用 `admin_client.get_entity(group_link)`，导致同一主控账号反复 `ResolveUsernameRequest` 并触发 8 小时级 FloodWait。
+
+### 6. Tests Required
+
+修改批量邀请准备逻辑时，应至少断言：
+
+* `_set_bulk_invite_admins(..., group_entity=entity)` 不再调用 `admin_client.get_entity(group_link)`。
+* 目标解析 `FloodWaitError(seconds=...)` 返回 `TARGET_RESOLVE_FLOODWAIT` 和 UTC 恢复时间。
+* `prepare_account_chain()` 不把 `TARGET_RESOLVE_FLOODWAIT` 包装成 `ACCOUNT_PREPARE_FAILED`。
+* `run_account_chain()` 对该错误调用 `update_bulk_invite_assignment_status(..., "floodwait", ...)`。
+* 管理员满额清理不会撤销非 `邀请助手`、高权限管理员、主控或本任务账号。
+
+### 7. Wrong vs Correct
+
+#### Wrong
+
+```python
+group_entity = await admin_client.get_entity(group_link)
+await admin_client(EditAdminRequest(channel=group_entity, ...))
+```
+
+#### Correct
+
+```python
+target_result = await _resolve_bulk_invite_target_entity(task_id, admin_account_id, group_link, admin_client)
+if not target_result["ok"]:
+    return target_result
+
+await _set_bulk_invite_admins(..., group_entity=target_result["group_entity"])
+```
+
+---
+
 ## Scenario: 人工频道关注验证确认
 
 ### 1. Scope / Trigger

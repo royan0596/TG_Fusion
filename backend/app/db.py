@@ -70,6 +70,7 @@ ACCOUNT_CONNECT_LOCKS: dict[int, asyncio.Lock] = {}
 ACCOUNT_JOINED_GROUP_COUNT_LOCKS: dict[int, asyncio.Lock] = {}
 ACCOUNT_LOGIN_SESSIONS: dict[str, dict] = {}
 _BULK_INVITE_IN_GROUP_STATUS_CACHE: dict[int, dict] = {}
+_BULK_INVITE_TARGET_ENTITY_CACHE: dict[tuple[int, int, str], dict] = {}
 BULK_INVITE_MIN_ROTATION_CHECK_SECONDS = 30 * 60
 TRANSIENT_ACCOUNT_STATUSES = ("online", "connecting", "disconnecting", "validating")
 SESSION_AUTO_API_SOURCE = "session_auto"
@@ -11984,18 +11985,76 @@ async def _join_bulk_invite_accounts(group_link: str, account_ids: list[int], in
     return {"success_count": success_count, "skipped_count": skipped_count, "failed_count": failed_count, "results": results}
 
 
+def _bulk_invite_target_floodwait_result(task_id: int, admin_account_id: int, seconds: int) -> dict:
+    wait_seconds = max(0, int(seconds or 0))
+    floodwait_until = datetime.fromtimestamp(time.time() + wait_seconds, tz=timezone.utc).isoformat()
+    message = f"解析目标群/频道触发 Telegram 限流，需等待 {wait_seconds} 秒后重试"
+    return {
+        "ok": False,
+        "task_id": task_id,
+        "admin_account_id": admin_account_id,
+        "error_code": "TARGET_RESOLVE_FLOODWAIT",
+        "floodwait_seconds": wait_seconds,
+        "floodwait_until": floodwait_until,
+        "message": message,
+    }
+
+
+async def _resolve_bulk_invite_target_entity(task_id: int, admin_account_id: int, group_link: str, admin_client: object) -> dict:
+    from telethon.errors import FloodWaitError
+
+    cache_key = (int(task_id or 0), int(admin_account_id or 0), str(group_link or "").strip())
+    cached = _BULK_INVITE_TARGET_ENTITY_CACHE.get(cache_key)
+    if cached:
+        if cached.get("ok"):
+            return cached
+        if cached.get("error_code") == "TARGET_RESOLVE_FLOODWAIT":
+            floodwait_until = str(cached.get("floodwait_until") or "")
+            try:
+                until_dt = datetime.fromisoformat(floodwait_until.replace("Z", "+00:00"))
+                if until_dt <= datetime.now(timezone.utc):
+                    _BULK_INVITE_TARGET_ENTITY_CACHE.pop(cache_key, None)
+                else:
+                    return dict(cached)
+            except Exception:
+                _BULK_INVITE_TARGET_ENTITY_CACHE.pop(cache_key, None)
+        else:
+            return dict(cached)
+    try:
+        group_entity = await admin_client.get_entity(group_link)
+    except FloodWaitError as exc:
+        result = _bulk_invite_target_floodwait_result(task_id, admin_account_id, exc.seconds)
+        _BULK_INVITE_TARGET_ENTITY_CACHE[cache_key] = result
+        return result
+    except Exception as exc:
+        return {"ok": False, "message": f"授权账号 {admin_account_id} 无法解析目标: {exc}"}
+    result = {"ok": True, "group_entity": group_entity}
+    _BULK_INVITE_TARGET_ENTITY_CACHE[cache_key] = result
+    return result
+
+
 async def _set_bulk_invite_admins(
     admin_account_id: int,
     group_link: str,
     target_account_ids: list[int],
+    group_entity: object | None = None,
     *,
     interval_seconds: int,
     allow_add_admins: bool = False,
+    protected_account_ids: list[int] | None = None,
 ) -> dict:
     from telethon.errors import FloodWaitError
     from telethon.tl.functions.channels import GetParticipantRequest
     from telethon.tl.functions.channels import EditAdminRequest
+    from telethon.tl.types import ChannelParticipantsAdmins
     from telethon.tl.types import ChatAdminRights
+
+    def is_admin_limit_error(exc: Exception) -> bool:
+        text = f"{type(exc).__name__} {exc}".lower()
+        return "too many admins" in text or "admins_too_much" in text or "admin" in text and "too much" in text
+
+    def normalize_phone_key(value: object) -> str:
+        return re.sub(r"\D+", "", str(value or ""))
 
     def has_admin_rights(participant_result, *, require_add_admins: bool) -> tuple[bool, str]:
         participant = getattr(participant_result, "participant", participant_result)
@@ -12036,14 +12095,96 @@ async def _set_bulk_invite_admins(
                 pass
         raise ValueError(f"主控账号无法解析执行账号 {target_id} 的用户实体，请确认该账号已加入目标且主控可见")
 
+    def is_low_risk_invite_admin(participant) -> bool:
+        rights = getattr(participant, "admin_rights", None)
+        if rights is None:
+            return False
+        if not bool(getattr(rights, "invite_users", False)):
+            return False
+        high_risk_flags = (
+            "add_admins",
+            "ban_users",
+            "delete_messages",
+            "change_info",
+            "pin_messages",
+            "post_messages",
+            "edit_messages",
+            "manage_call",
+            "anonymous",
+            "manage_topics",
+        )
+        return not any(bool(getattr(rights, flag, False)) for flag in high_risk_flags)
+
+    def stale_invite_admin_priority(user, participant) -> int:
+        if type(participant).__name__ == "ChannelParticipantCreator":
+            return 0
+        if not is_low_risk_invite_admin(participant):
+            return 0
+        rank = str(getattr(participant, "rank", "") or "").strip()
+        if rank == "邀请助手":
+            return 2
+        return 0
+
+    async def cleanup_stale_invite_admins_for_retry(protected_user_ids: set[int], *, limit: int = 1) -> dict:
+        empty_rights = ChatAdminRights(
+            invite_users=False,
+            add_admins=False,
+            change_info=False,
+            post_messages=False,
+            edit_messages=False,
+            delete_messages=False,
+            ban_users=False,
+            pin_messages=False,
+            manage_call=False,
+        )
+        cleaned: list[dict] = []
+        skipped: list[dict] = []
+        try:
+            candidates: list[tuple[int, object, object]] = []
+            async for user in admin_client.iter_participants(group_entity, filter=ChannelParticipantsAdmins):
+                user_id = int(getattr(user, "id", 0) or 0)
+                if not user_id:
+                    continue
+                participant = getattr(user, "participant", None)
+                phone_key = normalize_phone_key(getattr(user, "phone", ""))
+                if user_id in protected_user_ids or (phone_key and phone_key in protected_account_phone_keys):
+                    skipped.append({"user_id": user_id, "reason": "protected"})
+                    continue
+                priority = stale_invite_admin_priority(user, participant) if participant is not None else 0
+                if priority <= 0:
+                    skipped.append({"user_id": user_id, "reason": "not_stale_invite_admin"})
+                    continue
+                candidates.append((priority, user, participant))
+            candidates.sort(key=lambda item: item[0], reverse=True)
+            for _, user, participant in candidates:
+                user_id = int(getattr(user, "id", 0) or 0)
+                await admin_client(EditAdminRequest(channel=group_entity, user_id=user, admin_rights=empty_rights, rank=""))
+                cleaned.append({
+                    "user_id": user_id,
+                    "username": str(getattr(user, "username", "") or ""),
+                    "rank": str(getattr(participant, "rank", "") or ""),
+                })
+                if len(cleaned) >= max(1, int(limit or 1)):
+                    break
+            return {"ok": bool(cleaned), "cleaned_count": len(cleaned), "cleaned": cleaned, "skipped": skipped}
+        except Exception as exc:
+            return {"ok": False, "cleaned_count": len(cleaned), "cleaned": cleaned, "skipped": skipped, "message": str(exc).strip() or type(exc).__name__}
+
     admin_client = TELEGRAM_CLIENTS.get(admin_account_id)
     if not admin_client or not admin_client.is_connected():
         return {"ok": False, "admin_account_id": admin_account_id, "message": f"授权账号 {admin_account_id} 未连接", "success_count": 0, "failed_count": len(target_account_ids), "results": []}
 
-    try:
-        group_entity = await admin_client.get_entity(group_link)
-    except Exception as exc:
-        return {"ok": False, "admin_account_id": admin_account_id, "message": f"授权账号 {admin_account_id} 无法解析目标: {exc}", "success_count": 0, "failed_count": len(target_account_ids), "results": []}
+    if group_entity is None:
+        target_result = await _resolve_bulk_invite_target_entity(0, admin_account_id, group_link, admin_client)
+        if not target_result.get("ok"):
+            return {
+                **target_result,
+                "admin_account_id": admin_account_id,
+                "success_count": 0,
+                "failed_count": len(target_account_ids),
+                "results": [],
+            }
+        group_entity = target_result.get("group_entity")
 
     rights = ChatAdminRights(
         invite_users=True,
@@ -12059,6 +12200,47 @@ async def _set_bulk_invite_admins(
     success_count = 0
     failed_count = 0
     results: list[dict] = []
+    protected_admin_user_ids: set[int] = set()
+    protected_account_phone_keys: set[str] = set()
+    protected_account_id_set = {int(admin_account_id or 0)}
+    protected_account_id_set.update(int(item or 0) for item in (protected_account_ids or []))
+    protected_account_id_set = {item for item in protected_account_id_set if item > 0}
+    if protected_account_id_set:
+        placeholders = ",".join("?" for _ in protected_account_id_set)
+        try:
+            async with aiosqlite.connect(DB_PATH) as db:
+                cursor = await db.execute(
+                    f"SELECT phone FROM accounts WHERE id IN ({placeholders})",
+                    tuple(protected_account_id_set),
+                )
+                rows = await cursor.fetchall()
+                await cursor.close()
+            protected_account_phone_keys = {
+                phone_key
+                for row in rows
+                for phone_key in [normalize_phone_key(row[0])]
+                if phone_key
+            }
+        except Exception:
+            protected_account_phone_keys = set()
+    try:
+        admin_me = await admin_client.get_me()
+        admin_me_id = int(getattr(admin_me, "id", 0) or 0)
+        if admin_me_id:
+            protected_admin_user_ids.add(admin_me_id)
+    except Exception:
+        pass
+    for protected_account_id in protected_account_ids or []:
+        protected_client = TELEGRAM_CLIENTS.get(int(protected_account_id or 0))
+        if not protected_client or not protected_client.is_connected():
+            continue
+        try:
+            protected_me = await protected_client.get_me()
+            protected_user_id = int(getattr(protected_me, "id", 0) or 0)
+            if protected_user_id:
+                protected_admin_user_ids.add(protected_user_id)
+        except Exception:
+            continue
     for target_id in target_account_ids:
         target_client = TELEGRAM_CLIENTS.get(target_id)
         if not target_client or not target_client.is_connected():
@@ -12066,8 +12248,11 @@ async def _set_bulk_invite_admins(
             results.append({"account_id": target_id, "status": "failed", "message": "执行账号未连接"})
             continue
         try:
+            target_me = await target_client.get_me()
+            target_user_id = int(getattr(target_me, "id", 0) or 0)
             target_user = await resolve_target_user_for_admin(target_client, int(target_id))
             was_admin = False
+            auto_cleanup_result = None
             try:
                 existing = await admin_client(GetParticipantRequest(channel=group_entity, participant=target_user))
                 existing_participant = getattr(existing, "participant", existing)
@@ -12075,13 +12260,33 @@ async def _set_bulk_invite_admins(
                 existing_has_rights, existing_message = has_admin_rights(existing, require_add_admins=allow_add_admins)
                 if existing_has_rights:
                     success_count += 1
+                    if target_user_id:
+                        protected_admin_user_ids.add(target_user_id)
                     results.append({"account_id": target_id, "status": "success", "message": existing_message, "temporary_admin": False})
                     await asyncio.sleep(max(1, interval_seconds))
                     continue
             except Exception:
                 was_admin = False
             if int(target_id) != int(admin_account_id):
-                await admin_client(EditAdminRequest(channel=group_entity, user_id=target_user, admin_rights=rights, rank="邀请助手"))
+                try:
+                    await admin_client(EditAdminRequest(channel=group_entity, user_id=target_user, admin_rights=rights, rank="邀请助手"))
+                except Exception as exc:
+                    if not is_admin_limit_error(exc):
+                        raise
+                    retry_protected_ids = set(protected_admin_user_ids)
+                    if target_user_id:
+                        retry_protected_ids.add(target_user_id)
+                    cleanup_result = await cleanup_stale_invite_admins_for_retry(retry_protected_ids, limit=1)
+                    if not cleanup_result.get("ok"):
+                        cleanup_message = str(cleanup_result.get("message") or "未找到可安全清理的历史邀请助手管理员")
+                        raise RuntimeError(f"管理员数量已满，自动清理历史邀请助手失败：{cleanup_message}") from exc
+                    auto_cleanup_result = cleanup_result
+                    try:
+                        await admin_client(EditAdminRequest(channel=group_entity, user_id=target_user, admin_rights=rights, rank="邀请助手"))
+                    except Exception as retry_exc:
+                        if is_admin_limit_error(retry_exc):
+                            raise RuntimeError(f"管理员数量已满，已自动清理 {cleanup_result.get('cleaned_count')} 个历史邀请助手后重试仍失败：{retry_exc}") from retry_exc
+                        raise
             verified = await admin_client(GetParticipantRequest(channel=group_entity, participant=target_user))
             has_rights, verify_message = has_admin_rights(verified, require_add_admins=allow_add_admins)
             if not has_rights:
@@ -12089,7 +12294,11 @@ async def _set_bulk_invite_admins(
                 results.append({"account_id": target_id, "status": "failed", "message": verify_message})
                 continue
             success_count += 1
-            results.append({"account_id": target_id, "status": "success", "message": verify_message, "temporary_admin": not was_admin})
+            if target_user_id:
+                protected_admin_user_ids.add(target_user_id)
+            if auto_cleanup_result:
+                verify_message = f"{verify_message}；管理员名额已满，已自动清理 {auto_cleanup_result.get('cleaned_count')} 个历史邀请助手后重试成功"
+            results.append({"account_id": target_id, "status": "success", "message": verify_message, "temporary_admin": not was_admin, "admin_cleanup": auto_cleanup_result or None})
         except FloodWaitError as exc:
             failed_count += 1
             results.append({"account_id": target_id, "status": "floodwait", "message": f"设置管理员限流，需等待 {exc.seconds} 秒"})
@@ -12317,22 +12526,49 @@ async def prepare_bulk_invite_accounts(task_id: int, account_ids: list[int] | No
     admin_result = {"success_count": 0, "failed_count": 0, "results": []}
     invite_result = {"success_count": 0, "skipped_count": 0, "failed_count": 0, "results": []}
 
+    async def get_admin_group_entity(admin_account_id: int) -> dict:
+        admin_client = TELEGRAM_CLIENTS.get(int(admin_account_id or 0))
+        if not admin_client or not admin_client.is_connected():
+            return {"ok": True, "group_entity": None}
+        return await _resolve_bulk_invite_target_entity(task_id, int(admin_account_id), group_link, admin_client)
+
+    def prepare_target_resolve_failure(result: dict) -> dict:
+        return {
+            **result,
+            "strategy": strategy,
+            "joined_count": int(join_result.get("success_count") or 0) + int(join_result.get("skipped_count") or 0) + int(invite_result.get("success_count") or 0) + int(invite_result.get("skipped_count") or 0),
+            "admin_set_count": int(admin_result.get("success_count") or 0),
+            "failed_count": len(account_ids),
+            "join_result": join_result,
+            "invite_result": invite_result,
+            "admin_result": admin_result,
+        }
+
     if strategy == "auto_join_admin":
         join_result = await _join_bulk_invite_accounts(group_link, account_ids, join_interval)
-        admin_result = await _set_bulk_invite_admins(creator_account_id, group_link, account_ids, interval_seconds=admin_interval)
+        creator_target_result = await get_admin_group_entity(creator_account_id)
+        if not creator_target_result.get("ok"):
+            return prepare_target_resolve_failure(creator_target_result)
+        admin_result = await _set_bulk_invite_admins(creator_account_id, group_link, account_ids, group_entity=creator_target_result.get("group_entity"), interval_seconds=admin_interval, protected_account_ids=task_account_ids)
     elif strategy == "rotating_invite":
         bootstrap_ids = account_ids[: max(1, bootstrap_count)]
         remaining_ids = account_ids[len(bootstrap_ids):]
         join_result = await _join_bulk_invite_accounts(group_link, bootstrap_ids, join_interval)
         invite_result = await _invite_bulk_invite_accounts_round_robin(group_link, [creator_account_id, *bootstrap_ids], remaining_ids, join_interval)
-        admin_result = await _set_bulk_invite_admins(creator_account_id, group_link, account_ids, interval_seconds=admin_interval)
+        creator_target_result = await get_admin_group_entity(creator_account_id)
+        if not creator_target_result.get("ok"):
+            return prepare_target_resolve_failure(creator_target_result)
+        admin_result = await _set_bulk_invite_admins(creator_account_id, group_link, account_ids, group_entity=creator_target_result.get("group_entity"), interval_seconds=admin_interval, protected_account_ids=task_account_ids)
     elif strategy == "hierarchical_admin":
         bootstrap_count = _resolve_bulk_invite_bootstrap_admin_count(len(task_account_ids))
         global_bootstrap_ids = task_account_ids[: max(1, bootstrap_count)]
         bootstrap_ids = [item for item in account_ids if item in set(global_bootstrap_ids)]
         remaining_ids = [item for item in account_ids if item not in set(global_bootstrap_ids)]
         join_result = await _join_bulk_invite_accounts(group_link, account_ids, join_interval)
-        deputy_result = await _set_bulk_invite_admins(creator_account_id, group_link, bootstrap_ids, interval_seconds=admin_interval, allow_add_admins=True)
+        creator_target_result = await get_admin_group_entity(creator_account_id)
+        if not creator_target_result.get("ok"):
+            return prepare_target_resolve_failure(creator_target_result)
+        deputy_result = await _set_bulk_invite_admins(creator_account_id, group_link, bootstrap_ids, group_entity=creator_target_result.get("group_entity"), interval_seconds=admin_interval, allow_add_admins=True, protected_account_ids=task_account_ids)
         admin_results = [deputy_result]
         verified_deputy_ids = [
             int(item.get("account_id") or 0)
@@ -12341,14 +12577,17 @@ async def prepare_bulk_invite_accounts(task_id: int, account_ids: list[int] | No
         ]
         if remaining_ids:
             if not verified_deputy_ids:
-                admin_results.append(await _set_bulk_invite_admins(creator_account_id, group_link, remaining_ids, interval_seconds=admin_interval))
+                admin_results.append(await _set_bulk_invite_admins(creator_account_id, group_link, remaining_ids, group_entity=creator_target_result.get("group_entity"), interval_seconds=admin_interval, protected_account_ids=task_account_ids))
             else:
                 chunks = [[] for _ in verified_deputy_ids]
                 for index, account_id in enumerate(remaining_ids):
                     chunks[index % len(verified_deputy_ids)].append(account_id)
                 for deputy_id, chunk in zip(verified_deputy_ids, chunks):
                     if chunk:
-                        admin_results.append(await _set_bulk_invite_admins(deputy_id, group_link, chunk, interval_seconds=admin_interval))
+                        deputy_target_result = await get_admin_group_entity(deputy_id)
+                        if not deputy_target_result.get("ok"):
+                            return prepare_target_resolve_failure(deputy_target_result)
+                        admin_results.append(await _set_bulk_invite_admins(deputy_id, group_link, chunk, group_entity=deputy_target_result.get("group_entity"), interval_seconds=admin_interval, protected_account_ids=task_account_ids))
         admin_result = {
             "success_count": sum(int(item.get("success_count") or 0) for item in admin_results),
             "failed_count": sum(int(item.get("failed_count") or 0) for item in admin_results),
