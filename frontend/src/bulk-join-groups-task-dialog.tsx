@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
   Dialog,
@@ -86,6 +86,7 @@ function parseLinks(text: string): string[] {
 }
 
 export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroups, editingTask, saving, starting, statusChanging, onClose, onSave, onSetStatus }: Props) {
+  const dialogSurfaceRef = useRef<HTMLDivElement | null>(null);
   const [drawerOpen, setDrawerOpen] = useState<DrawerKind>(null);
   const [draft, setDraft] = useState<BulkJoinGroupsTaskPayload>({ ...DEFAULT_PAYLOAD });
   const [importText, setImportText] = useState("");
@@ -272,7 +273,7 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
 
   return (
     <Dialog open={open} onOpenChange={(_, data) => !data.open && onClose()}>
-      <DialogSurface className="group-message-dialog-surface bulk-join-dialog-surface">
+      <DialogSurface ref={dialogSurfaceRef} className="group-message-dialog-surface bulk-join-dialog-surface">
         <DialogBody>
           <DialogTitle>{editingTask?.id ? "编辑批量加群任务" : "新建批量加群任务"}</DialogTitle>
           <DialogContent className="group-message-dialog-content">
@@ -336,6 +337,7 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
         <OverlayDrawer
           className="bulk-join-fluent-drawer bulk-join-groups-drawer"
           modalType="modal"
+          mountNode={dialogSurfaceRef.current}
           open={drawerOpen === "groups"}
           position="start"
           size="medium"
@@ -387,6 +389,7 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
         <OverlayDrawer
           className="bulk-join-fluent-drawer bulk-join-import-drawer"
           modalType="modal"
+          mountNode={dialogSurfaceRef.current}
           open={drawerOpen === "import"}
           position="start"
           size="medium"

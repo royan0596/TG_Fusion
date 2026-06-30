@@ -108,11 +108,14 @@ const ACCOUNT_STATUS_FILTER_OPTIONS = [
 
 ### Fluent 弹窗内抽屉优先使用内置组件
 
-任务弹窗内需要从侧边滑出的选择器、导入面板或临时工作区时，优先使用 Fluent UI 已提供的 Drawer 组件，例如 `OverlayDrawer`、`DrawerHeader`、`DrawerHeaderTitle`、`DrawerBody`、`DrawerFooter`。不要为单个任务弹窗重新手写 `div` backdrop、panel 和 slide animation，除非 Fluent 组件无法满足明确需求。
+任务弹窗内需要从侧边滑出的选择器、导入面板或临时工作区时，优先使用 Fluent UI 已提供的 Drawer 组件，例如 `OverlayDrawer`、`InlineDrawer`、`DrawerHeader`、`DrawerHeaderTitle`、`DrawerBody`、`DrawerFooter`。不要为单个任务弹窗重新手写 `div` backdrop、panel 和 slide animation，除非 Fluent 组件无法满足明确需求。
+
+如果抽屉语义上属于某个 `DialogSurface`，必须让抽屉视觉范围受该弹窗约束。不要只把 `OverlayDrawer` 写在 `DialogSurface` 的 JSX 子树里就假定它会在弹窗内弹出；overlay 组件可能通过 portal 挂到页面 overlay 层。可行做法是给 `DialogSurface` 绑定 ref，并把该节点传给 `OverlayDrawer.mountNode`，或改用适合父容器布局的 `InlineDrawer`。
 
 ```tsx
 <OverlayDrawer
   className="task-drawer"
+  mountNode={dialogSurfaceRef.current}
   modalType="modal"
   onOpenChange={(_, data) => setDrawerOpen(data.open)}
   open={drawerOpen}
