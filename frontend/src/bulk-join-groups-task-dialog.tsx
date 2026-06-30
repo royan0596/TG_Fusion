@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Button,
   Dialog,
@@ -12,9 +12,9 @@ import {
   DrawerHeader,
   DrawerHeaderTitle,
   Dropdown,
+  InlineDrawer,
   Input,
   Option,
-  OverlayDrawer,
   Select,
   Textarea,
 } from "@fluentui/react-components";
@@ -86,7 +86,6 @@ function parseLinks(text: string): string[] {
 }
 
 export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroups, editingTask, saving, starting, statusChanging, onClose, onSave, onSetStatus }: Props) {
-  const dialogSurfaceRef = useRef<HTMLDivElement | null>(null);
   const [drawerOpen, setDrawerOpen] = useState<DrawerKind>(null);
   const [draft, setDraft] = useState<BulkJoinGroupsTaskPayload>({ ...DEFAULT_PAYLOAD });
   const [importText, setImportText] = useState("");
@@ -273,11 +272,84 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
 
   return (
     <Dialog open={open} onOpenChange={(_, data) => !data.open && onClose()}>
-      <DialogSurface ref={dialogSurfaceRef} className="group-message-dialog-surface bulk-join-dialog-surface">
+      <DialogSurface className="group-message-dialog-surface bulk-join-dialog-surface">
         <DialogBody>
           <DialogTitle>{editingTask?.id ? "编辑批量加群任务" : "新建批量加群任务"}</DialogTitle>
           <DialogContent className="group-message-dialog-content">
-            <div className="gmt-scroll-body bulk-join-single-page">
+            <div className={`bulk-join-dialog-layout${drawerOpen ? " has-drawer" : ""}`}>
+              <InlineDrawer
+                className="bulk-join-fluent-drawer bulk-join-groups-drawer"
+                open={drawerOpen === "groups"}
+                position="start"
+                size="medium"
+              >
+                <DrawerHeader className="bulk-join-drawer-head">
+                  <DrawerHeaderTitle action={<Button appearance="subtle" onClick={() => setDrawerOpen(null)}>关闭</Button>}>
+                    选择群组
+                  </DrawerHeaderTitle>
+                  <div className="bulk-join-drawer-subtitle">
+                    <span className="bulk-join-pane-count">{resourcePageLabel}</span>
+                  </div>
+                </DrawerHeader>
+                <DrawerBody className="bulk-join-drawer-body">
+                  <div className="bulk-join-library-tools">
+                    <Input placeholder="搜索群名或链接" value={resourceSearch} onChange={(_, data) => setResourceSearch(data.value)} />
+                    <Select value={resourceCategoryFilter} onChange={(_, data) => setResourceCategoryFilter(data.value)} aria-label="群库分类筛选">
+                      <option value="">全部分类</option>
+                      {resourceCategories.map((category) => <option key={category.id} value={String(category.id)}>{category.name}</option>)}
+                    </Select>
+                    <Button size="small" disabled={!availableResources.length} onClick={addAvailableResources}>添加当前结果</Button>
+                  </div>
+                  <div className="bulk-join-resource-list" aria-busy={resourcesLoading}>
+                    {resourcesLoading && <div className="bulk-join-empty-state">正在加载群库资源…</div>}
+                    {!resourcesLoading && !availableResources.length && <div className="bulk-join-empty-state">没有可选群资源。可以调整搜索/分类，翻页查看其它结果，或点击“导入群链接”添加外部链接。</div>}
+                    {!resourcesLoading && availableResources.map((resource) => {
+                      const title = resource.title || resource.display_link || resource.link;
+                      return <div key={resource.id} className="bulk-join-resource-card" onClick={() => addResourceTarget(resource)}>
+                        <span className="bulk-join-resource-main">
+                          <span className="bulk-join-resource-title" title={title}>{title}</span>
+                          <span className="bulk-join-resource-link" title={resource.display_link || resource.link}>{resource.display_link || resource.link}</span>
+                        </span>
+                        <span className="bulk-join-resource-meta">{resourceMeta(resource)}</span>
+                        <Button size="small" onClick={(event) => { event.stopPropagation(); addResourceTarget(resource); }}>添加</Button>
+                      </div>;
+                    })}
+                  </div>
+                  <div className="bulk-join-library-pagination">
+                    <Button size="small" disabled={resourcesLoading || resourcePage <= 1} onClick={() => setResourcePage((page) => Math.max(1, page - 1))}>上一页</Button>
+                    <span>{resourcePageLabel}</span>
+                    <Button size="small" disabled={resourcesLoading || resourcePage >= totalResourcePages} onClick={() => setResourcePage((page) => Math.min(totalResourcePages, page + 1))}>下一页</Button>
+                  </div>
+                </DrawerBody>
+                <DrawerFooter className="bulk-join-drawer-footer">
+                  <Button onClick={() => setDrawerOpen(null)}>关闭</Button>
+                </DrawerFooter>
+              </InlineDrawer>
+
+              <InlineDrawer
+                className="bulk-join-fluent-drawer bulk-join-import-drawer"
+                open={drawerOpen === "import"}
+                position="start"
+                size="medium"
+              >
+                <DrawerHeader className="bulk-join-drawer-head">
+                  <DrawerHeaderTitle action={<Button appearance="subtle" onClick={() => setDrawerOpen(null)}>关闭</Button>}>
+                    导入群链接
+                  </DrawerHeaderTitle>
+                </DrawerHeader>
+                <DrawerBody className="bulk-join-import-dialog-body bulk-join-drawer-body">
+                  <p>粘贴 t.me 链接、公开用户名或 CSV 文本。系统会自动去重，未命中群库的链接会在保存时写入群资源库。</p>
+                  <Textarea className="bulk-join-import-textarea" placeholder="例如：&#10;https://t.me/example_group&#10;@another_group" value={importText} onChange={(_, data) => setImportText(data.value)} />
+                  <span className="bulk-join-import-helper">{parsedImportLinks.length ? `识别到 ${parsedImportLinks.length} 条链接` : "每行一个链接，支持逗号、空格或换行分隔"}</span>
+                </DrawerBody>
+                <DrawerFooter className="bulk-join-drawer-footer">
+                  <Button onClick={() => setDrawerOpen(null)}>取消</Button>
+                  <Button appearance="secondary" disabled={!importText} onClick={() => setImportText("")}>清空</Button>
+                  <Button appearance="primary" disabled={!parsedImportLinks.length} onClick={importParsedLinks}>导入</Button>
+                </DrawerFooter>
+              </InlineDrawer>
+
+              <div className="gmt-scroll-body bulk-join-single-page">
               <div className="bulk-join-form-grid">
                 <label className="gmt-field"><span className="task-field-label">任务名称 *</span><Input value={draft.name} onChange={(_, data) => updateDraft({ name: data.value })} /></label>
                 <label className="gmt-field"><span className="task-field-label">每群目标账号数</span><Input type="number" value={String(draft.target_accounts_per_group)} onChange={(_, data) => updateDraft({ target_accounts_per_group: Math.max(1, Number(data.value) || 1) })} /></label>
@@ -325,6 +397,7 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
                   <Button size="small" disabled={safeSelectedTargetPage >= totalSelectedTargetPages} onClick={() => setSelectedTargetPage((page) => Math.min(totalSelectedTargetPages, page + 1))}>下一页</Button>
                 </div>}
               </section>
+              </div>
             </div>
           </DialogContent>
           <DialogActions>
@@ -333,84 +406,6 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
             <Button appearance="primary" onClick={() => void handleToggleStatus()} disabled={busy}>{draft.status === "running" ? "停止" : "启动"}</Button>
           </DialogActions>
         </DialogBody>
-
-        <OverlayDrawer
-          className="bulk-join-fluent-drawer bulk-join-groups-drawer"
-          modalType="modal"
-          mountNode={dialogSurfaceRef.current}
-          open={drawerOpen === "groups"}
-          position="start"
-          size="medium"
-          onOpenChange={(_, data) => !data.open && setDrawerOpen(null)}
-        >
-          <DrawerHeader className="bulk-join-drawer-head">
-            <DrawerHeaderTitle action={<Button appearance="subtle" onClick={() => setDrawerOpen(null)}>关闭</Button>}>
-              选择群组
-            </DrawerHeaderTitle>
-            <div className="bulk-join-drawer-subtitle">
-              <span className="bulk-join-pane-count">{resourcePageLabel}</span>
-            </div>
-          </DrawerHeader>
-          <DrawerBody className="bulk-join-drawer-body">
-              <div className="bulk-join-library-tools">
-                <Input placeholder="搜索群名或链接" value={resourceSearch} onChange={(_, data) => setResourceSearch(data.value)} />
-                <Select value={resourceCategoryFilter} onChange={(_, data) => setResourceCategoryFilter(data.value)} aria-label="群库分类筛选">
-                  <option value="">全部分类</option>
-                  {resourceCategories.map((category) => <option key={category.id} value={String(category.id)}>{category.name}</option>)}
-                </Select>
-                <Button size="small" disabled={!availableResources.length} onClick={addAvailableResources}>添加当前结果</Button>
-              </div>
-              <div className="bulk-join-resource-list" aria-busy={resourcesLoading}>
-                {resourcesLoading && <div className="bulk-join-empty-state">正在加载群库资源…</div>}
-                {!resourcesLoading && !availableResources.length && <div className="bulk-join-empty-state">没有可选群资源。可以调整搜索/分类，翻页查看其它结果，或点击“导入群链接”添加外部链接。</div>}
-                {!resourcesLoading && availableResources.map((resource) => {
-                  const title = resource.title || resource.display_link || resource.link;
-                  return <div key={resource.id} className="bulk-join-resource-card" onClick={() => addResourceTarget(resource)}>
-                    <span className="bulk-join-resource-main">
-                      <span className="bulk-join-resource-title" title={title}>{title}</span>
-                      <span className="bulk-join-resource-link" title={resource.display_link || resource.link}>{resource.display_link || resource.link}</span>
-                    </span>
-                    <span className="bulk-join-resource-meta">{resourceMeta(resource)}</span>
-                    <Button size="small" onClick={(event) => { event.stopPropagation(); addResourceTarget(resource); }}>添加</Button>
-                  </div>;
-                })}
-              </div>
-              <div className="bulk-join-library-pagination">
-                <Button size="small" disabled={resourcesLoading || resourcePage <= 1} onClick={() => setResourcePage((page) => Math.max(1, page - 1))}>上一页</Button>
-                <span>{resourcePageLabel}</span>
-                <Button size="small" disabled={resourcesLoading || resourcePage >= totalResourcePages} onClick={() => setResourcePage((page) => Math.min(totalResourcePages, page + 1))}>下一页</Button>
-              </div>
-          </DrawerBody>
-          <DrawerFooter className="bulk-join-drawer-footer">
-            <Button onClick={() => setDrawerOpen(null)}>关闭</Button>
-          </DrawerFooter>
-        </OverlayDrawer>
-
-        <OverlayDrawer
-          className="bulk-join-fluent-drawer bulk-join-import-drawer"
-          modalType="modal"
-          mountNode={dialogSurfaceRef.current}
-          open={drawerOpen === "import"}
-          position="start"
-          size="medium"
-          onOpenChange={(_, data) => !data.open && setDrawerOpen(null)}
-        >
-          <DrawerHeader className="bulk-join-drawer-head">
-            <DrawerHeaderTitle action={<Button appearance="subtle" onClick={() => setDrawerOpen(null)}>关闭</Button>}>
-              导入群链接
-            </DrawerHeaderTitle>
-          </DrawerHeader>
-          <DrawerBody className="bulk-join-import-dialog-body bulk-join-drawer-body">
-            <p>粘贴 t.me 链接、公开用户名或 CSV 文本。系统会自动去重，未命中群库的链接会在保存时写入群资源库。</p>
-            <Textarea className="bulk-join-import-textarea" placeholder="例如：&#10;https://t.me/example_group&#10;@another_group" value={importText} onChange={(_, data) => setImportText(data.value)} />
-            <span className="bulk-join-import-helper">{parsedImportLinks.length ? `识别到 ${parsedImportLinks.length} 条链接` : "每行一个链接，支持逗号、空格或换行分隔"}</span>
-          </DrawerBody>
-          <DrawerFooter className="bulk-join-drawer-footer">
-            <Button onClick={() => setDrawerOpen(null)}>取消</Button>
-            <Button appearance="secondary" disabled={!importText} onClick={() => setImportText("")}>清空</Button>
-            <Button appearance="primary" disabled={!parsedImportLinks.length} onClick={importParsedLinks}>导入</Button>
-          </DrawerFooter>
-        </OverlayDrawer>
       </DialogSurface>
     </Dialog>
   );

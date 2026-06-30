@@ -8,6 +8,24 @@
   overflow: hidden;
 }
 
+.bulk-join-dialog-surface .group-message-dialog-content {
+  overflow: hidden;
+}
+
+.bulk-join-dialog-layout {
+  display: flex;
+  align-items: stretch;
+  gap: 12px;
+  min-height: 0;
+  height: min(620px, calc(100vh - 240px));
+  max-height: calc(100vh - 240px);
+}
+
+.bulk-join-dialog-layout > .gmt-scroll-body {
+  flex: 1 1 auto;
+  width: 0;
+}
+
 .bulk-join-single-page {
   display: grid;
   gap: 12px;
@@ -73,15 +91,21 @@
 }
 
 .bulk-join-fluent-drawer {
-  max-width: 88vw;
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: min(88vw, 100%);
+  height: auto;
+  max-height: 100%;
+  overflow: hidden;
+  box-sizing: border-box;
 }
 
 .bulk-join-groups-drawer {
-  width: min(620px, 88vw);
+  width: min(620px, 52vw);
 }
 
 .bulk-join-import-drawer {
-  width: min(520px, 88vw);
+  width: min(520px, 48vw);
 }
 
 .bulk-join-drawer-head {
@@ -452,11 +476,20 @@
     justify-content: flex-start;
   }
 
+  .bulk-join-dialog-layout {
+    height: min(680px, calc(100vh - 220px));
+    max-height: calc(100vh - 220px);
+  }
+
+  .bulk-join-dialog-layout.has-drawer > .gmt-scroll-body {
+    display: none;
+  }
+
   .bulk-join-fluent-drawer,
   .bulk-join-groups-drawer,
   .bulk-join-import-drawer {
-    width: min(100%, 92vw);
-    max-width: 92vw;
+    width: 100%;
+    max-width: 100%;
   }
 
   .bulk-join-targets-layout,
