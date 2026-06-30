@@ -1,0 +1,414 @@
+import { useEffect, useMemo, useState } from "react";
+import {
+  Button,
+  Dialog,
+  DialogActions,
+  DialogBody,
+  DialogContent,
+  DialogSurface,
+  DialogTitle,
+  DrawerBody,
+  DrawerFooter,
+  DrawerHeader,
+  DrawerHeaderTitle,
+  Dropdown,
+  Input,
+  Option,
+  OverlayDrawer,
+  Select,
+  Textarea,
+} from "@fluentui/react-components";
+import "./bulk-join-groups-task-dialog.css";
+
+type Account = { id: number; group_id: number | null; phone: string; display_name: string; group_name: string; status?: string };
+type AccountGroup = { id: number; name: string };
+type TgResource = { id: number; link: string; display_link?: string; title?: string; kind?: string; member_count?: number; category?: string; category_name?: string; availability?: string };
+type TgResourceCategory = { id: number; name: string };
+type TargetRow = { id?: number; tg_resource_id?: number; group_link: string; display_link?: string; group_name?: string; status?: string; success_count?: number; target_count?: number; error_message?: string };
+type DrawerKind = "groups" | "import" | null;
+
+const RESOURCE_PAGE_SIZE = 20;
+const SELECTED_TARGET_PAGE_SIZE = 20;
+
+export type BulkJoinGroupsTaskPayload = {
+  id?: number;
+  name: string;
+  category: "bulk_join_groups";
+  behavior_mode: "bulk_join_groups";
+  description: string;
+  target_accounts_per_group: number;
+  targets: TargetRow[];
+  group_links: string[];
+  account_group_ids: number[];
+  account_ids: number[];
+  join_interval_seconds: number;
+  max_concurrent_accounts: number;
+  enable_account_rotation: boolean;
+  account_cooldown_hours: number;
+  rotation_check_interval_seconds: number;
+  status: string;
+};
+
+type Props = {
+  open: boolean;
+  apiBase: string;
+  accounts: Account[];
+  accountGroups: AccountGroup[];
+  editingTask?: Partial<BulkJoinGroupsTaskPayload> | null;
+  saving?: boolean;
+  starting?: boolean;
+  statusChanging?: boolean;
+  onClose: () => void;
+  onSave: (payload: BulkJoinGroupsTaskPayload, nextStatus: "draft" | "running") => Promise<{ ok: boolean; id?: number }>;
+  onSetStatus?: (taskId: number, status: "running" | "stopped") => Promise<void>;
+};
+
+const DEFAULT_PAYLOAD: Omit<BulkJoinGroupsTaskPayload, "id"> = {
+  name: "",
+  category: "bulk_join_groups",
+  behavior_mode: "bulk_join_groups",
+  description: "",
+  target_accounts_per_group: 3,
+  targets: [],
+  group_links: [],
+  account_group_ids: [],
+  account_ids: [],
+  join_interval_seconds: 60,
+  max_concurrent_accounts: 5,
+  enable_account_rotation: true,
+  account_cooldown_hours: 6,
+  rotation_check_interval_seconds: 1800,
+  status: "draft",
+};
+
+function parseLinks(text: string): string[] {
+  return Array.from(new Set(text.split(/[\n,，\s]+/).map((item) => item.trim()).filter(Boolean)));
+}
+
+export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroups, editingTask, saving, starting, statusChanging, onClose, onSave, onSetStatus }: Props) {
+  const [drawerOpen, setDrawerOpen] = useState<DrawerKind>(null);
+  const [draft, setDraft] = useState<BulkJoinGroupsTaskPayload>({ ...DEFAULT_PAYLOAD });
+  const [importText, setImportText] = useState("");
+  const [resources, setResources] = useState<TgResource[]>([]);
+  const [resourceCategories, setResourceCategories] = useState<TgResourceCategory[]>([]);
+  const [resourceSearch, setResourceSearch] = useState("");
+  const [resourceCategoryFilter, setResourceCategoryFilter] = useState("");
+  const [resourcePage, setResourcePage] = useState(1);
+  const [selectedTargetPage, setSelectedTargetPage] = useState(1);
+  const [resourceTotal, setResourceTotal] = useState(0);
+  const [resourcesLoading, setResourcesLoading] = useState(false);
+  const [progressTargets, setProgressTargets] = useState<TargetRow[]>([]);
+
+  useEffect(() => {
+    if (!open) return;
+    setDrawerOpen(null);
+    setDraft({ ...DEFAULT_PAYLOAD, ...editingTask, category: "bulk_join_groups", behavior_mode: "bulk_join_groups", targets: editingTask?.targets || [], group_links: editingTask?.group_links || [] });
+    setImportText("");
+    setResourceSearch("");
+    setResourceCategoryFilter("");
+    setResourcePage(1);
+    setSelectedTargetPage(1);
+    setProgressTargets([]);
+  }, [open, editingTask]);
+
+  useEffect(() => {
+    if (!open || drawerOpen !== "groups") return;
+    let cancelled = false;
+    void fetch(`${apiBase}/api/tg-resource-categories`).then((res) => res.json()).then((data) => {
+      if (!cancelled) setResourceCategories(data.items || []);
+    }).catch(() => {
+      if (!cancelled) setResourceCategories([]);
+    });
+    return () => { cancelled = true; };
+  }, [open, drawerOpen, apiBase]);
+
+  useEffect(() => {
+    if (!open || drawerOpen !== "groups") return;
+    setResourcePage(1);
+  }, [open, drawerOpen, resourceSearch, resourceCategoryFilter]);
+
+  useEffect(() => {
+    const totalPages = Math.max(1, Math.ceil(draft.targets.length / SELECTED_TARGET_PAGE_SIZE));
+    setSelectedTargetPage((page) => Math.min(page, totalPages));
+  }, [draft.targets.length]);
+
+  useEffect(() => {
+    if (!open || drawerOpen !== "groups") return;
+    const params = new URLSearchParams();
+    params.set("kind", "group");
+    if (resourceSearch.trim()) params.set("search", resourceSearch.trim());
+    if (resourceCategoryFilter) params.set("category_id", resourceCategoryFilter);
+    params.set("limit", String(RESOURCE_PAGE_SIZE));
+    params.set("offset", String(Math.max(0, resourcePage - 1) * RESOURCE_PAGE_SIZE));
+    let cancelled = false;
+    setResourcesLoading(true);
+    void fetch(`${apiBase}/api/tg-resources?${params}`).then((res) => res.json()).then((data) => {
+      if (!cancelled) {
+        setResources(data.items || []);
+        setResourceTotal(Number(data.total) || 0);
+      }
+    }).catch(() => {
+      if (!cancelled) {
+        setResources([]);
+        setResourceTotal(0);
+      }
+    }).finally(() => {
+      if (!cancelled) setResourcesLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [open, drawerOpen, resourceSearch, resourceCategoryFilter, resourcePage, apiBase]);
+
+  useEffect(() => {
+    if (!open || !editingTask?.id) return;
+    const load = () => fetch(`${apiBase}/api/tasks/bulk-join-groups/${editingTask.id}/progress`).then((res) => res.json()).then((data) => setProgressTargets(data.targets || [])).catch(() => setProgressTargets([]));
+    void load();
+    const timer = window.setInterval(() => void load(), 5000);
+    return () => window.clearInterval(timer);
+  }, [open, editingTask?.id, apiBase]);
+
+  const selectedAccountIds = useMemo(() => {
+    const ids = new Set(draft.account_ids);
+    for (const groupId of draft.account_group_ids) {
+      for (const account of accounts) if (account.group_id === groupId) ids.add(account.id);
+    }
+    return ids;
+  }, [accounts, draft.account_group_ids, draft.account_ids]);
+  const selectedGroupOptions = useMemo(() => draft.account_group_ids.map(String), [draft.account_group_ids]);
+  const selectedGroupSummary = useMemo(() => {
+    if (!draft.account_group_ids.length) return "请选择账号分组";
+    const selectedNames = accountGroups.filter((group) => draft.account_group_ids.includes(group.id)).map((group) => group.name);
+    return selectedNames.length <= 2 ? selectedNames.join("、") : `已选择 ${selectedNames.length} 个账号分组`;
+  }, [accountGroups, draft.account_group_ids]);
+
+  const updateDraft = (updates: Partial<BulkJoinGroupsTaskPayload>) => setDraft((current) => ({ ...current, ...updates }));
+  const normalizeTargetLink = (link?: string) => {
+    let value = (link || "").trim().toLowerCase().replace(/\/+$/, "");
+    value = value.replace(/^https?:\/\//, "").replace(/^www\./, "");
+    value = value.replace(/^(t\.me|telegram\.me)\//, "");
+    value = value.replace(/^@/, "");
+    return value;
+  };
+  const targetKey = (target: TargetRow) => target.tg_resource_id ? `r:${target.tg_resource_id}` : `l:${normalizeTargetLink(target.group_link)}`;
+  const selectedResourceIds = useMemo(() => new Set(draft.targets.map((target) => target.tg_resource_id).filter((id): id is number => typeof id === "number")), [draft.targets]);
+  const selectedTargetLinks = useMemo(() => new Set(draft.targets.flatMap((target) => [target.group_link, target.display_link].map(normalizeTargetLink)).filter(Boolean)), [draft.targets]);
+  const availableResources = useMemo(() => resources.filter((resource) => {
+    if (selectedResourceIds.has(resource.id)) return false;
+    return ![resource.link, resource.display_link].map(normalizeTargetLink).some((link) => link && selectedTargetLinks.has(link));
+  }), [resources, selectedResourceIds, selectedTargetLinks]);
+  const totalResourcePages = Math.max(1, Math.ceil(resourceTotal / RESOURCE_PAGE_SIZE));
+  const resourcePageLabel = resourcesLoading ? "加载中" : `第 ${Math.min(resourcePage, totalResourcePages)}/${totalResourcePages} 页 · 共 ${resourceTotal} 个筛选结果 · 本页 ${availableResources.length} 个未选`;
+  const totalSelectedTargetPages = Math.max(1, Math.ceil(draft.targets.length / SELECTED_TARGET_PAGE_SIZE));
+  const safeSelectedTargetPage = Math.min(selectedTargetPage, totalSelectedTargetPages);
+  const selectedTargetPageStart = (safeSelectedTargetPage - 1) * SELECTED_TARGET_PAGE_SIZE;
+  const pagedSelectedTargets = draft.targets.slice(selectedTargetPageStart, selectedTargetPageStart + SELECTED_TARGET_PAGE_SIZE);
+  const selectedTargetPageLabel = `第 ${safeSelectedTargetPage}/${totalSelectedTargetPages} 页 · 共 ${draft.targets.length} 个已选`;
+  const selectedTargetCountLabel = draft.targets.length > SELECTED_TARGET_PAGE_SIZE ? selectedTargetPageLabel : `${draft.targets.length} 个已选`;
+  const parsedImportLinks = useMemo(() => parseLinks(importText), [importText]);
+  const addTargets = (targets: TargetRow[]) => {
+    setDraft((current) => {
+      const existing = new Set(current.targets.map(targetKey));
+      const next = [...current.targets];
+      for (const target of targets) {
+        if (!target.group_link || existing.has(targetKey(target))) continue;
+        existing.add(targetKey(target));
+        next.push(target);
+      }
+      return { ...current, targets: next, group_links: next.map((item) => item.group_link) };
+    });
+  };
+  const removeTargetsByKey = (keys: Set<string>) => {
+    setDraft((current) => {
+      const next = current.targets.filter((item) => !keys.has(targetKey(item)));
+      return { ...current, targets: next, group_links: next.map((item) => item.group_link) };
+    });
+  };
+  const clearSelectedTargets = () => {
+    setDraft((current) => ({ ...current, targets: [], group_links: [] }));
+    setSelectedTargetPage(1);
+  };
+  const addResourceTarget = (resource: TgResource) => addTargets([{ tg_resource_id: resource.id, group_link: resource.link, display_link: resource.display_link || resource.link, group_name: resource.title || "" }]);
+  const addAvailableResources = () => addTargets(availableResources.map((resource) => ({ tg_resource_id: resource.id, group_link: resource.link, display_link: resource.display_link || resource.link, group_name: resource.title || "" })));
+  const importParsedLinks = () => {
+    addTargets(parsedImportLinks.map((link) => ({ group_link: link, display_link: link })));
+    setImportText("");
+    setDrawerOpen(null);
+  };
+  const formatMemberCount = (count?: number) => {
+    if (!count) return "成员数未知";
+    if (count >= 10000) return `${(count / 10000).toFixed(count >= 100000 ? 0 : 1)}万成员`;
+    return `${count.toLocaleString()} 成员`;
+  };
+  const resourceMeta = (resource: TgResource) => [formatMemberCount(resource.member_count), resource.category_name || resource.category, resource.availability].filter(Boolean).join(" · ");
+
+  const handleSave = async (nextStatus: "draft" | "running") => {
+    if (!draft.name.trim()) return alert("请填写任务名称"), { ok: false };
+    if (!draft.targets.length) return alert("请导入或选择目标群"), { ok: false };
+    if (!draft.account_group_ids.length && !draft.account_ids.length) return alert("请选择账号分组"), { ok: false };
+    return onSave({ ...draft, account_ids: Array.from(new Set(draft.account_ids)), group_links: draft.targets.map((item) => item.group_link), status: nextStatus }, nextStatus);
+  };
+
+  const handleToggleStatus = async () => {
+    if (editingTask?.id && draft.status === "running" && onSetStatus) {
+      await onSetStatus(editingTask.id, "stopped");
+      updateDraft({ status: "stopped" });
+      return;
+    }
+    await handleSave("running");
+  };
+
+  const busy = saving || starting || statusChanging;
+  const showingProgressTargets = progressTargets.length > 0;
+  const progressTargetKeys = useMemo(
+    () => new Set(progressTargets.map(targetKey)),
+    [progressTargets],
+  );
+  const shownTargets = useMemo(() => {
+    if (!progressTargets.length) return draft.targets;
+    const missingDraftTargets = draft.targets.filter(
+      (target) => !progressTargetKeys.has(targetKey(target)),
+    );
+    return [...progressTargets, ...missingDraftTargets];
+  }, [draft.targets, progressTargetKeys, progressTargets]);
+
+  return (
+    <Dialog open={open} onOpenChange={(_, data) => !data.open && onClose()}>
+      <DialogSurface className="group-message-dialog-surface bulk-join-dialog-surface">
+        <DialogBody>
+          <DialogTitle>{editingTask?.id ? "编辑批量加群任务" : "新建批量加群任务"}</DialogTitle>
+          <DialogContent className="group-message-dialog-content">
+            <div className="gmt-scroll-body bulk-join-single-page">
+              <div className="bulk-join-form-grid">
+                <label className="gmt-field"><span className="task-field-label">任务名称 *</span><Input value={draft.name} onChange={(_, data) => updateDraft({ name: data.value })} /></label>
+                <label className="gmt-field"><span className="task-field-label">每群目标账号数</span><Input type="number" value={String(draft.target_accounts_per_group)} onChange={(_, data) => updateDraft({ target_accounts_per_group: Math.max(1, Number(data.value) || 1) })} /></label>
+                <label className="gmt-field"><span className="task-field-label">加群间隔（秒）</span><Input type="number" value={String(draft.join_interval_seconds)} onChange={(_, data) => updateDraft({ join_interval_seconds: Math.max(1, Number(data.value) || 60) })} /></label>
+                <label className="gmt-field"><span className="task-field-label">账号并发上限</span><Input type="number" value={String(draft.max_concurrent_accounts)} onChange={(_, data) => updateDraft({ max_concurrent_accounts: Math.max(1, Number(data.value) || 5) })} /></label>
+                <label className="gmt-field bulk-join-group-field"><span className="task-field-label">账号分组 *</span><Dropdown multiselect placeholder="请选择账号分组" selectedOptions={selectedGroupOptions} value={selectedGroupSummary} onOptionSelect={(_, data) => updateDraft({ account_group_ids: data.selectedOptions.map((value) => Number(value)).filter((value) => Number.isFinite(value)) })}>{accountGroups.map((group) => <Option key={group.id} value={String(group.id)}>{group.name}</Option>)}</Dropdown></label>
+              </div>
+              <div className="bulk-join-helper-row">已选择账号分组中的账号会合并去重作为执行账号池。当前覆盖 {selectedAccountIds.size} 个账号；每个群将尽力加入 {draft.target_accounts_per_group} 个账号。</div>
+              <label className="gmt-field"><span className="task-field-label">描述</span><Textarea value={draft.description} onChange={(_, data) => updateDraft({ description: data.value })} /></label>
+
+              <section className="bulk-join-selected-panel bulk-join-main-selected-panel">
+                <div className="bulk-join-panel-heading bulk-join-selected-heading">
+                  <div>
+                    <h3>已选群组</h3>
+                    <p>{showingProgressTargets ? "优先展示后端返回的群级加群进度。" : "启动前可移除误选群，导入链接和群库选择都会出现在这里。"}</p>
+                  </div>
+                  <div className="bulk-join-selected-actions">
+                    <span className="bulk-join-pane-count">{showingProgressTargets ? `${progressTargets.length} 个进度目标${shownTargets.length > progressTargets.length ? ` · ${shownTargets.length - progressTargets.length} 个未保存目标` : ""}` : selectedTargetCountLabel}</span>
+                    <Button size="small" disabled={!draft.targets.length} onClick={clearSelectedTargets}>清空已选</Button>
+                    <Button size="small" onClick={() => setDrawerOpen("import")}>导入群链接</Button>
+                    <Button size="small" appearance="primary" onClick={() => setDrawerOpen("groups")}>选择群组</Button>
+                  </div>
+                </div>
+                {!shownTargets.length ? <div className="bulk-join-empty-state bulk-join-main-empty">请选择群组</div> : <div className="bulk-join-selected-list bulk-join-main-selected-list">
+                  {(showingProgressTargets ? shownTargets : pagedSelectedTargets).map((target, pageIndex) => {
+                    const index = showingProgressTargets ? pageIndex : selectedTargetPageStart + pageIndex;
+                    const title = target.group_name || target.display_link || target.group_link;
+                    const removable = draft.targets.some((item) => targetKey(item) === targetKey(target));
+                    const hasProgress = progressTargetKeys.has(targetKey(target));
+                    return <div key={`${targetKey(target)}:${index}`} className={`bulk-join-selected-row bulk-join-main-selected-row${showingProgressTargets ? " has-progress" : ""}`}>
+                      <span className="bulk-join-selected-index">{index + 1}</span>
+                      <span className="bulk-join-resource-main">
+                        <span className="bulk-join-resource-title" title={title}>{title}</span>
+                        <span className="bulk-join-resource-link" title={target.display_link || target.group_link}>{target.display_link || target.group_link}</span>
+                      </span>
+                      <span className="bulk-join-target-quota">{hasProgress ? `${target.status || "pending"} · ${target.success_count || 0}/${target.target_count || draft.target_accounts_per_group}` : `目标 ${target.target_count || draft.target_accounts_per_group} 个账号`}</span>
+                      {showingProgressTargets && <span className="bulk-join-target-error" title={target.error_message || ""}>{hasProgress ? target.error_message || "-" : "未保存"}</span>}
+                      <Button size="small" disabled={!removable} onClick={() => removeTargetsByKey(new Set([targetKey(target)]))}>移除</Button>
+                    </div>;
+                  })}
+                </div>}
+                {!showingProgressTargets && draft.targets.length > SELECTED_TARGET_PAGE_SIZE && <div className="bulk-join-selected-pagination bulk-join-library-pagination">
+                  <Button size="small" disabled={safeSelectedTargetPage <= 1} onClick={() => setSelectedTargetPage((page) => Math.max(1, page - 1))}>上一页</Button>
+                  <span>{selectedTargetPageLabel}</span>
+                  <Button size="small" disabled={safeSelectedTargetPage >= totalSelectedTargetPages} onClick={() => setSelectedTargetPage((page) => Math.min(totalSelectedTargetPages, page + 1))}>下一页</Button>
+                </div>}
+              </section>
+            </div>
+          </DialogContent>
+          <DialogActions>
+            <Button onClick={onClose} disabled={busy}>关闭</Button>
+            <Button onClick={() => void handleSave("draft")} disabled={busy}>保存草稿</Button>
+            <Button appearance="primary" onClick={() => void handleToggleStatus()} disabled={busy}>{draft.status === "running" ? "停止" : "启动"}</Button>
+          </DialogActions>
+        </DialogBody>
+
+        <OverlayDrawer
+          className="bulk-join-fluent-drawer bulk-join-groups-drawer"
+          modalType="modal"
+          open={drawerOpen === "groups"}
+          position="start"
+          size="medium"
+          onOpenChange={(_, data) => !data.open && setDrawerOpen(null)}
+        >
+          <DrawerHeader className="bulk-join-drawer-head">
+            <DrawerHeaderTitle action={<Button appearance="subtle" onClick={() => setDrawerOpen(null)}>关闭</Button>}>
+              选择群组
+            </DrawerHeaderTitle>
+            <div className="bulk-join-drawer-subtitle">
+              <span className="bulk-join-pane-count">{resourcePageLabel}</span>
+            </div>
+          </DrawerHeader>
+          <DrawerBody className="bulk-join-drawer-body">
+              <div className="bulk-join-library-tools">
+                <Input placeholder="搜索群名或链接" value={resourceSearch} onChange={(_, data) => setResourceSearch(data.value)} />
+                <Select value={resourceCategoryFilter} onChange={(_, data) => setResourceCategoryFilter(data.value)} aria-label="群库分类筛选">
+                  <option value="">全部分类</option>
+                  {resourceCategories.map((category) => <option key={category.id} value={String(category.id)}>{category.name}</option>)}
+                </Select>
+                <Button size="small" disabled={!availableResources.length} onClick={addAvailableResources}>添加当前结果</Button>
+              </div>
+              <div className="bulk-join-resource-list" aria-busy={resourcesLoading}>
+                {resourcesLoading && <div className="bulk-join-empty-state">正在加载群库资源…</div>}
+                {!resourcesLoading && !availableResources.length && <div className="bulk-join-empty-state">没有可选群资源。可以调整搜索/分类，翻页查看其它结果，或点击“导入群链接”添加外部链接。</div>}
+                {!resourcesLoading && availableResources.map((resource) => {
+                  const title = resource.title || resource.display_link || resource.link;
+                  return <div key={resource.id} className="bulk-join-resource-card" onClick={() => addResourceTarget(resource)}>
+                    <span className="bulk-join-resource-main">
+                      <span className="bulk-join-resource-title" title={title}>{title}</span>
+                      <span className="bulk-join-resource-link" title={resource.display_link || resource.link}>{resource.display_link || resource.link}</span>
+                    </span>
+                    <span className="bulk-join-resource-meta">{resourceMeta(resource)}</span>
+                    <Button size="small" onClick={(event) => { event.stopPropagation(); addResourceTarget(resource); }}>添加</Button>
+                  </div>;
+                })}
+              </div>
+              <div className="bulk-join-library-pagination">
+                <Button size="small" disabled={resourcesLoading || resourcePage <= 1} onClick={() => setResourcePage((page) => Math.max(1, page - 1))}>上一页</Button>
+                <span>{resourcePageLabel}</span>
+                <Button size="small" disabled={resourcesLoading || resourcePage >= totalResourcePages} onClick={() => setResourcePage((page) => Math.min(totalResourcePages, page + 1))}>下一页</Button>
+              </div>
+          </DrawerBody>
+          <DrawerFooter className="bulk-join-drawer-footer">
+            <Button onClick={() => setDrawerOpen(null)}>关闭</Button>
+          </DrawerFooter>
+        </OverlayDrawer>
+
+        <OverlayDrawer
+          className="bulk-join-fluent-drawer bulk-join-import-drawer"
+          modalType="modal"
+          open={drawerOpen === "import"}
+          position="start"
+          size="medium"
+          onOpenChange={(_, data) => !data.open && setDrawerOpen(null)}
+        >
+          <DrawerHeader className="bulk-join-drawer-head">
+            <DrawerHeaderTitle action={<Button appearance="subtle" onClick={() => setDrawerOpen(null)}>关闭</Button>}>
+              导入群链接
+            </DrawerHeaderTitle>
+          </DrawerHeader>
+          <DrawerBody className="bulk-join-import-dialog-body bulk-join-drawer-body">
+            <p>粘贴 t.me 链接、公开用户名或 CSV 文本。系统会自动去重，未命中群库的链接会在保存时写入群资源库。</p>
+            <Textarea className="bulk-join-import-textarea" placeholder="例如：&#10;https://t.me/example_group&#10;@another_group" value={importText} onChange={(_, data) => setImportText(data.value)} />
+            <span className="bulk-join-import-helper">{parsedImportLinks.length ? `识别到 ${parsedImportLinks.length} 条链接` : "每行一个链接，支持逗号、空格或换行分隔"}</span>
+          </DrawerBody>
+          <DrawerFooter className="bulk-join-drawer-footer">
+            <Button onClick={() => setDrawerOpen(null)}>取消</Button>
+            <Button appearance="secondary" disabled={!importText} onClick={() => setImportText("")}>清空</Button>
+            <Button appearance="primary" disabled={!parsedImportLinks.length} onClick={importParsedLinks}>导入</Button>
+          </DrawerFooter>
+        </OverlayDrawer>
+      </DialogSurface>
+    </Dialog>
+  );
+}
