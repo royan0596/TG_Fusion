@@ -1,0 +1,6 @@
+{"file":".trellis/spec/backend/account-group-assets.md","reason":"批量加群成功后必须正确写入账号-群资产，并按 tg_chat_id 优先匹配 tg_resources。"}
+{"file":".trellis/spec/backend/group-permission-availability.md","reason":"新增群任务需要遵守群资源可用性、账号级限制和目标解析 FloodWait 的边界。"}
+{"file":".trellis/spec/backend/conversation-manual-messaging.md","reason":"无法自动处理的加群验证会进入 pending_verification 人工会话，前后端入口必须保持契约。"}
+{"file":".trellis/spec/frontend/component-guidelines.md","reason":"新增任务配置和进度 UI 需遵守现有前端组件、状态展示和用户配置文本规则。"}
+{"file":".trellis/spec/frontend/type-safety.md","reason":"新增前端任务类型和 API payload/response 需要保持类型安全。"}
+{"file":".trellis/tasks/06-29-bulk-join-groups-task-implementation/research/codebase-findings.md","reason":"记录本任务已探索出的可复用验证链条、批量任务模式、资产表和风控实现。"}

@@ -1,0 +1,6 @@
+{"file":".trellis/spec/backend/account-group-assets.md","reason":"检查账号群资产写入、去重和 tg_resources 关联是否符合契约。"}
+{"file":".trellis/spec/backend/group-permission-availability.md","reason":"检查群级/账号级状态、FloodWait 和目标侧错误处理是否符合既有边界。"}
+{"file":".trellis/spec/backend/conversation-manual-messaging.md","reason":"检查人工验证会话入口没有绕过验证回答 API。"}
+{"file":".trellis/spec/frontend/component-guidelines.md","reason":"检查新增前端 UI 是否符合现有组件和状态展示约定。"}
+{"file":".trellis/spec/frontend/type-safety.md","reason":"检查新增前端类型、payload 和 response 使用是否安全。"}
+{"file":".trellis/tasks/06-29-bulk-join-groups-task-implementation/research/codebase-findings.md","reason":"检查实现是否复用已识别的现有模块，而不是复制验证、资产或风控逻辑。"}
