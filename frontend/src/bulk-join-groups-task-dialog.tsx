@@ -30,6 +30,14 @@ type DrawerKind = "groups" | "import" | null;
 const RESOURCE_PAGE_SIZE = 20;
 const SELECTED_TARGET_PAGE_SIZE = 20;
 
+const TARGET_PROGRESS_STATUS_LABELS: Record<string, string> = {
+  success: "已完成",
+  running: "运行中",
+  pending: "待处理",
+  partial: "部分完成",
+  failed: "失败",
+};
+
 export type BulkJoinGroupsTaskPayload = {
   id?: number;
   name: string;
@@ -239,6 +247,31 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
     return `${count.toLocaleString()} 成员`;
   };
   const resourceMeta = (resource: TgResource) => [formatMemberCount(resource.member_count), resource.category_name || resource.category, resource.availability].filter(Boolean).join(" · ");
+  const renderTargetProgress = (target: TargetRow) => {
+    const rawStatus = (target.status || "pending").trim() || "pending";
+    const normalizedStatus = rawStatus.toLowerCase();
+    const statusClass = TARGET_PROGRESS_STATUS_LABELS[normalizedStatus] ? normalizedStatus : "unknown";
+    const successCount = Math.max(0, Number(target.success_count) || 0);
+    const targetCount = Math.max(1, Number(target.target_count) || draft.target_accounts_per_group || 1);
+    const progressPercent = Math.max(0, Math.min(100, Math.round((successCount / targetCount) * 100)));
+
+    return <span className="bulk-join-target-quota bulk-join-target-progress">
+      <span className="bulk-join-target-progress-top">
+        <span className={`bulk-join-target-status-chip status-${statusClass}`}>{TARGET_PROGRESS_STATUS_LABELS[normalizedStatus] || rawStatus}</span>
+        <span className="bulk-join-target-progress-count">{successCount}/{targetCount}</span>
+      </span>
+      <span
+        className={`bulk-join-target-progress-track status-${statusClass}`}
+        role="progressbar"
+        aria-label={`${TARGET_PROGRESS_STATUS_LABELS[normalizedStatus] || rawStatus}：${successCount}/${targetCount}`}
+        aria-valuemin={0}
+        aria-valuemax={targetCount}
+        aria-valuenow={Math.min(successCount, targetCount)}
+      >
+        <span className="bulk-join-target-progress-fill" style={{ width: `${progressPercent}%` }} />
+      </span>
+    </span>;
+  };
 
   const handleSave = async (nextStatus: "draft" | "running") => {
     if (!draft.name.trim()) return alert("请填写任务名称"), { ok: false };
@@ -316,7 +349,7 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
                             <span className="bulk-join-resource-title" title={title}>{title}</span>
                             <span className="bulk-join-resource-link" title={target.display_link || target.group_link}>{target.display_link || target.group_link}</span>
                           </span>
-                          <span className="bulk-join-target-quota">{hasProgress ? `${target.status || "pending"} · ${target.success_count || 0}/${target.target_count || draft.target_accounts_per_group}` : `目标 ${target.target_count || draft.target_accounts_per_group} 个账号`}</span>
+                          {hasProgress ? renderTargetProgress(target) : <span className="bulk-join-target-quota">目标 {target.target_count || draft.target_accounts_per_group} 个账号</span>}
                           {showingProgressTargets && <span className="bulk-join-target-error" title={target.error_message || ""}>{hasProgress ? target.error_message || "-" : "未保存"}</span>}
                           <Button size="small" disabled={!removable} onClick={() => removeTargetsByKey(new Set([targetKey(target)]))}>移除</Button>
                         </div>;

@@ -127,7 +127,7 @@
 }
 
 .bulk-join-main-selected-row.has-progress {
-  grid-template-columns: 28px minmax(0, 1fr) minmax(120px, auto) minmax(120px, .5fr) auto;
+  grid-template-columns: 28px minmax(0, 1fr) minmax(176px, .55fr) minmax(120px, .45fr) auto;
 }
 
 .bulk-join-main-selected-row .bulk-join-target-error:empty {
@@ -429,6 +429,130 @@
   text-align: right;
 }
 
+.bulk-join-target-progress {
+  display: grid;
+  gap: 5px;
+  width: 100%;
+  min-width: 168px;
+  max-width: 210px;
+  overflow: visible;
+  text-align: left;
+  text-overflow: clip;
+  white-space: normal;
+}
+
+.bulk-join-target-progress-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.bulk-join-target-status-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 58px;
+  padding: 2px 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.bulk-join-target-status-chip.status-success {
+  border-color: #bbf7d0;
+  background: #dcfce7;
+  color: #166534;
+}
+
+.bulk-join-target-status-chip.status-running {
+  border-color: #bfdbfe;
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.bulk-join-target-status-chip.status-pending {
+  border-color: #e2e8f0;
+  background: #f1f5f9;
+  color: #475569;
+}
+
+.bulk-join-target-status-chip.status-partial {
+  border-color: #fde68a;
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.bulk-join-target-status-chip.status-failed {
+  border-color: #fecaca;
+  background: #fee2e2;
+  color: #b42318;
+}
+
+.bulk-join-target-status-chip.status-unknown {
+  border-color: #ddd6fe;
+  background: #ede9fe;
+  color: #5b21b6;
+}
+
+.bulk-join-target-progress-count {
+  flex: 0 0 auto;
+  color: #334155;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.bulk-join-target-progress-track {
+  display: block;
+  width: 100%;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #e5e7eb;
+}
+
+.bulk-join-target-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #64748b;
+  transition: width 160ms ease;
+}
+
+.bulk-join-target-progress-track.status-success .bulk-join-target-progress-fill {
+  background: #22c55e;
+}
+
+.bulk-join-target-progress-track.status-running .bulk-join-target-progress-fill {
+  background: #3b82f6;
+}
+
+.bulk-join-target-progress-track.status-pending .bulk-join-target-progress-fill {
+  background: #94a3b8;
+}
+
+.bulk-join-target-progress-track.status-partial .bulk-join-target-progress-fill {
+  background: #f59e0b;
+}
+
+.bulk-join-target-progress-track.status-failed {
+  background: #fee2e2;
+}
+
+.bulk-join-target-progress-track.status-failed .bulk-join-target-progress-fill {
+  background: #ef4444;
+}
+
+.bulk-join-target-progress-track.status-unknown .bulk-join-target-progress-fill {
+  background: #8b5cf6;
+}
+
 .bulk-join-selected-list {
   align-self: stretch;
   max-height: none;
@@ -454,7 +578,7 @@
 }
 
 .bulk-join-selected-row.bulk-join-main-selected-row.has-progress {
-  grid-template-columns: 28px minmax(0, 1fr) minmax(120px, auto) minmax(120px, .5fr) auto;
+  grid-template-columns: 28px minmax(0, 1fr) minmax(176px, .55fr) minmax(120px, .45fr) auto;
 }
 
 .bulk-join-selected-index {
@@ -587,5 +711,11 @@
     justify-self: start;
     max-width: 100%;
     text-align: left;
+  }
+
+  .bulk-join-target-progress {
+    width: min(100%, 220px);
+    min-width: 0;
+    max-width: 100%;
   }
 }
