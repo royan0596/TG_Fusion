@@ -56,13 +56,32 @@
 }
 
 .bulk-join-helper-row {
-  padding: 4px 8px;
-  border: 1px solid #dbeafe;
-  border-radius: 6px;
-  background: #eff6ff;
-  color: #1e3a8a;
+  min-width: 0;
+  margin: -2px 0 -4px;
+  overflow: hidden;
+  color: #6b7280;
   font-size: 12px;
-  line-height: 1.25;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bulk-join-description-field {
+  gap: 3px;
+}
+
+.bulk-join-description-field .fui-Input {
+  width: 100%;
+  min-height: 28px;
+  height: 28px;
+}
+
+.bulk-join-description-field .fui-Input input {
+  min-height: 26px;
+  height: 26px;
+  padding-top: 0;
+  padding-bottom: 0;
+  line-height: 18px;
 }
 
 .bulk-join-main-selected-panel {
