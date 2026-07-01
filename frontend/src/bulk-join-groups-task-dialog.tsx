@@ -316,13 +316,13 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
                         </div>;
                       })}
                     </div>
-                    <div className="bulk-join-library-pagination">
+                  </DrawerBody>
+                  <DrawerFooter className="bulk-join-drawer-footer bulk-join-groups-drawer-footer">
+                    <div className="bulk-join-library-pagination bulk-join-drawer-pagination">
                       <Button size="small" disabled={resourcesLoading || resourcePage <= 1} onClick={() => setResourcePage((page) => Math.max(1, page - 1))}>上一页</Button>
                       <span>{resourcePageLabel}</span>
                       <Button size="small" disabled={resourcesLoading || resourcePage >= totalResourcePages} onClick={() => setResourcePage((page) => Math.min(totalResourcePages, page + 1))}>下一页</Button>
                     </div>
-                  </DrawerBody>
-                  <DrawerFooter className="bulk-join-drawer-footer">
                     <Button onClick={() => setDrawerOpen(null)}>关闭</Button>
                   </DrawerFooter>
                 </InlineDrawer>
