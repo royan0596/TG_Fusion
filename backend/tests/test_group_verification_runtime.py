@@ -3,6 +3,8 @@ from datetime import datetime
 from datetime import timezone
 from types import SimpleNamespace
 
+from app.group_verification_runtime import VerificationMatch
+from app.group_verification_runtime import _format_manual_message
 from app.group_verification_runtime import _match_message
 
 
@@ -126,6 +128,57 @@ class GroupVerificationRuntimeTest(unittest.IsolatedAsyncioTestCase):
             "欢迎 @newuser，请关注频道 https://t.me/example 获取更多资源",
             [[url_button("加入频道")]],
         )
+
+
+    def test_manual_button_quiz_message_does_not_show_join_channel_instruction(self):
+        match = VerificationMatch(
+            True,
+            0.8,
+            "button_quiz",
+            "ButtonQuizHandler",
+            None,
+            "123",
+            1001,
+            "[BradMccann](tg://user?id=8677245805) 请在5分钟内选择正确的验证码完成验证。",
+            [
+                {"text": "dz3P", "type": "callback", "action_hint": ""},
+                {"text": "dben", "type": "callback", "action_hint": ""},
+                {"text": "aXBb", "type": "callback", "action_hint": ""},
+                {"text": "M6pH", "type": "callback", "action_hint": ""},
+            ],
+            [],
+            "当前验证类型需人工处理",
+        )
+
+        message = _format_manual_message(match, "当前验证类型需人工处理")
+
+        self.assertNotIn("先点击加入频道按钮", message)
+        self.assertIn("选择下方正确的验证码/答案按钮", message)
+        self.assertIn("Candidate buttons：dz3P, dben, aXBb, M6pH", message)
+        self.assertIn("频道/链接 / Channel links：无", message)
+
+    def test_manual_channel_follow_message_keeps_join_channel_instruction(self):
+        match = VerificationMatch(
+            True,
+            0.96,
+            "channel_follow_confirm",
+            "ChannelFollowConfirmHandler",
+            None,
+            "123",
+            1001,
+            "欢迎 @newuser，请先加入频道 https://t.me/example 后点击我已加入完成验证",
+            [
+                {"text": "加入频道", "type": "url", "url": "https://t.me/example", "action_hint": "join_channel"},
+                {"text": "我已加入", "type": "callback", "action_hint": "confirm_joined"},
+            ],
+            ["https://t.me/example"],
+            "配置为人工处理验证",
+        )
+
+        message = _format_manual_message(match, "配置为人工处理验证")
+
+        self.assertIn("先点击加入频道按钮", message)
+        self.assertIn("https://t.me/example", message)
 
 
 if __name__ == "__main__":

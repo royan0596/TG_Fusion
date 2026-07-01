@@ -682,13 +682,46 @@ async def _create_manual_conversation(request: GroupVerificationRequest, match: 
 
 def _format_manual_message(match: VerificationMatch, reason: str) -> str:
     channels = ", ".join(match.channel_links) if match.channel_links else "无"
+    join_buttons = [button for button in match.buttons if button.get("action_hint") == "join_channel"]
+    confirm_buttons = [button for button in match.buttons if button.get("action_hint") == "confirm_joined"]
+    callback_choices = [
+        str(button.get("text") or "").strip()
+        for button in match.buttons
+        if button.get("type") == "callback" and button.get("action_hint") != "confirm_joined" and str(button.get("text") or "").strip()
+    ]
+    has_join_flow = match.verification_type == "channel_follow_confirm" and (match.channel_links or join_buttons) and confirm_buttons
+    is_button_quiz = match.verification_type == "button_quiz" or len(callback_choices) > 1
+    if has_join_flow:
+        instructions = (
+            "先点击加入频道按钮，再点击我已加入确认完成。 / "
+            "Click the join-channel button first, then click I’ve joined to confirm completion."
+        )
+    elif is_button_quiz:
+        instructions = (
+            "请根据验证内容选择下方正确的验证码/答案按钮；无法判断时请打开群内原验证消息核对。 / "
+            "Choose the correct captcha/answer button below based on the verification content; "
+            "if unsure, check the original verification message in the group."
+        )
+    elif match.verification_type == "text_answer":
+        instructions = (
+            "请根据验证内容在输入框发送验证答案。 / "
+            "Send the verification answer in the input box based on the verification content."
+        )
+    else:
+        instructions = (
+            "请根据验证内容点击下方匹配的按钮或手动完成验证。 / "
+            "Click the matching button below or manually complete the verification based on the content."
+        )
+    button_summary = ""
+    if callback_choices:
+        button_summary = "\n\n候选按钮 / Candidate buttons：" + ", ".join(callback_choices)
     return (
         "群组验证需要人工处理 / Group verification needs manual handling\n\n"
         f"原因 / Reason：{reason}\n\n"
-        "操作说明 / Instructions：先点击加入频道按钮，再点击我已加入确认完成。 / "
-        "Click the join-channel button first, then click I’ve joined to confirm completion.\n\n"
+        f"操作说明 / Instructions：{instructions}\n\n"
         f"验证内容 / Verification content：{match.text or '-'}\n\n"
         f"频道/链接 / Channel links：{channels}"
+        f"{button_summary}"
     )
 
 

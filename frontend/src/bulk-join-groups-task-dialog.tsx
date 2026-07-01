@@ -205,12 +205,26 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
   }), [resources, selectedResourceIds, selectedTargetLinks]);
   const totalResourcePages = Math.max(1, Math.ceil(resourceTotal / RESOURCE_PAGE_SIZE));
   const resourcePageLabel = resourcesLoading ? "加载中" : `第 ${Math.min(resourcePage, totalResourcePages)}/${totalResourcePages} 页 · 共 ${resourceTotal} 个筛选结果 · 本页 ${availableResources.length} 个未选`;
-  const totalSelectedTargetPages = Math.max(1, Math.ceil(draft.targets.length / SELECTED_TARGET_PAGE_SIZE));
+  const showingProgressTargets = progressTargets.length > 0;
+  const progressTargetByKey = useMemo(() => {
+    const next = new Map<string, TargetRow>();
+    for (const target of progressTargets) next.set(targetKey(target), target);
+    return next;
+  }, [progressTargets]);
+  const displayedTargets = useMemo(() => {
+    if (!progressTargets.length) return draft.targets;
+    const selectedKeys = new Set(draft.targets.map(targetKey));
+    const progressOnlyTargets = progressTargets.filter((target) => !selectedKeys.has(targetKey(target)));
+    return [...draft.targets, ...progressOnlyTargets];
+  }, [draft.targets, progressTargets]);
+  const progressOnlyTargetCount = Math.max(0, displayedTargets.length - draft.targets.length);
+  const totalSelectedTargetPages = Math.max(1, Math.ceil(displayedTargets.length / SELECTED_TARGET_PAGE_SIZE));
   const safeSelectedTargetPage = Math.min(selectedTargetPage, totalSelectedTargetPages);
   const selectedTargetPageStart = (safeSelectedTargetPage - 1) * SELECTED_TARGET_PAGE_SIZE;
-  const pagedSelectedTargets = draft.targets.slice(selectedTargetPageStart, selectedTargetPageStart + SELECTED_TARGET_PAGE_SIZE);
-  const selectedTargetPageLabel = `第 ${safeSelectedTargetPage}/${totalSelectedTargetPages} 页 · 共 ${draft.targets.length} 个已选`;
-  const selectedTargetCountLabel = draft.targets.length > SELECTED_TARGET_PAGE_SIZE ? selectedTargetPageLabel : `${draft.targets.length} 个已选`;
+  const pagedSelectedTargets = displayedTargets.slice(selectedTargetPageStart, selectedTargetPageStart + SELECTED_TARGET_PAGE_SIZE);
+  const selectedTargetPageLabel = `第 ${safeSelectedTargetPage}/${totalSelectedTargetPages} 页 · 共 ${draft.targets.length} 个已选${progressOnlyTargetCount ? ` · ${progressOnlyTargetCount} 个仅进度目标` : ""}`;
+  const progressCoverageLabel = showingProgressTargets ? ` · ${progressTargets.length} 个有进度` : "";
+  const selectedTargetCountLabel = displayedTargets.length > SELECTED_TARGET_PAGE_SIZE ? `${selectedTargetPageLabel}${progressCoverageLabel}` : `${draft.targets.length} 个已选${progressOnlyTargetCount ? ` · ${progressOnlyTargetCount} 个仅进度目标` : ""}${progressCoverageLabel}`;
   const parsedImportLinks = useMemo(() => parseLinks(importText), [importText]);
   const addTargets = (targets: TargetRow[]) => {
     setDraft((current) => {
@@ -290,18 +304,6 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
   };
 
   const busy = saving || starting || statusChanging;
-  const showingProgressTargets = progressTargets.length > 0;
-  const progressTargetKeys = useMemo(
-    () => new Set(progressTargets.map(targetKey)),
-    [progressTargets],
-  );
-  const shownTargets = useMemo(() => {
-    if (!progressTargets.length) return draft.targets;
-    const missingDraftTargets = draft.targets.filter(
-      (target) => !progressTargetKeys.has(targetKey(target)),
-    );
-    return [...progressTargets, ...missingDraftTargets];
-  }, [draft.targets, progressTargetKeys, progressTargets]);
 
   return (
     <>
@@ -328,34 +330,35 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
                     <div className="bulk-join-panel-heading bulk-join-selected-heading">
                       <div>
                         <h3>已选群组</h3>
-                        <p>{showingProgressTargets ? "优先展示后端返回的群级加群进度。" : "启动前可移除误选群，导入链接和群库选择都会出现在这里。"}</p>
+                        <p>{showingProgressTargets ? "按已选群组顺序展示，并在对应行叠加后端返回的群级加群进度。" : "启动前可移除误选群，导入链接和群库选择都会出现在这里。"}</p>
                       </div>
                       <div className="bulk-join-selected-actions">
-                        <span className="bulk-join-pane-count">{showingProgressTargets ? `${progressTargets.length} 个进度目标${shownTargets.length > progressTargets.length ? ` · ${shownTargets.length - progressTargets.length} 个未保存目标` : ""}` : selectedTargetCountLabel}</span>
+                        <span className="bulk-join-pane-count">{selectedTargetCountLabel}</span>
                         <Button size="small" disabled={!draft.targets.length} onClick={clearSelectedTargets}>清空已选</Button>
                         <Button size="small" onClick={() => setDrawerOpen("import")}>导入群链接</Button>
                         <Button size="small" appearance="primary" onClick={() => setDrawerOpen("groups")}>选择群组</Button>
                       </div>
                     </div>
-                    {!shownTargets.length ? <div className="bulk-join-empty-state bulk-join-main-empty">请选择群组</div> : <div className="bulk-join-selected-list bulk-join-main-selected-list">
-                      {(showingProgressTargets ? shownTargets : pagedSelectedTargets).map((target, pageIndex) => {
-                        const index = showingProgressTargets ? pageIndex : selectedTargetPageStart + pageIndex;
+                    {!displayedTargets.length ? <div className="bulk-join-empty-state bulk-join-main-empty">请选择群组</div> : <div className="bulk-join-selected-list bulk-join-main-selected-list">
+                      {pagedSelectedTargets.map((target, pageIndex) => {
+                        const index = selectedTargetPageStart + pageIndex;
                         const title = target.group_name || target.display_link || target.group_link;
                         const removable = draft.targets.some((item) => targetKey(item) === targetKey(target));
-                        const hasProgress = progressTargetKeys.has(targetKey(target));
+                        const progressTarget = progressTargetByKey.get(targetKey(target));
+                        const hasProgress = Boolean(progressTarget);
                         return <div key={`${targetKey(target)}:${index}`} className={`bulk-join-selected-row bulk-join-main-selected-row${showingProgressTargets ? " has-progress" : ""}`}>
                           <span className="bulk-join-selected-index">{index + 1}</span>
                           <span className="bulk-join-resource-main">
                             <span className="bulk-join-resource-title" title={title}>{title}</span>
                             <span className="bulk-join-resource-link" title={target.display_link || target.group_link}>{target.display_link || target.group_link}</span>
                           </span>
-                          {hasProgress ? renderTargetProgress(target) : <span className="bulk-join-target-quota">目标 {target.target_count || draft.target_accounts_per_group} 个账号</span>}
-                          {showingProgressTargets && <span className="bulk-join-target-error" title={target.error_message || ""}>{hasProgress ? target.error_message || "-" : "未保存"}</span>}
+                          {progressTarget ? renderTargetProgress(progressTarget) : <span className="bulk-join-target-quota">目标 {target.target_count || draft.target_accounts_per_group} 个账号</span>}
+                          {showingProgressTargets && <span className="bulk-join-target-error" title={progressTarget?.error_message || ""}>{hasProgress ? progressTarget?.error_message || "-" : "未同步"}</span>}
                           <Button size="small" disabled={!removable} onClick={() => removeTargetsByKey(new Set([targetKey(target)]))}>移除</Button>
                         </div>;
                       })}
                     </div>}
-                    {!showingProgressTargets && draft.targets.length > SELECTED_TARGET_PAGE_SIZE && <div className="bulk-join-selected-pagination bulk-join-library-pagination">
+                    {displayedTargets.length > SELECTED_TARGET_PAGE_SIZE && <div className="bulk-join-selected-pagination bulk-join-library-pagination">
                       <Button size="small" disabled={safeSelectedTargetPage <= 1} onClick={() => setSelectedTargetPage((page) => Math.max(1, page - 1))}>上一页</Button>
                       <span>{selectedTargetPageLabel}</span>
                       <Button size="small" disabled={safeSelectedTargetPage >= totalSelectedTargetPages} onClick={() => setSelectedTargetPage((page) => Math.min(totalSelectedTargetPages, page + 1))}>下一页</Button>
