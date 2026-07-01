@@ -56,13 +56,13 @@
 }
 
 .bulk-join-helper-row {
-  padding: 8px 10px;
+  padding: 4px 8px;
   border: 1px solid #dbeafe;
-  border-radius: 8px;
+  border-radius: 6px;
   background: #eff6ff;
   color: #1e3a8a;
   font-size: 12px;
-  line-height: 1.45;
+  line-height: 1.25;
 }
 
 .bulk-join-main-selected-panel {

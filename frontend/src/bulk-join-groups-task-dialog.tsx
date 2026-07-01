@@ -287,7 +287,7 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
                     <label className="gmt-field bulk-join-group-field"><span className="task-field-label">账号分组 *</span><Dropdown multiselect placeholder="请选择账号分组" selectedOptions={selectedGroupOptions} value={selectedGroupSummary} onOptionSelect={(_, data) => updateDraft({ account_group_ids: data.selectedOptions.map((value) => Number(value)).filter((value) => Number.isFinite(value)) })}>{accountGroups.map((group) => <Option key={group.id} value={String(group.id)}>{group.name}</Option>)}</Dropdown></label>
                   </div>
                   <div className="bulk-join-helper-row">已选择账号分组中的账号会合并去重作为执行账号池。当前覆盖 {selectedAccountIds.size} 个账号；每个群将尽力加入 {draft.target_accounts_per_group} 个账号。</div>
-                  <label className="gmt-field"><span className="task-field-label">描述</span><Textarea value={draft.description} onChange={(_, data) => updateDraft({ description: data.value })} /></label>
+                  <label className="gmt-field"><span className="task-field-label">描述</span><Input value={draft.description} onChange={(_, data) => updateDraft({ description: data.value })} /></label>
 
                   <section className="bulk-join-selected-panel bulk-join-main-selected-panel">
                     <div className="bulk-join-panel-heading bulk-join-selected-heading">
