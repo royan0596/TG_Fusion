@@ -279,54 +279,54 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
             <DialogContent className="group-message-dialog-content">
               <div className={`bulk-join-dialog-layout${drawerOpen ? " has-drawer" : ""}`}>
                 <div className="gmt-scroll-body bulk-join-single-page">
-              <div className="bulk-join-form-grid">
-                <label className="gmt-field"><span className="task-field-label">任务名称 *</span><Input value={draft.name} onChange={(_, data) => updateDraft({ name: data.value })} /></label>
-                <label className="gmt-field"><span className="task-field-label">每群目标账号数</span><Input type="number" value={String(draft.target_accounts_per_group)} onChange={(_, data) => updateDraft({ target_accounts_per_group: Math.max(1, Number(data.value) || 1) })} /></label>
-                <label className="gmt-field"><span className="task-field-label">加群间隔（秒）</span><Input type="number" value={String(draft.join_interval_seconds)} onChange={(_, data) => updateDraft({ join_interval_seconds: Math.max(1, Number(data.value) || 60) })} /></label>
-                <label className="gmt-field"><span className="task-field-label">账号并发上限</span><Input type="number" value={String(draft.max_concurrent_accounts)} onChange={(_, data) => updateDraft({ max_concurrent_accounts: Math.max(1, Number(data.value) || 5) })} /></label>
-                <label className="gmt-field bulk-join-group-field"><span className="task-field-label">账号分组 *</span><Dropdown multiselect placeholder="请选择账号分组" selectedOptions={selectedGroupOptions} value={selectedGroupSummary} onOptionSelect={(_, data) => updateDraft({ account_group_ids: data.selectedOptions.map((value) => Number(value)).filter((value) => Number.isFinite(value)) })}>{accountGroups.map((group) => <Option key={group.id} value={String(group.id)}>{group.name}</Option>)}</Dropdown></label>
-              </div>
-              <div className="bulk-join-helper-row">已选择账号分组中的账号会合并去重作为执行账号池。当前覆盖 {selectedAccountIds.size} 个账号；每个群将尽力加入 {draft.target_accounts_per_group} 个账号。</div>
-              <label className="gmt-field"><span className="task-field-label">描述</span><Textarea value={draft.description} onChange={(_, data) => updateDraft({ description: data.value })} /></label>
+                  <div className="bulk-join-form-grid">
+                    <label className="gmt-field"><span className="task-field-label">任务名称 *</span><Input value={draft.name} onChange={(_, data) => updateDraft({ name: data.value })} /></label>
+                    <label className="gmt-field"><span className="task-field-label">每群目标账号数</span><Input type="number" value={String(draft.target_accounts_per_group)} onChange={(_, data) => updateDraft({ target_accounts_per_group: Math.max(1, Number(data.value) || 1) })} /></label>
+                    <label className="gmt-field"><span className="task-field-label">加群间隔（秒）</span><Input type="number" value={String(draft.join_interval_seconds)} onChange={(_, data) => updateDraft({ join_interval_seconds: Math.max(1, Number(data.value) || 60) })} /></label>
+                    <label className="gmt-field"><span className="task-field-label">账号并发上限</span><Input type="number" value={String(draft.max_concurrent_accounts)} onChange={(_, data) => updateDraft({ max_concurrent_accounts: Math.max(1, Number(data.value) || 5) })} /></label>
+                    <label className="gmt-field bulk-join-group-field"><span className="task-field-label">账号分组 *</span><Dropdown multiselect placeholder="请选择账号分组" selectedOptions={selectedGroupOptions} value={selectedGroupSummary} onOptionSelect={(_, data) => updateDraft({ account_group_ids: data.selectedOptions.map((value) => Number(value)).filter((value) => Number.isFinite(value)) })}>{accountGroups.map((group) => <Option key={group.id} value={String(group.id)}>{group.name}</Option>)}</Dropdown></label>
+                  </div>
+                  <div className="bulk-join-helper-row">已选择账号分组中的账号会合并去重作为执行账号池。当前覆盖 {selectedAccountIds.size} 个账号；每个群将尽力加入 {draft.target_accounts_per_group} 个账号。</div>
+                  <label className="gmt-field"><span className="task-field-label">描述</span><Textarea value={draft.description} onChange={(_, data) => updateDraft({ description: data.value })} /></label>
 
-              <section className="bulk-join-selected-panel bulk-join-main-selected-panel">
-                <div className="bulk-join-panel-heading bulk-join-selected-heading">
-                  <div>
-                    <h3>已选群组</h3>
-                    <p>{showingProgressTargets ? "优先展示后端返回的群级加群进度。" : "启动前可移除误选群，导入链接和群库选择都会出现在这里。"}</p>
-                  </div>
-                  <div className="bulk-join-selected-actions">
-                    <span className="bulk-join-pane-count">{showingProgressTargets ? `${progressTargets.length} 个进度目标${shownTargets.length > progressTargets.length ? ` · ${shownTargets.length - progressTargets.length} 个未保存目标` : ""}` : selectedTargetCountLabel}</span>
-                    <Button size="small" disabled={!draft.targets.length} onClick={clearSelectedTargets}>清空已选</Button>
-                    <Button size="small" onClick={() => setDrawerOpen("import")}>导入群链接</Button>
-                    <Button size="small" appearance="primary" onClick={() => setDrawerOpen("groups")}>选择群组</Button>
-                  </div>
+                  <section className="bulk-join-selected-panel bulk-join-main-selected-panel">
+                    <div className="bulk-join-panel-heading bulk-join-selected-heading">
+                      <div>
+                        <h3>已选群组</h3>
+                        <p>{showingProgressTargets ? "优先展示后端返回的群级加群进度。" : "启动前可移除误选群，导入链接和群库选择都会出现在这里。"}</p>
+                      </div>
+                      <div className="bulk-join-selected-actions">
+                        <span className="bulk-join-pane-count">{showingProgressTargets ? `${progressTargets.length} 个进度目标${shownTargets.length > progressTargets.length ? ` · ${shownTargets.length - progressTargets.length} 个未保存目标` : ""}` : selectedTargetCountLabel}</span>
+                        <Button size="small" disabled={!draft.targets.length} onClick={clearSelectedTargets}>清空已选</Button>
+                        <Button size="small" onClick={() => setDrawerOpen("import")}>导入群链接</Button>
+                        <Button size="small" appearance="primary" onClick={() => setDrawerOpen("groups")}>选择群组</Button>
+                      </div>
+                    </div>
+                    {!shownTargets.length ? <div className="bulk-join-empty-state bulk-join-main-empty">请选择群组</div> : <div className="bulk-join-selected-list bulk-join-main-selected-list">
+                      {(showingProgressTargets ? shownTargets : pagedSelectedTargets).map((target, pageIndex) => {
+                        const index = showingProgressTargets ? pageIndex : selectedTargetPageStart + pageIndex;
+                        const title = target.group_name || target.display_link || target.group_link;
+                        const removable = draft.targets.some((item) => targetKey(item) === targetKey(target));
+                        const hasProgress = progressTargetKeys.has(targetKey(target));
+                        return <div key={`${targetKey(target)}:${index}`} className={`bulk-join-selected-row bulk-join-main-selected-row${showingProgressTargets ? " has-progress" : ""}`}>
+                          <span className="bulk-join-selected-index">{index + 1}</span>
+                          <span className="bulk-join-resource-main">
+                            <span className="bulk-join-resource-title" title={title}>{title}</span>
+                            <span className="bulk-join-resource-link" title={target.display_link || target.group_link}>{target.display_link || target.group_link}</span>
+                          </span>
+                          <span className="bulk-join-target-quota">{hasProgress ? `${target.status || "pending"} · ${target.success_count || 0}/${target.target_count || draft.target_accounts_per_group}` : `目标 ${target.target_count || draft.target_accounts_per_group} 个账号`}</span>
+                          {showingProgressTargets && <span className="bulk-join-target-error" title={target.error_message || ""}>{hasProgress ? target.error_message || "-" : "未保存"}</span>}
+                          <Button size="small" disabled={!removable} onClick={() => removeTargetsByKey(new Set([targetKey(target)]))}>移除</Button>
+                        </div>;
+                      })}
+                    </div>}
+                    {!showingProgressTargets && draft.targets.length > SELECTED_TARGET_PAGE_SIZE && <div className="bulk-join-selected-pagination bulk-join-library-pagination">
+                      <Button size="small" disabled={safeSelectedTargetPage <= 1} onClick={() => setSelectedTargetPage((page) => Math.max(1, page - 1))}>上一页</Button>
+                      <span>{selectedTargetPageLabel}</span>
+                      <Button size="small" disabled={safeSelectedTargetPage >= totalSelectedTargetPages} onClick={() => setSelectedTargetPage((page) => Math.min(totalSelectedTargetPages, page + 1))}>下一页</Button>
+                    </div>}
+                  </section>
                 </div>
-                {!shownTargets.length ? <div className="bulk-join-empty-state bulk-join-main-empty">请选择群组</div> : <div className="bulk-join-selected-list bulk-join-main-selected-list">
-                  {(showingProgressTargets ? shownTargets : pagedSelectedTargets).map((target, pageIndex) => {
-                    const index = showingProgressTargets ? pageIndex : selectedTargetPageStart + pageIndex;
-                    const title = target.group_name || target.display_link || target.group_link;
-                    const removable = draft.targets.some((item) => targetKey(item) === targetKey(target));
-                    const hasProgress = progressTargetKeys.has(targetKey(target));
-                    return <div key={`${targetKey(target)}:${index}`} className={`bulk-join-selected-row bulk-join-main-selected-row${showingProgressTargets ? " has-progress" : ""}`}>
-                      <span className="bulk-join-selected-index">{index + 1}</span>
-                      <span className="bulk-join-resource-main">
-                        <span className="bulk-join-resource-title" title={title}>{title}</span>
-                        <span className="bulk-join-resource-link" title={target.display_link || target.group_link}>{target.display_link || target.group_link}</span>
-                      </span>
-                      <span className="bulk-join-target-quota">{hasProgress ? `${target.status || "pending"} · ${target.success_count || 0}/${target.target_count || draft.target_accounts_per_group}` : `目标 ${target.target_count || draft.target_accounts_per_group} 个账号`}</span>
-                      {showingProgressTargets && <span className="bulk-join-target-error" title={target.error_message || ""}>{hasProgress ? target.error_message || "-" : "未保存"}</span>}
-                      <Button size="small" disabled={!removable} onClick={() => removeTargetsByKey(new Set([targetKey(target)]))}>移除</Button>
-                    </div>;
-                  })}
-                </div>}
-                {!showingProgressTargets && draft.targets.length > SELECTED_TARGET_PAGE_SIZE && <div className="bulk-join-selected-pagination bulk-join-library-pagination">
-                  <Button size="small" disabled={safeSelectedTargetPage <= 1} onClick={() => setSelectedTargetPage((page) => Math.max(1, page - 1))}>上一页</Button>
-                  <span>{selectedTargetPageLabel}</span>
-                  <Button size="small" disabled={safeSelectedTargetPage >= totalSelectedTargetPages} onClick={() => setSelectedTargetPage((page) => Math.min(totalSelectedTargetPages, page + 1))}>下一页</Button>
-                </div>}
-              </section>
-              </div>
               </div>
             </DialogContent>
             <DialogActions>
