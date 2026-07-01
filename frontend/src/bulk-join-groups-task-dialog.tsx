@@ -279,15 +279,17 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
             <DialogContent className="group-message-dialog-content">
               <div className={`bulk-join-dialog-layout${drawerOpen ? " has-drawer" : ""}`}>
                 <div className="gmt-scroll-body bulk-join-single-page">
-                  <div className="bulk-join-form-grid">
-                    <label className="gmt-field"><span className="task-field-label">任务名称 *</span><Input value={draft.name} onChange={(_, data) => updateDraft({ name: data.value })} /></label>
-                    <label className="gmt-field"><span className="task-field-label">每群目标账号数</span><Input type="number" value={String(draft.target_accounts_per_group)} onChange={(_, data) => updateDraft({ target_accounts_per_group: Math.max(1, Number(data.value) || 1) })} /></label>
-                    <label className="gmt-field"><span className="task-field-label">加群间隔（秒）</span><Input type="number" value={String(draft.join_interval_seconds)} onChange={(_, data) => updateDraft({ join_interval_seconds: Math.max(1, Number(data.value) || 60) })} /></label>
-                    <label className="gmt-field"><span className="task-field-label">账号并发上限</span><Input type="number" value={String(draft.max_concurrent_accounts)} onChange={(_, data) => updateDraft({ max_concurrent_accounts: Math.max(1, Number(data.value) || 5) })} /></label>
-                    <label className="gmt-field bulk-join-group-field"><span className="task-field-label">账号分组 *</span><Dropdown multiselect placeholder="请选择账号分组" selectedOptions={selectedGroupOptions} value={selectedGroupSummary} onOptionSelect={(_, data) => updateDraft({ account_group_ids: data.selectedOptions.map((value) => Number(value)).filter((value) => Number.isFinite(value)) })}>{accountGroups.map((group) => <Option key={group.id} value={String(group.id)}>{group.name}</Option>)}</Dropdown></label>
+                  <div className="bulk-join-top-section">
+                    <div className="bulk-join-form-grid">
+                      <label className="gmt-field"><span className="task-field-label">任务名称 *</span><Input value={draft.name} onChange={(_, data) => updateDraft({ name: data.value })} /></label>
+                      <label className="gmt-field"><span className="task-field-label">每群目标账号数</span><Input type="number" value={String(draft.target_accounts_per_group)} onChange={(_, data) => updateDraft({ target_accounts_per_group: Math.max(1, Number(data.value) || 1) })} /></label>
+                      <label className="gmt-field"><span className="task-field-label">加群间隔（秒）</span><Input type="number" value={String(draft.join_interval_seconds)} onChange={(_, data) => updateDraft({ join_interval_seconds: Math.max(1, Number(data.value) || 60) })} /></label>
+                      <label className="gmt-field"><span className="task-field-label">账号并发上限</span><Input type="number" value={String(draft.max_concurrent_accounts)} onChange={(_, data) => updateDraft({ max_concurrent_accounts: Math.max(1, Number(data.value) || 5) })} /></label>
+                      <label className="gmt-field bulk-join-group-field"><span className="task-field-label">账号分组 *</span><Dropdown multiselect placeholder="请选择账号分组" selectedOptions={selectedGroupOptions} value={selectedGroupSummary} onOptionSelect={(_, data) => updateDraft({ account_group_ids: data.selectedOptions.map((value) => Number(value)).filter((value) => Number.isFinite(value)) })}>{accountGroups.map((group) => <Option key={group.id} value={String(group.id)}>{group.name}</Option>)}</Dropdown></label>
+                    </div>
+                    <div className="bulk-join-helper-row">已选择账号分组中的账号会合并去重作为执行账号池。当前覆盖 {selectedAccountIds.size} 个账号；每个群将尽力加入 {draft.target_accounts_per_group} 个账号。</div>
+                    <label className="gmt-field bulk-join-description-field"><span className="task-field-label">描述</span><Input value={draft.description} onChange={(_, data) => updateDraft({ description: data.value })} /></label>
                   </div>
-                  <div className="bulk-join-helper-row">已选择账号分组中的账号会合并去重作为执行账号池。当前覆盖 {selectedAccountIds.size} 个账号；每个群将尽力加入 {draft.target_accounts_per_group} 个账号。</div>
-                  <label className="gmt-field bulk-join-description-field"><span className="task-field-label">描述</span><Input value={draft.description} onChange={(_, data) => updateDraft({ description: data.value })} /></label>
 
                   <section className="bulk-join-selected-panel bulk-join-main-selected-panel">
                     <div className="bulk-join-panel-heading bulk-join-selected-heading">

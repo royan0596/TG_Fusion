@@ -30,7 +30,12 @@
 
 .bulk-join-single-page {
   display: grid;
-  gap: 12px;
+  gap: 10px;
+}
+
+.bulk-join-top-section {
+  display: grid;
+  gap: 4px;
 }
 
 .bulk-join-form-grid {
@@ -57,17 +62,23 @@
 
 .bulk-join-helper-row {
   min-width: 0;
-  margin: -2px 0 -4px;
+  margin: 0;
+  padding: 1px 0;
   overflow: hidden;
   color: #6b7280;
   font-size: 12px;
-  line-height: 1.2;
+  line-height: 1.15;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .bulk-join-description-field {
-  gap: 3px;
+  gap: 2px;
+}
+
+.bulk-join-description-field .task-field-label {
+  min-height: 14px;
+  line-height: 1.15;
 }
 
 .bulk-join-description-field .fui-Input {
