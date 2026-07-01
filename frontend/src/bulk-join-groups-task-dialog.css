@@ -45,6 +45,16 @@
   min-width: 0;
 }
 
+.bulk-join-form-grid .fui-Input,
+.bulk-join-form-grid .fui-Dropdown {
+  width: 100%;
+  min-width: 0;
+}
+
+.bulk-join-form-grid .fui-Input input {
+  min-width: 0;
+}
+
 .bulk-join-helper-row {
   padding: 8px 10px;
   border: 1px solid #dbeafe;
