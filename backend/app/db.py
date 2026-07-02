@@ -855,8 +855,8 @@ DEFAULT_RISK_TEMPLATES = [
 ]
 LEGACY_DEFAULT_RISK_KEYS = ("warmup", "observe", "normal", "quarantine")
 
-TG_RESOURCE_SYSTEM_CATEGORY_FROM_TASK = "来自任务"
-TG_RESOURCE_SYSTEM_CATEGORY_FROM_CHANNEL = "来自频道"
+TG_RESOURCE_SYSTEM_CATEGORY_FROM_TASK = "From Tasks"
+TG_RESOURCE_SYSTEM_CATEGORY_FROM_CHANNEL = "From Channels"
 TG_RESOURCE_SYSTEM_CATEGORY_RESERVED_NAMES = {TG_RESOURCE_SYSTEM_CATEGORY_FROM_TASK, TG_RESOURCE_SYSTEM_CATEGORY_FROM_CHANNEL}
 TG_GROUP_LINK_RE = re.compile(
     r"(?:(?:https?://)?(?:t\.me|telegram\.me)/(?:joinchat/[A-Za-z0-9_-]+|\+[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9_]{2,31})(?:/[^\s<>()\[\]{}\"'，。！？、]*)?)",
@@ -1303,6 +1303,29 @@ async def initialize_database() -> None:
             "UPDATE tg_resource_categories SET is_system = 1 WHERE name = ?",
             [(name,) for name in TG_RESOURCE_SYSTEM_CATEGORY_RESERVED_NAMES],
         )
+        
+        # Migrate resources from old Chinese category names to English ones, then delete old categories
+        cursor = await db.execute(
+            "SELECT id, name FROM tg_resource_categories WHERE name IN (?, ?, ?, ?)",
+            ("来自任务", "来自频道", "From Tasks", "From Channels")
+        )
+        categories = {row[1]: row[0] for row in await cursor.fetchall()}
+        await cursor.close()
+        
+        if "来自任务" in categories and "From Tasks" in categories:
+            await db.execute(
+                "UPDATE tg_resources SET category_id = ? WHERE category_id = ?",
+                (categories["From Tasks"], categories["来自任务"])
+            )
+            await db.execute("DELETE FROM tg_resource_categories WHERE id = ?", (categories["来自任务"],))
+        
+        if "来自频道" in categories and "From Channels" in categories:
+            await db.execute(
+                "UPDATE tg_resources SET category_id = ? WHERE category_id = ?",
+                (categories["From Channels"], categories["来自频道"])
+            )
+            await db.execute("DELETE FROM tg_resource_categories WHERE id = ?", (categories["来自频道"],))
+        
         await db.executemany(
             """
             INSERT OR IGNORE INTO risk_templates(key, name, hour, day, dm_interval_seconds, join_day, gmsg_hour, gmsg_day, cross_group_message_interval_seconds, passive_reply_unlimited, note, color)
@@ -8446,7 +8469,7 @@ async def auto_ingest_task_message_group_links(raw_links: list[str]) -> int:
 
 async def _auto_ingest_task_resources(payload: dict) -> None:
     """After a task is saved, insert any of its group/channel links that are not yet in tg_resources.
-    Newly inserted rows are placed into the system category "来自任务" with source=auto_from_task.
+    Newly inserted rows are placed into the system category "From Tasks" with source=auto_from_task.
     Existing rows are left untouched (skip strategy).
     """
     candidates: dict[str, dict] = {}
