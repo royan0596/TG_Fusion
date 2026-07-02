@@ -22,8 +22,8 @@ import "./bulk-join-groups-task-dialog.css";
 
 type Account = { id: number; group_id: number | null; phone: string; display_name: string; group_name: string; status?: string };
 type AccountGroup = { id: number; name: string };
-type TgResource = { id: number; link: string; display_link?: string; title?: string; kind?: string; member_count?: number; category?: string; category_name?: string; availability?: string };
-type TgResourceCategory = { id: number; name: string };
+type TgResource = { id: number; link: string; display_link?: string; title?: string; kind?: string; member_count?: number; tag_ids?: number[]; tag_names?: string[]; availability?: string };
+type TgResourceTag = { id: number; name: string };
 type TargetRow = { id?: number; tg_resource_id?: number; group_link: string; display_link?: string; group_name?: string; status?: string; success_count?: number; target_count?: number; error_message?: string };
 type DrawerKind = "groups" | "import" | null;
 
@@ -135,9 +135,9 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
   const [draft, setDraft] = useState<BulkJoinGroupsTaskPayload>({ ...DEFAULT_PAYLOAD });
   const [importText, setImportText] = useState("");
   const [resources, setResources] = useState<TgResource[]>([]);
-  const [resourceCategories, setResourceCategories] = useState<TgResourceCategory[]>([]);
+  const [resourceTags, setResourceTags] = useState<TgResourceTag[]>([]);
   const [resourceSearch, setResourceSearch] = useState("");
-  const [resourceCategoryFilter, setResourceCategoryFilter] = useState("");
+  const [resourceTagFilter, setResourceTagFilter] = useState<string[]>([]);
   const [resourcePage, setResourcePage] = useState(1);
   const [selectedTargetPage, setSelectedTargetPage] = useState(1);
   const [resourceTotal, setResourceTotal] = useState(0);
@@ -161,7 +161,7 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
     });
     setImportText("");
     setResourceSearch("");
-    setResourceCategoryFilter("");
+    setResourceTagFilter([]);
     setResourcePage(1);
     setSelectedTargetPage(1);
     setProgressTargets([]);
@@ -170,10 +170,10 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
   useEffect(() => {
     if (!open || drawerOpen !== "groups") return;
     let cancelled = false;
-    void fetch(`${apiBase}/api/tg-resource-categories`).then((res) => res.json()).then((data) => {
-      if (!cancelled) setResourceCategories(data.items || []);
+    void fetch(`${apiBase}/api/tg-resource-tags`).then((res) => res.json()).then((data) => {
+      if (!cancelled) setResourceTags(data.items || []);
     }).catch(() => {
-      if (!cancelled) setResourceCategories([]);
+      if (!cancelled) setResourceTags([]);
     });
     return () => { cancelled = true; };
   }, [open, drawerOpen, apiBase]);
@@ -181,7 +181,7 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
   useEffect(() => {
     if (!open || drawerOpen !== "groups") return;
     setResourcePage(1);
-  }, [open, drawerOpen, resourceSearch, resourceCategoryFilter]);
+  }, [open, drawerOpen, resourceSearch, resourceTagFilter]);
 
   useEffect(() => {
     const totalPages = Math.max(1, Math.ceil(draft.targets.length / SELECTED_TARGET_PAGE_SIZE));
@@ -193,7 +193,7 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
     const params = new URLSearchParams();
     params.set("kind", "group");
     if (resourceSearch.trim()) params.set("search", resourceSearch.trim());
-    if (resourceCategoryFilter) params.set("category_id", resourceCategoryFilter);
+    if (resourceTagFilter.length > 0) params.set("tag_ids", resourceTagFilter.join(","));
     params.set("limit", String(RESOURCE_PAGE_SIZE));
     params.set("offset", String(Math.max(0, resourcePage - 1) * RESOURCE_PAGE_SIZE));
     let cancelled = false;
@@ -212,7 +212,7 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
       if (!cancelled) setResourcesLoading(false);
     });
     return () => { cancelled = true; };
-  }, [open, drawerOpen, resourceSearch, resourceCategoryFilter, resourcePage, apiBase]);
+  }, [open, drawerOpen, resourceSearch, resourceTagFilter, resourcePage, apiBase]);
 
   useEffect(() => {
     if (!open || !editingTask?.id) return;
@@ -308,7 +308,10 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
     if (count >= 10000) return `${(count / 10000).toFixed(count >= 100000 ? 0 : 1)}万成员`;
     return `${count.toLocaleString()} 成员`;
   };
-  const resourceMeta = (resource: TgResource) => [formatMemberCount(resource.member_count), resource.category_name || resource.category, resource.availability].filter(Boolean).join(" · ");
+  const resourceMeta = (resource: TgResource) => {
+    const tags = resource.tag_names && resource.tag_names.length > 0 ? resource.tag_names.join(", ") : "";
+    return [formatMemberCount(resource.member_count), tags, resource.availability].filter(Boolean).join(" · ");
+  };
   const renderTargetProgress = (target: TargetRow) => {
     const rawStatus = (target.status || "pending").trim() || "pending";
     const normalizedStatus = rawStatus.toLowerCase();
@@ -455,10 +458,19 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
         <DrawerBody className="bulk-join-drawer-body">
           <div className="bulk-join-library-tools">
             <Input placeholder="搜索群名或链接" value={resourceSearch} onChange={(_, data) => setResourceSearch(data.value)} />
-            <Select value={resourceCategoryFilter} onChange={(_, data) => setResourceCategoryFilter(data.value)} aria-label="群库分类筛选">
-              <option value="">全部分类</option>
-              {resourceCategories.map((category) => <option key={category.id} value={String(category.id)}>{category.name}</option>)}
-            </Select>
+            <select 
+              multiple 
+              size={1}
+              value={resourceTagFilter} 
+              onChange={(event) => {
+                const selected = Array.from(event.target.selectedOptions).map(opt => opt.value);
+                setResourceTagFilter(selected);
+              }} 
+              aria-label="群库标签筛选"
+              style={{ minWidth: "150px" }}
+            >
+              {resourceTags.map((tag) => <option key={tag.id} value={String(tag.id)}>{tag.name}</option>)}
+            </select>
             <Button size="small" disabled={!availableResources.length} onClick={addAvailableResources}>添加当前结果</Button>
           </div>
           <div className="bulk-join-resource-list" aria-busy={resourcesLoading}>

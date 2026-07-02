@@ -30,6 +30,7 @@
 !/frontend/src/group-message-task-dialog.tsx
 !/frontend/src/active-user-collect-task-dialog.tsx
 !/frontend/src/bulk-join-groups-task-dialog.tsx
+!/frontend/src/account-nurture-task-dialog.tsx
 !/frontend/src/vite-env.d.ts
 !/frontend/src/i18n.tsx
 !/frontend/src/assets/

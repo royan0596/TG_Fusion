@@ -15,6 +15,7 @@ import {
   ToolbarButton,
   Tooltip,
 } from "@fluentui/react-components";
+import { useI18n } from "./i18n";
 
 type Account = {
   id: number;
@@ -118,7 +119,7 @@ type Props = {
   statusChanging?: boolean;
 };
 
-function inferGroupName(groupLink: string) {
+function inferGroupName(groupLink: string, fallback: string) {
   const cleaned = groupLink
     .trim()
     .replace(/^https?:\/\//i, "")
@@ -126,14 +127,14 @@ function inferGroupName(groupLink: string) {
     .replace(/^@/, "")
     .replace(/^\//, "")
     .replace(/\/$/, "");
-  return cleaned || "未命名群";
+  return cleaned || fallback;
 }
 
-function formatAccountStatus(status?: string) {
-  if (status === "online") return "在线";
-  if (status === "validating") return "验证中";
-  if (status === "exception") return "异常";
-  return "离线";
+function formatAccountStatus(status: string | undefined, t: (key: string, params?: Record<string, string | number>) => string) {
+  if (status === "online") return t("taskDialog.accountOnline");
+  if (status === "validating") return t("taskDialog.accountValidating");
+  if (status === "exception") return t("taskDialog.accountException");
+  return t("taskDialog.accountOffline");
 }
 
 function normalizeTaskGroupLink(value: string) {
@@ -240,8 +241,7 @@ function TrashTaskIcon() {
 
 function sortIdsByAccountOrder(accounts: Account[], ids: number[]) {
   const order = new Map(accounts.map((account, index) => [account.id, index]));
-  return Array.from(new Set(ids))
-    .filter((id) => accounts.some((account) => account.id === id))
+  return Array.from(new Set(ids.map(Number).filter((id) => Number.isInteger(id) && id > 0)))
     .sort(
       (left, right) =>
         (order.get(left) ?? Number.MAX_SAFE_INTEGER) -
@@ -276,6 +276,7 @@ export function TaskDialogShell({
   starting = false,
   statusChanging = false,
 }: Props) {
+  const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<DialogTab>("basic");
   const [pendingGroupLink, setPendingGroupLink] = useState("");
   const [pendingAccountIds, setPendingAccountIds] = useState<number[]>([]);
@@ -301,13 +302,13 @@ export function TaskDialogShell({
       title: string;
       member_count: number;
       language?: string;
-      category_id?: number | null;
-      category_name?: string;
+      tag_ids?: number[];
+      tag_names?: string[];
     }[]
   >([]);
   const [resourcePickerSearch, setResourcePickerSearch] = useState("");
-  const [resourcePickerCategory, setResourcePickerCategory] = useState("");
-  const [resourcePickerCategories, setResourcePickerCategories] = useState<
+  const [resourcePickerTagFilter, setResourcePickerTagFilter] = useState<string[]>([]);
+  const [resourcePickerTags, setResourcePickerTags] = useState<
     { id: number; name: string }[]
   >([]);
   const [resourcePickerSelected, setResourcePickerSelected] = useState<
@@ -369,7 +370,7 @@ export function TaskDialogShell({
         keyword: item.hit_keyword || "-",
         target: item.target_display_name || "-",
         status: item.status,
-        detail: "私聊会话",
+        detail: t("taskDialog.directConversation"),
       })),
     ...forwardRecords
       .filter((item) => item.task_id === taskId)
@@ -380,7 +381,7 @@ export function TaskDialogShell({
         keyword: item.keyword || "-",
         target: item.target_name || "-",
         status: item.status,
-        detail: item.error_message || "转发记录",
+        detail: item.error_message || t("taskDialog.forwardRecord"),
       })),
   ];
   const taskGroupSelectionKeys = useMemo(
@@ -436,7 +437,7 @@ export function TaskDialogShell({
       ...draft.task_groups,
       {
         group_link: groupLink,
-        group_name: inferGroupName(groupLink),
+        group_name: inferGroupName(groupLink, t("taskDialog.unnamedGroup")),
         member_count: 0,
         account_ids: pendingAccountIds,
       },
@@ -464,7 +465,7 @@ export function TaskDialogShell({
       .filter((link) => !existing.has(normalizeTaskGroupLink(link)))
       .map((link) => ({
         group_link: link,
-        group_name: inferGroupName(link),
+        group_name: inferGroupName(link, t("taskDialog.unnamedGroup")),
         member_count: 0,
         account_ids: selectedAccountIds.length ? [selectedAccountIds[0]] : [],
       }));
@@ -556,13 +557,13 @@ export function TaskDialogShell({
   async function openResourcePicker() {
     setResourcePickerOpen(true);
     setResourcePickerSearch("");
-    setResourcePickerCategory("");
+    setResourcePickerTagFilter([]);
     setResourcePickerSelected(new Set());
     setResourcePickerPage(1);
     try {
-      const [resResponse, catResponse] = await Promise.all([
+      const [resResponse, tagResponse] = await Promise.all([
         fetch(`${apiBase}/api/tg-resources/for-sending?kind=group`),
-        fetch(`${apiBase}/api/tg-resource-categories`),
+        fetch(`${apiBase}/api/tg-resource-tags`),
       ]);
       if (resResponse.ok) {
         const data = (await resResponse.json()) as {
@@ -583,11 +584,11 @@ export function TaskDialogShell({
           ),
         );
       }
-      if (catResponse.ok) {
-        const data = (await catResponse.json()) as {
+      if (tagResponse.ok) {
+        const data = (await tagResponse.json()) as {
           items: { id: number; name: string }[];
         };
-        setResourcePickerCategories(data.items || []);
+        setResourcePickerTags(data.items || []);
       }
     } catch {
       /* ignore */
@@ -607,7 +608,7 @@ export function TaskDialogShell({
       .map((item) => ({
         group_link: item.display_link || item.link,
         group_name:
-          item.title || inferGroupName(item.display_link || item.link),
+          item.title || inferGroupName(item.display_link || item.link, t("taskDialog.unnamedGroup")),
         member_count: item.member_count || 0,
         account_ids: selectedAccountIds.length ? [selectedAccountIds[0]] : [],
       }));
@@ -617,12 +618,11 @@ export function TaskDialogShell({
 
   const filteredResourcePickerItems = useMemo(() => {
     let list = resourcePickerItems;
-    if (resourcePickerCategory)
-      list = list.filter(
-        (item) =>
-          String((item as Record<string, unknown>).category_id ?? "") ===
-          resourcePickerCategory,
+    if (resourcePickerTagFilter.length > 0) {
+      list = list.filter((item) =>
+        item.tag_ids && item.tag_ids.some(id => resourcePickerTagFilter.includes(String(id)))
       );
+    }
     const term = resourcePickerSearch.trim().toLowerCase();
     if (term)
       list = list.filter(
@@ -631,7 +631,7 @@ export function TaskDialogShell({
           (item.title || "").toLowerCase().includes(term),
       );
     return list;
-  }, [resourcePickerItems, resourcePickerSearch, resourcePickerCategory]);
+  }, [resourcePickerItems, resourcePickerSearch, resourcePickerTagFilter]);
   const PICKER_PAGE_SIZE = 30;
   const resourcePickerTotalPages = Math.max(
     1,
@@ -665,9 +665,9 @@ export function TaskDialogShell({
   const busy = saving || starting || statusChanging;
   const statusButtonLabel = editing && taskId
     ? draft.status === "running"
-      ? statusChanging ? "停止中..." : "停止"
-      : statusChanging ? "启动中..." : "启动"
-    : starting ? "启动中..." : "启动";
+      ? statusChanging ? t("taskDialog.stopping") : t("common.stop")
+      : statusChanging ? t("taskDialog.starting") : t("common.start")
+    : starting ? t("taskDialog.starting") : t("common.start");
 
   function handleToggleStatus() {
     if (editing && taskId && onSetStatus) {
@@ -679,11 +679,11 @@ export function TaskDialogShell({
 
   return (
     <>
-      <Dialog open={open}>
+      <Dialog open={open} onOpenChange={(_, data) => !data.open && onClose()}>
         <DialogSurface className="monitor-task-dialog-surface">
           <DialogBody className="group-message-dialog-body">
             <DialogTitle>
-              {editing ? "编辑群组信息监控" : "新建群组信息监控"}
+              {editing ? t("taskDialog.editMonitor") : t("taskDialog.newMonitor")}
             </DialogTitle>
             <DialogContent className="group-message-dialog-content gmt-dialog-content-fixed">
               <TabList
@@ -691,11 +691,11 @@ export function TaskDialogShell({
                 selectedValue={visibleActiveTab}
                 onTabSelect={(_, data) => setActiveTab(data.value as DialogTab)}
               >
-                <Tab value="basic">任务基本信息</Tab>
-                <Tab value="groups">目标任务群（{groupCount}）</Tab>
-                <Tab value="accounts">任务账号（{accountCount}）</Tab>
+                <Tab value="basic">{t("taskDialog.basicTab")}</Tab>
+                <Tab value="groups">{t("taskDialog.groupsTab", { count: groupCount })}</Tab>
+                <Tab value="accounts">{t("taskDialog.accountsTab", { count: accountCount })}</Tab>
                 {editing && (
-                  <Tab value="hits">命中记录（{monitorHits.length}）</Tab>
+                  <Tab value="hits">{t("taskDialog.hitsTab", { count: monitorHits.length })}</Tab>
                 )}
               </TabList>
               <div className="gmt-scroll-body">
@@ -703,11 +703,11 @@ export function TaskDialogShell({
                   <section className="monitor-task-basic-flat">
                     <div className="monitor-task-block">
                       <div className="monitor-task-block-head">
-                        <h3 className="monitor-task-block-title">任务配置</h3>
+                        <h3 className="monitor-task-block-title">{t("taskDialog.taskConfig")}</h3>
                       </div>
                       <div className="monitor-task-row monitor-task-row-2col">
                         <label>
-                          <span className="task-field-label">行为模式</span>
+                          <span className="task-field-label">{t("taskDialog.behaviorMode")}</span>
                           <select
                             className="task-field-select"
                             value={draft.behavior_mode}
@@ -715,27 +715,27 @@ export function TaskDialogShell({
                               update({ behavior_mode: event.target.value })
                             }
                           >
-                            <option value="dm">私聊</option>
-                            <option value="forward">转发</option>
+                            <option value="dm">{t("taskDialog.dm")}</option>
+                            <option value="forward">{t("taskDialog.forward")}</option>
                           </select>
                         </label>
                         <label>
                           <span className="task-field-label">
-                            任务名称 <span className="required-mark">*</span>
+                            {t("taskDialog.taskName")} <span className="required-mark">*</span>
                           </span>
                           <Input
                             className="task-field-input"
-                            placeholder="任务名称"
+                            placeholder={t("taskDialog.taskName")}
                             value={draft.name}
                             onChange={(_, data) => update({ name: data.value })}
                           />
                         </label>
                       </div>
                       <label className="monitor-task-row-1col">
-                        <span className="task-field-label">关键词</span>
+                        <span className="task-field-label">{t("taskDialog.keywords")}</span>
                         <Input
                           className="task-field-input"
-                          placeholder="用空格或英文逗号分隔多个关键词"
+                          placeholder={t("taskDialog.keywordsPlaceholder")}
                           value={draft.keywords}
                           onChange={(_, data) =>
                             update({ keywords: data.value })
@@ -745,7 +745,7 @@ export function TaskDialogShell({
                       <div className="monitor-task-inline-row">
                         <label className="monitor-task-poll-inline">
                           <span className="task-field-label">
-                            同用户每日最多触发
+                              {t("taskDialog.dailyTriggerLimit")}
                           </span>
                           <Input
                             className="task-field-input monitor-task-poll-input"
@@ -765,7 +765,7 @@ export function TaskDialogShell({
                         <span className="monitor-task-checkbox-help">
                           <Checkbox
                             checked={draft.monitor_collect_group_links}
-                            label="监控同时收集群链接"
+                            label={t("taskDialog.collectGroupLinks")}
                             onChange={(_, data) =>
                               update({
                                 monitor_collect_group_links: Boolean(
@@ -775,9 +775,9 @@ export function TaskDialogShell({
                             }
                           />
                           <button
-                            aria-label="监控同时收集群链接说明"
+                            aria-label={t("taskDialog.collectGroupLinksHelp")}
                             className="task-field-help-button"
-                            title="监控群消息的同时会收集群链接用来补充群资源库（这里不受关键词约束）"
+                            title={t("taskDialog.collectGroupLinksHelp")}
                             type="button"
                           >
                             <span className="task-field-help-icon">?</span>
@@ -785,14 +785,14 @@ export function TaskDialogShell({
                         </span>
                         <Checkbox
                           checked={draft.skip_join_monitor}
-                          label="免加入群监听"
+                          label={t("taskDialog.skipJoinMonitor")}
                           onChange={(_, data) =>
                             update({ skip_join_monitor: Boolean(data.checked) })
                           }
                         />
                         <Checkbox
                           checked={draft.auto_collect_customers}
-                          label="自动收录客户库"
+                          label={t("taskDialog.autoCollectCustomers")}
                           onChange={(_, data) =>
                             update({
                               auto_collect_customers: Boolean(data.checked),
@@ -802,7 +802,7 @@ export function TaskDialogShell({
                         {draft.skip_join_monitor && (
                           <label className="monitor-task-poll-inline">
                             <span className="task-field-label">
-                              轮询间隔（秒）
+                              {t("taskDialog.pollInterval")}
                             </span>
                             <Input
                               className="task-field-input monitor-task-poll-input"
@@ -826,20 +826,20 @@ export function TaskDialogShell({
                       <div className="monitor-task-block-head">
                         <h3 className="monitor-task-block-title">
                           {draft.behavior_mode === "forward"
-                            ? "转发目标"
+                            ? t("taskDialog.forwardTarget")
                             : draft.ai_prompt_enabled
-                            ? "AI 提示词"
-                            : "首句模板"}{" "}
+                            ? t("taskDialog.aiPrompt")
+                            : t("taskDialog.firstReplyTemplate")}{" "}
                           <span className="required-mark">*</span>
                         </h3>
                         <Toolbar
                           className="monitor-task-flat-toolbar"
-                          aria-label="话术工具栏"
+                          aria-label={t("taskDialog.scriptToolbar")}
                         >
                           {draft.behavior_mode === "forward" && (
                             <Checkbox
                               checked={draft.forward_as_original}
-                              label="原文转发"
+                              label={t("taskDialog.forwardOriginal")}
                               onChange={(_, data) =>
                                 update({
                                   forward_as_original: Boolean(data.checked),
@@ -850,7 +850,7 @@ export function TaskDialogShell({
                           {draft.behavior_mode === "forward" && (
                             <Checkbox
                               checked={draft.forward_append_context}
-                              label="附加群链接、用户名和命中关键词"
+                              label={t("taskDialog.appendContext")}
                               onChange={(_, data) =>
                                 update({
                                   forward_append_context: Boolean(data.checked),
@@ -861,7 +861,7 @@ export function TaskDialogShell({
                           {draft.behavior_mode !== "forward" && (
                             <Checkbox
                               checked={draft.ai_followup_enabled}
-                              label="AI续聊"
+                              label={t("taskDialog.aiFollowup")}
                               onChange={(_, data) =>
                                 update({
                                   ai_followup_enabled: Boolean(data.checked),
@@ -871,7 +871,7 @@ export function TaskDialogShell({
                           )}
                           <Checkbox
                             checked={draft.ai_intent_enabled}
-                            label="AI过滤规则"
+                            label={t("taskDialog.aiIntentRule")}
                             onChange={(_, data) =>
                               update({
                                 ai_intent_enabled: Boolean(data.checked),
@@ -888,14 +888,14 @@ export function TaskDialogShell({
                                 })
                               }
                             >
-                              <option value="skip">符合时跳过</option>
-                              <option value="continue">符合时继续</option>
+                              <option value="skip">{t("taskDialog.intentSkip")}</option>
+                              <option value="continue">{t("taskDialog.intentContinue")}</option>
                             </select>
                           )}
                           {draft.behavior_mode !== "forward" && (
                             <Checkbox
                               checked={draft.ai_prompt_enabled}
-                              label="AI首句生成"
+                              label={t("taskDialog.aiFirstReply")}
                               onChange={(_, data) =>
                                 update({
                                   ai_prompt_enabled: Boolean(data.checked),
@@ -908,7 +908,7 @@ export function TaskDialogShell({
                               <>
                                 <Checkbox
                                   checked={draft.enable_group_profile}
-                                  label="识别群组画像"
+                                  label={t("taskDialog.groupProfile")}
                                   onChange={(_, data) =>
                                     update({
                                       enable_group_profile: Boolean(data.checked),
@@ -916,7 +916,7 @@ export function TaskDialogShell({
                                   }
                                 />
                                 <Tooltip
-                                  content="AI会先分析群聊天记录，识别群风格（技术讨论/灰产广告/跨境电商等），然后生成更贴合群氛围的话术"
+                                  content={t("taskDialog.groupProfileHelp")}
                                   relationship="description"
                                 >
                                   <button className="task-field-help-button" type="button">
@@ -924,7 +924,7 @@ export function TaskDialogShell({
                                   </button>
                                 </Tooltip>
                                 <ToolbarButton onClick={onPreviewFirstReplies}>
-                                  预览生成效果
+                                  {t("taskDialog.previewGenerate")}
                                 </ToolbarButton>
                               </>
                             )}
@@ -934,10 +934,10 @@ export function TaskDialogShell({
                         className="monitor-task-flat-textarea"
                         placeholder={
                           draft.behavior_mode === "forward"
-                            ? "填写转发目标，每行一个目标。"
+                            ? t("taskDialog.forwardPlaceholder")
                             : draft.ai_prompt_enabled
-                            ? "填写 AI 生成要求，例如：结合群名和关键词写一条自然的开场白。"
-                            : "每行一条固定话术，发送时轮换选用。"
+                            ? t("taskDialog.aiPromptPlaceholder")
+                            : t("taskDialog.templatePlaceholder")
                         }
                         value={draft.first_reply_templates}
                         onChange={(event) =>
@@ -945,12 +945,12 @@ export function TaskDialogShell({
                         }
                       />
                       <span className="monitor-task-helper-text">
-                        已填写 {templateCount} 行。
+                        {t("taskDialog.filledLines", { count: templateCount })}
                       </span>
                       {draft.ai_intent_enabled && (
                         <textarea
                           className="monitor-task-flat-textarea monitor-task-flat-textarea-compact"
-                          placeholder="填写过滤规则。例如：消息是广告、招聘、引流、无关闲聊"
+                          placeholder={t("taskDialog.intentPlaceholder")}
                           value={draft.ai_intent_prompt}
                           onChange={(event) =>
                             update({ ai_intent_prompt: event.target.value })
@@ -961,39 +961,39 @@ export function TaskDialogShell({
                     {draft.behavior_mode !== "forward" && draft.ai_followup_enabled && (
                       <div className="monitor-task-block">
                         <div className="monitor-task-block-head">
-                          <h3 className="monitor-task-block-title">AI 续聊配置</h3>
+                          <h3 className="monitor-task-block-title">{t("taskDialog.aiFollowupConfig")}</h3>
                         </div>
                         <div className="gmt-row gmt-row-3col">
                           <label className="gmt-field">
-                            <span className="task-field-label">知识库来源</span>
+                            <span className="task-field-label">{t("taskDialog.knowledgeSource")}</span>
                             <select className="task-field-select" value={draft.ai_knowledge_base_source || "default"} onChange={(event) => update({ ai_knowledge_base_source: event.target.value })}>
-                              <option value="default">使用默认知识库</option>
-                              <option value="select">选择已有知识库</option>
-                              <option value="custom">为此任务单独填写</option>
+                              <option value="default">{t("taskDialog.defaultKnowledge")}</option>
+                              <option value="select">{t("taskDialog.selectKnowledge")}</option>
+                              <option value="custom">{t("taskDialog.customKnowledge")}</option>
                             </select>
                           </label>
                           {draft.ai_knowledge_base_source === "select" && (
                             <label className="gmt-field">
-                              <span className="task-field-label">选择知识库</span>
+                              <span className="task-field-label">{t("taskDialog.selectKnowledge")}</span>
                               <select className="task-field-select" value={String(draft.ai_knowledge_base_id || "")} onChange={(event) => update({ ai_knowledge_base_id: event.target.value ? Number(event.target.value) : null })}>
-                                <option value="">请选择</option>
+                                <option value="">{t("taskDialog.chooseKnowledge")}</option>
                                 {knowledgeBases.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
                               </select>
                             </label>
                           )}
                           <label className="gmt-field">
-                            <span className="task-field-label">安全模式</span>
+                            <span className="task-field-label">{t("taskDialog.safetyMode")}</span>
                             <select className="task-field-select" value={draft.ai_followup_safety_mode || "balanced"} onChange={(event) => update({ ai_followup_safety_mode: event.target.value })}>
-                              <option value="strict">严格</option>
-                              <option value="balanced">平衡</option>
-                              <option value="creative">创意</option>
+                              <option value="strict">{t("taskDialog.strict")}</option>
+                              <option value="balanced">{t("taskDialog.balanced")}</option>
+                              <option value="creative">{t("taskDialog.creative")}</option>
                             </select>
                           </label>
                         </div>
                         {draft.ai_knowledge_base_source === "custom" && (
-                          <textarea className="monitor-task-flat-textarea monitor-task-flat-textarea-compact" placeholder="填写本任务专用产品资料、价格规则、联系方式、禁答规则等。" value={draft.ai_knowledge_base || ""} onChange={(event) => update({ ai_knowledge_base: event.target.value })} />
+                          <textarea className="monitor-task-flat-textarea monitor-task-flat-textarea-compact" placeholder={t("taskDialog.customKnowledgePlaceholder")} value={draft.ai_knowledge_base || ""} onChange={(event) => update({ ai_knowledge_base: event.target.value })} />
                         )}
-                        <Input placeholder="转人工关键词，可用逗号分隔，例如：价格,合同,发票,退款" value={draft.ai_followup_auto_handoff_keywords || ""} onChange={(_, data) => update({ ai_followup_auto_handoff_keywords: data.value })} />
+                        <Input placeholder={t("taskDialog.handoffKeywordsPlaceholder")} value={draft.ai_followup_auto_handoff_keywords || ""} onChange={(_, data) => update({ ai_followup_auto_handoff_keywords: data.value })} />
                       </div>
                     )}
                   </section>
@@ -1002,22 +1002,22 @@ export function TaskDialogShell({
                   <section className="group-message-section group-message-tab-panel group-message-list-panel">
                     <div className="monitor-task-group-toolbar">
                       <Button onClick={() => setGroupImportOpen(true)}>
-                        外部导入
+                        {t("taskDialog.externalImport")}
                       </Button>
                       <Button
                         appearance="secondary"
                         onClick={() => void openResourcePicker()}
                       >
-                        从库里选择
+                        {t("taskDialog.chooseFromLibrary")}
                       </Button>
                       <Button
                         appearance="secondary"
                         disabled={!selectedTaskGroupCount}
                         onClick={removeSelectedTaskGroups}
                       >
-                        批量删除
+                        {t("taskDialog.batchDelete")}
                         {selectedTaskGroupCount
-                          ? `（${selectedTaskGroupCount}）`
+                          ? `(${selectedTaskGroupCount})`
                           : ""}
                       </Button>
                     </div>
@@ -1026,7 +1026,7 @@ export function TaskDialogShell({
                         <span className="group-message-selection-cell">
                           <input
                             ref={taskGroupSelectAllRef}
-                            aria-label="全选目标任务群"
+                            aria-label={t("taskDialog.selectAllGroups")}
                             checked={allTaskGroupsSelected}
                             disabled={draft.task_groups.length === 0}
                             onChange={(event) =>
@@ -1035,16 +1035,16 @@ export function TaskDialogShell({
                             type="checkbox"
                           />
                         </span>
-                        <span>群链接</span>
-                        <span>群名称</span>
-                        <span>成员数</span>
-                        <span>绑定账号</span>
-                        <span>操作</span>
+                        <span>{t("taskDialog.groupLink")}</span>
+                        <span>{t("taskDialog.groupName")}</span>
+                        <span>{t("taskDialog.members")}</span>
+                        <span>{t("taskDialog.boundAccount")}</span>
+                        <span>{t("taskDialog.actions")}</span>
                       </div>
                       <div className="group-message-data-table-body">
                         {draft.task_groups.length === 0 ? (
                           <div className="group-message-data-table-empty">
-                            暂无目标任务群。
+                            {t("taskDialog.noTargetGroups")}
                           </div>
                         ) : (
                           draft.task_groups.map((group, index) => {
@@ -1056,7 +1056,7 @@ export function TaskDialogShell({
                               >
                                 <span className="group-message-selection-cell">
                                   <input
-                                    aria-label={`选择目标任务群 ${group.group_name || group.group_link}`}
+                                    aria-label={t("taskDialog.selectTargetGroup", { name: group.group_name || group.group_link })}
                                     checked={selectedTaskGroupKeys.has(
                                       groupKey,
                                     )}
@@ -1097,7 +1097,7 @@ export function TaskDialogShell({
                                       )
                                     }
                                   >
-                                    <option value="">未分配</option>
+                                    <option value="">{t("taskDialog.unassigned")}</option>
                                     {selectedAccountIds.map((accountId) => {
                                       const account = accounts.find(
                                         (item) => item.id === accountId,
@@ -1126,7 +1126,7 @@ export function TaskDialogShell({
                                         group.account_ids,
                                       )
                                     }
-                                    title="刷新"
+                                    title={t("taskDialog.refresh")}
                                     type="button"
                                   >
                                     <RefreshTaskIcon />
@@ -1134,7 +1134,7 @@ export function TaskDialogShell({
                                   <button
                                     className="group-message-table-icon delete"
                                     onClick={() => removeTaskGroup(index)}
-                                    title="删除"
+                                    title={t("common.delete")}
                                     type="button"
                                   >
                                     <TrashTaskIcon />
@@ -1155,21 +1155,21 @@ export function TaskDialogShell({
                         appearance="secondary"
                         onClick={openAccountPicker}
                       >
-                        选择账号
+                        {t("taskDialog.chooseAccounts")}
                       </Button>
                     </div>
                     <div className="group-message-data-table monitor-task-account-table">
                       <div className="group-message-data-table-header">
-                        <span>手机号</span>
-                        <span>分组</span>
-                        <span>状态</span>
-                        <span>负责群数</span>
-                        <span>操作</span>
+                        <span>{t("taskDialog.phone")}</span>
+                        <span>{t("taskDialog.group")}</span>
+                        <span>{t("taskDialog.status")}</span>
+                        <span>{t("taskDialog.responsibleGroups")}</span>
+                        <span>{t("taskDialog.actions")}</span>
                       </div>
                       <div className="group-message-data-table-body">
                         {selectedAccounts.length === 0 ? (
                           <div className="group-message-data-table-empty">
-                            暂无任务账号，点击"选择账号"添加。
+                            {t("taskDialog.noTaskAccounts")}
                           </div>
                         ) : (
                           selectedAccounts.map((account) => (
@@ -1182,12 +1182,12 @@ export function TaskDialogShell({
                                   account.display_name ||
                                   account.id}
                               </span>
-                              <span>{account.group_name || "未分组"}</span>
+                              <span>{account.group_name || t("taskDialog.ungrouped")}</span>
                               <span>
                                 <span
                                   className={`status-chip account-status-${account.status || "offline"}`}
                                 >
-                                  {formatAccountStatus(account.status)}
+                                  {formatAccountStatus(account.status, t)}
                                 </span>
                               </span>
                               <span>
@@ -1215,7 +1215,7 @@ export function TaskDialogShell({
                                       ),
                                     })
                                   }
-                                  title="移除"
+                                  title={t("taskDialog.remove")}
                                   type="button"
                                 >
                                   <TrashTaskIcon />
@@ -1231,22 +1231,22 @@ export function TaskDialogShell({
                 {visibleActiveTab === "hits" && editing && (
                   <section className="group-message-section group-message-tab-panel group-message-list-panel">
                     <div className="monitor-task-hit-summary">
-                      展示当前任务已产生的私聊会话与转发记录。
+                      {t("taskDialog.hitSummary")}
                     </div>
                     <div className="group-message-data-table monitor-task-hit-table">
                       <div className="group-message-data-table-header">
-                        <span>时间</span>
-                        <span>状态</span>
-                        <span>群</span>
-                        <span>关键词</span>
-                        <span>目标</span>
-                        <span>类型</span>
-                        <span>详情</span>
+                        <span>{t("taskDialog.time")}</span>
+                        <span>{t("taskDialog.status")}</span>
+                        <span>{t("taskDialog.group")}</span>
+                        <span>{t("taskDialog.keyword")}</span>
+                        <span>{t("taskDialog.target")}</span>
+                        <span>{t("taskDialog.type")}</span>
+                        <span>{t("taskDialog.details")}</span>
                       </div>
                       <div className="group-message-data-table-body">
                         {monitorHits.length === 0 ? (
                           <div className="group-message-data-table-empty">
-                            任务运行后将在此展示命中记录。
+                            {t("taskDialog.noHits")}
                           </div>
                         ) : (
                           monitorHits.map((item) => (
@@ -1271,8 +1271,8 @@ export function TaskDialogShell({
                               </span>
                               <span>
                                 {String(item.id).startsWith("c-")
-                                  ? "私聊"
-                                  : "转发"}
+                                  ? t("taskDialog.dm")
+                                  : t("taskDialog.forward")}
                               </span>
                               <span className="group-message-table-cell-ellipsis">
                                 {item.detail}
@@ -1288,14 +1288,14 @@ export function TaskDialogShell({
             </DialogContent>
             <DialogActions>
               <Button disabled={busy} onClick={onClose}>
-                取消
+                {t("taskDialog.cancel")}
               </Button>
               <Button
                 appearance="secondary"
                 disabled={busy}
                 onClick={() => onSave("draft")}
               >
-                {saving && !starting ? "保存中..." : "保存"}
+                {saving && !starting ? t("taskDialog.saving") : t("taskDialog.save")}
               </Button>
               <Button
                 appearance="primary"
@@ -1313,33 +1313,33 @@ export function TaskDialogShell({
                 onClick={() => setGroupImportOpen(false)}
               />
               <section
-                aria-label="批量导入群链接"
+                aria-label={t("taskDialog.importGroupLinks")}
                 className="task-inline-panel task-inline-panel-wide"
                 role="dialog"
               >
                 <div className="task-inline-panel-head">
-                  <h3>批量导入群链接</h3>
+                  <h3>{t("taskDialog.importGroupLinks")}</h3>
                 </div>
                 <div className="task-inline-panel-body">
                   <textarea
                     className="group-message-textarea group-message-import-textarea"
-                    placeholder="每行一条群链接"
+                    placeholder={t("taskDialog.importGroupLinksPlaceholder")}
                     value={groupImportText}
                     onChange={(event) => setGroupImportText(event.target.value)}
                   />
                 </div>
                 <div className="task-inline-panel-actions">
                   <Button onClick={() => setGroupImportOpen(false)}>
-                    取消
+                    {t("taskDialog.cancel")}
                   </Button>
                   <Button
                     appearance="secondary"
                     onClick={() => setGroupImportText("")}
                   >
-                    清空
+                    {t("taskDialog.clear")}
                   </Button>
                   <Button appearance="primary" onClick={applyGroupImport}>
-                    导入
+                    {t("taskDialog.import")}
                   </Button>
                 </div>
               </section>
@@ -1352,12 +1352,12 @@ export function TaskDialogShell({
                 onClick={() => setAccountPickerOpen(false)}
               />
               <section
-                aria-label="选择账号"
+                aria-label={t("taskDialog.chooseAccounts")}
                 className="task-inline-panel task-inline-panel-wide"
                 role="dialog"
               >
                 <div className="task-inline-panel-head">
-                  <h3>选择账号</h3>
+                  <h3>{t("taskDialog.chooseAccounts")}</h3>
                   <select
                     className="task-field-select task-resource-picker-filter"
                     value={accountFilter}
@@ -1366,8 +1366,8 @@ export function TaskDialogShell({
                       setAccountPickerPage(1);
                     }}
                   >
-                    <option value="all">全部目录</option>
-                    <option value="none">未分组</option>
+                    <option value="all">{t("taskDialog.allFolders")}</option>
+                    <option value="none">{t("taskDialog.ungrouped")}</option>
                     {accountGroups.map((group) => (
                       <option key={group.id} value={String(group.id)}>
                         {group.name}
@@ -1388,14 +1388,14 @@ export function TaskDialogShell({
                           type="checkbox"
                         />
                       </span>
-                      <span>手机号</span>
-                      <span>状态</span>
-                      <span>所在组</span>
+                      <span>{t("taskDialog.phone")}</span>
+                      <span>{t("taskDialog.status")}</span>
+                      <span>{t("taskDialog.group")}</span>
                     </div>
                     <div className="task-resource-picker-body">
                       {pagedFilteredAccounts.length === 0 ? (
                         <div className="group-message-data-table-empty">
-                          该分组下没有账号。
+                          {t("taskDialog.noAccountsInGroup")}
                         </div>
                       ) : (
                         pagedFilteredAccounts.map((account) => (
@@ -1422,8 +1422,8 @@ export function TaskDialogShell({
                                 account.display_name ||
                                 account.id}
                             </span>
-                            <span>{formatAccountStatus(account.status)}</span>
-                            <span>{account.group_name || "未分组"}</span>
+                            <span>{formatAccountStatus(account.status, t)}</span>
+                            <span>{account.group_name || t("taskDialog.ungrouped")}</span>
                           </label>
                         ))
                       )}
@@ -1432,8 +1432,7 @@ export function TaskDialogShell({
                   {filteredAccounts.length > ACCOUNT_PICKER_PAGE_SIZE && (
                     <div className="task-picker-pagination">
                       <span>
-                        {filteredAccounts.length} 条 · 第{" "}
-                        {accountPickerCurrentPage}/{accountPickerTotalPages} 页
+                        {t("taskDialog.pagination", { total: filteredAccounts.length, page: accountPickerCurrentPage, totalPages: accountPickerTotalPages })}
                       </span>
                       <div className="task-picker-pagination-actions">
                         <button
@@ -1441,7 +1440,7 @@ export function TaskDialogShell({
                           onClick={() => setAccountPickerPage((v) => v - 1)}
                           type="button"
                         >
-                          上一页
+                          {t("taskDialog.previousPage")}
                         </button>
                         <button
                           disabled={
@@ -1450,7 +1449,7 @@ export function TaskDialogShell({
                           onClick={() => setAccountPickerPage((v) => v + 1)}
                           type="button"
                         >
-                          下一页
+                          {t("taskDialog.nextPage")}
                         </button>
                       </div>
                     </div>
@@ -1458,13 +1457,13 @@ export function TaskDialogShell({
                 </div>
                 <div className="task-inline-panel-actions">
                   <span className="task-resource-picker-count">
-                    已选 {draftSelectedAccountIds.length} 个
+                    {t("taskDialog.selectedCount", { count: draftSelectedAccountIds.length })}
                   </span>
                   <Button onClick={() => setAccountPickerOpen(false)}>
-                    取消
+                    {t("taskDialog.cancel")}
                   </Button>
                   <Button appearance="primary" onClick={confirmAccountPicker}>
-                    确认选择
+                    {t("taskDialog.confirmSelect")}
                   </Button>
                 </div>
               </section>
@@ -1474,18 +1473,18 @@ export function TaskDialogShell({
             <div className="task-inline-layer" role="presentation">
               <div className="task-inline-backdrop" onClick={onClosePreview} />
               <section
-                aria-label="预览生成效果"
+                aria-label={t("taskDialog.previewGenerate")}
                 className="task-inline-panel task-inline-panel-wide"
                 role="dialog"
               >
                 <div className="task-inline-panel-head">
-                  <h3>预览生成效果</h3>
+                  <h3>{t("taskDialog.previewGenerate")}</h3>
                 </div>
                 <div className="task-inline-panel-body">
                   <div className="group-message-preview-list">
                     {previewLoading ? (
                       <div className="group-message-preview-item">
-                        正在生成...
+                        {t("taskDialog.generating")}
                       </div>
                     ) : previewError ? (
                       <div className="group-message-preview-item">
@@ -1502,15 +1501,15 @@ export function TaskDialogShell({
                       ))
                     ) : (
                       <div className="group-message-preview-item">
-                        暂无预览结果
+                        {t("taskDialog.noPreview")}
                       </div>
                     )}
                   </div>
                 </div>
                 <div className="task-inline-panel-actions">
-                  <Button onClick={onClosePreview}>关闭</Button>
+                  <Button onClick={onClosePreview}>{t("taskDialog.close")}</Button>
                   <Button appearance="primary" onClick={onPreviewFirstReplies}>
-                    重新生成
+                    {t("taskDialog.regenerate")}
                   </Button>
                 </div>
               </section>
@@ -1523,30 +1522,33 @@ export function TaskDialogShell({
                 onClick={() => setResourcePickerOpen(false)}
               />
               <section
-                aria-label="从库里选择群"
+                aria-label={t("taskDialog.chooseGroupsFromLibrary")}
                 className="task-inline-panel task-inline-panel-wide"
                 role="dialog"
               >
                 <div className="task-inline-panel-head">
-                  <h3>从库里选择群</h3>
+                  <h3>{t("taskDialog.chooseGroupsFromLibrary")}</h3>
                   <select
+                    multiple
+                    size={1}
                     className="task-field-select task-resource-picker-filter"
-                    value={resourcePickerCategory}
+                    value={resourcePickerTagFilter}
                     onChange={(event) => {
-                      setResourcePickerCategory(event.target.value);
+                      const selected = Array.from(event.target.selectedOptions).map(opt => opt.value);
+                      setResourcePickerTagFilter(selected);
                       setResourcePickerPage(1);
                     }}
+                    style={{ minWidth: "150px" }}
                   >
-                    <option value="">全部分类</option>
-                    {resourcePickerCategories.map((cat) => (
-                      <option key={cat.id} value={String(cat.id)}>
-                        {cat.name}
+                    {resourcePickerTags.map((tag) => (
+                      <option key={tag.id} value={String(tag.id)}>
+                        {tag.name}
                       </option>
                     ))}
                   </select>
                   <Input
                     className="task-resource-picker-search"
-                    placeholder="搜索链接/名称"
+                    placeholder={t("taskDialog.searchLinkName")}
                     value={resourcePickerSearch}
                     onChange={(_, data) => {
                       setResourcePickerSearch(data.value);
@@ -1582,15 +1584,15 @@ export function TaskDialogShell({
                           type="checkbox"
                         />
                       </span>
-                      <span>链接</span>
-                      <span>名称</span>
-                      <span>语言</span>
-                      <span>成员数</span>
+                      <span>{t("taskDialog.link")}</span>
+                      <span>{t("taskDialog.name")}</span>
+                      <span>{t("taskDialog.language")}</span>
+                      <span>{t("taskDialog.members")}</span>
                     </div>
                     <div className="task-resource-picker-body">
                       {pagedResourcePickerItems.length === 0 ? (
                         <div className="group-message-data-table-empty">
-                          没有找到群资源
+                          {t("taskDialog.noGroupResources")}
                         </div>
                       ) : (
                         pagedResourcePickerItems.map((item) => (
@@ -1639,9 +1641,7 @@ export function TaskDialogShell({
                   {filteredResourcePickerItems.length > PICKER_PAGE_SIZE && (
                     <div className="task-picker-pagination">
                       <span>
-                        {filteredResourcePickerItems.length} 条 · 第{" "}
-                        {resourcePickerCurrentPage}/{resourcePickerTotalPages}{" "}
-                        页
+                        {t("taskDialog.pagination", { total: filteredResourcePickerItems.length, page: resourcePickerCurrentPage, totalPages: resourcePickerTotalPages })}
                       </span>
                       <div className="task-picker-pagination-actions">
                         <button
@@ -1649,7 +1649,7 @@ export function TaskDialogShell({
                           onClick={() => setResourcePickerPage((v) => v - 1)}
                           type="button"
                         >
-                          上一页
+                          {t("taskDialog.previousPage")}
                         </button>
                         <button
                           disabled={
@@ -1659,7 +1659,7 @@ export function TaskDialogShell({
                           onClick={() => setResourcePickerPage((v) => v + 1)}
                           type="button"
                         >
-                          下一页
+                          {t("taskDialog.nextPage")}
                         </button>
                       </div>
                     </div>
@@ -1667,13 +1667,13 @@ export function TaskDialogShell({
                 </div>
                 <div className="task-inline-panel-actions">
                   <span className="task-resource-picker-count">
-                    已选 {resourcePickerSelected.size} 个
+                    {t("taskDialog.selectedCount", { count: resourcePickerSelected.size })}
                   </span>
                   <Button onClick={() => setResourcePickerOpen(false)}>
-                    取消
+                    {t("taskDialog.cancel")}
                   </Button>
                   <Button appearance="primary" onClick={confirmResourcePicker}>
-                    确认添加
+                    {t("taskDialog.confirmAdd")}
                   </Button>
                 </div>
               </section>

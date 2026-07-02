@@ -16,6 +16,232 @@ import {
   Tooltip,
 } from "@fluentui/react-components";
 import { Toolbar, ToolbarButton } from "@fluentui/react-toolbar";
+import { type AppLanguage, useI18n } from "./i18n";
+
+type Translate = (key: string, params?: Record<string, string | number>) => string;
+
+type GroupMessageLogRowLike = {
+  event_type: string;
+  message?: string;
+  details?: string;
+};
+
+const SEND_ERROR_REASON_KEYS: Array<[RegExp, string]> = [
+  [/^目标群未分配账号$/, "groupMessageReasons.unassignedAccount"],
+  [/^同任务内该群已发送，按去重策略跳过$/, "groupMessageReasons.dedupeSkipped"],
+  [/^AI 未生成可发送内容$/, "groupMessageReasons.aiEmpty"],
+  [/^消息内容为空$/, "groupMessageReasons.emptyMessage"],
+  [/^账号不可用$/, "groupMessageReasons.accountUnavailable"],
+  [/^账号连接失败$/, "groupMessageReasons.accountConnectFailed"],
+  [/^客户端不可用$/, "groupMessageReasons.clientUnavailable"],
+  [/^风控阻止$/, "groupMessageReasons.riskBlocked"],
+  [/^加群风控阻止$/, "groupMessageReasons.joinRiskBlocked"],
+  [/^当前账号在该群被禁言$/, "groupMessageReasons.accountMutedInGroup"],
+  [/^该群当前不可发言$/, "groupMessageReasons.groupCannotSend"],
+  [/^群验证需要人工处理$/, "groupMessageReasons.verificationManualRequired"],
+  [/^等待人工完成验证$/, "groupMessageReasons.waitingManualVerification"],
+  [/^配置为人工处理验证$/, "groupMessageReasons.configuredManualVerification"],
+  [/^验证后仍不可发言$/, "groupMessageReasons.permissionBlockedAfterVerification"],
+  [/^自动完成频道关注验证$/, "groupMessageReasons.channelFollowVerificationDone"],
+  [/^加群申请已提交，等待管理员审批通过$/, "groupMessageReasons.pendingApproval"],
+  [/^加群申请已提交，等待管理员审批通过后将自动重试$/, "groupMessageReasons.pendingApprovalRetry"],
+  [/^该群禁止发言（已被禁言\/群默认禁言\/慢速模式限制），已自动跳过该群后续发送$/, "groupMessageReasons.groupForbiddenSkipped"],
+  [/^该账号已被该群封禁，已自动标记不可用$/, "groupMessageReasons.accountBannedInGroup"],
+  [/^群启用了慢速模式，发送过于频繁，已稍后重试$/, "groupMessageReasons.slowModeRetry"],
+  [/^该群为付费群（需要 Telegram Stars 才能发言），已自动跳过$/, "groupMessageReasons.paidGroupSkipped"],
+  [/^群链接错误或群已不存在（找不到对应用户名），请检查群链接$/, "groupMessageReasons.groupLinkNotFound"],
+  [/^群链接格式错误（疑似带消息 ID），无法定位群组$/, "groupMessageReasons.invalidGroupLinkWithMessageId"],
+  [/^群用户名无效或不存在，请检查群链接$/, "groupMessageReasons.invalidOrMissingUsername"],
+  [/^该群是私密群且当前账号无权访问（可能被踢出或群已私有化）$/, "groupMessageReasons.privateGroupNoAccess"],
+  [/^群邀请链接已失效或无效，请重新获取邀请链接$/, "groupMessageReasons.inviteLinkInvalid"],
+  [/^账号被 Telegram 限制在超级群\/频道发言，需要降低发送频率或等待限制解除$/, "groupMessageReasons.accountRestrictedSupergroups"],
+  [/^账号已被 Telegram 冻结\/封禁\/限制，已自动标记账号为冻结状态，停止派单$/, "groupMessageReasons.accountFrozen"],
+  [/^账号触发 Telegram 反垃圾限制（PEER_FLOOD），需要降低发送频率$/, "groupMessageReasons.peerFlood"],
+  [/^触发 Telegram 速率限制（FloodWait），按返回时间等待后将重试$/, "groupMessageReasons.floodWaitRetry"],
+  [/^网络连接异常，将稍后重试$/, "groupMessageReasons.networkRetry"],
+];
+
+const EVENT_TEMPLATE_KEYS: Record<string, string> = {
+  group_message_task_missing_resources: "logs.detailGroupMessageTaskMissingResources",
+  group_message_task_started: "logs.detailGroupMessageTaskStarted",
+  group_message_task_finished: "logs.detailGroupMessageTaskFinished",
+  group_message_task_stopped: "logs.detailGroupMessageTaskStopped",
+  group_message_task_runtime_error: "logs.detailGroupMessageTaskRuntimeError",
+  group_message_task_scheduled_wait: "logs.detailGroupMessageTaskScheduledWait",
+  group_message_ai_generate_failed: "logs.detailGroupMessageAiGenerateFailed",
+  group_message_send_success: "logs.detailGroupMessageSendSuccess",
+  group_message_send_permission_blocked: "logs.detailGroupMessageSendPermissionBlocked",
+  group_message_resolve_group_failed: "logs.detailGroupMessageResolveGroupFailed",
+  group_message_join_pending_approval: "logs.detailGroupMessageJoinPendingApproval",
+  group_message_send_group_forbidden: "logs.detailGroupMessageSendFailure",
+  group_message_send_group_paid: "logs.detailGroupMessageSendFailure",
+  group_message_send_group_not_found: "logs.detailGroupMessageSendFailure",
+  group_message_send_group_invalid_link: "logs.detailGroupMessageSendFailure",
+  group_message_account_consecutive_failures: "logs.detailGroupMessageAccountConsecutiveFailures",
+  group_message_record_retry: "logs.detailGroupMessageRecordRetry",
+  group_message_failed_records_retry: "logs.detailGroupMessageFailedRecordsRetry",
+  group_message_verification_blocked: "logs.detailGroupMessageVerificationBlocked",
+};
+
+export function localizeGroupMessageRecordReason(
+  value: string,
+  language: AppLanguage,
+  t: Translate,
+) {
+  const text = value.trim();
+  if (!text || language === "zh-CN") return value;
+  return translateKnownGroupMessageReason(text, t);
+}
+
+export function localizeGroupMessageLogMessage(
+  row: GroupMessageLogRowLike,
+  language: AppLanguage,
+  t: Translate,
+) {
+  if (language === "zh-CN" || !row.event_type.startsWith("group_message_")) {
+    return row.message || row.details || "-";
+  }
+  const details = parseDetails(row.details);
+  const templateKey = EVENT_TEMPLATE_KEYS[row.event_type];
+  if (!templateKey) return row.message || row.details || "-";
+  const reason = eventReason(row, details, t);
+  const rendered = t(templateKey, {
+    taskId: stringValue(details.task_id),
+    recordId: stringValue(details.record_id),
+    accountId: stringValue(details.account_id),
+    groupLink: stringValue(details.group_link),
+    groupCount: stringValue(details.group_count),
+    accountCount: stringValue(details.account_count),
+    status: translateStatus(stringValue(details.status), t),
+    scheduledAt: stringValue(details.scheduled_at),
+    delaySeconds: stringValue(details.delay_seconds),
+    threshold: stringValue(details.threshold),
+    updated: stringValue(details.updated),
+    category: translateErrorCategory(stringValue(details.error_category), t),
+    availability: translateAvailability(stringValue(details.marked_availability || details.marked_group_unavailable), t),
+    verificationStatus: translateVerificationStatus(stringValue(details.verification_status), t),
+    conversationId: stringValue(details.conversation_id),
+    reason,
+    messageText: trimForDisplay(stringValue(details.message_text), 120),
+  });
+  return appendRawError(rendered, details, t);
+}
+
+function eventReason(row: GroupMessageLogRowLike, details: Record<string, unknown>, t: Translate) {
+  const permission = details.permission;
+  if (permission && typeof permission === "object" && "reason" in permission) {
+    return translateKnownGroupMessageReason(String(permission.reason || ""), t);
+  }
+  const businessReason = stringValue(details.reason || details.error_message || details.message);
+  if (businessReason !== "-") return translateKnownGroupMessageReason(businessReason, t);
+  const category = stringValue(details.error_category);
+  if (category !== "-") return translateErrorCategory(category, t);
+  const raw = stringValue(details.error || details.raw_error);
+  if (raw !== "-") return translateKnownGroupMessageReason(raw, t);
+  if (row.event_type === "group_message_join_pending_approval") {
+    return t("groupMessageReasons.pendingApprovalRetry");
+  }
+  return "-";
+}
+
+function translateKnownGroupMessageReason(value: string, t: Translate): string {
+  const text = value.trim();
+  if (!text) return text;
+  const cannotSendMatch = text.match(/^群不可发言：(.+)（已自动跳过该群后续发送）$/);
+  if (cannotSendMatch) {
+    return t("groupMessageReasons.groupCannotSendWithReason", {
+      reason: translateKnownGroupMessageReason(cannotSendMatch[1], t),
+    });
+  }
+  const aiFailureMatch = text.match(/^AI 生成失败：(.+)$/);
+  if (aiFailureMatch) return t("groupMessageReasons.aiGenerateFailed", { error: aiFailureMatch[1] });
+  const unknownMatch = text.match(/^未识别错误：(.+)$/);
+  if (unknownMatch) return t("groupMessageReasons.unknownError", { error: unknownMatch[1] });
+  const floodWaitMatch = text.match(/^触发限流，需等待 (\d+) 秒$/);
+  if (floodWaitMatch) return t("groupMessageReasons.rateLimitedSeconds", { seconds: floodWaitMatch[1] });
+  const accountClientMatch = text.match(/^账号 (\d+) 客户端未连接$/);
+  if (accountClientMatch) return t("groupMessageReasons.accountClientDisconnected", { accountId: accountClientMatch[1] });
+  const accountDisconnectedMatch = text.match(/^账号 (\d+) 未连接$/);
+  if (accountDisconnectedMatch) return t("groupMessageReasons.accountDisconnected", { accountId: accountDisconnectedMatch[1] });
+  for (const [pattern, key] of SEND_ERROR_REASON_KEYS) {
+    if (pattern.test(text)) return t(key);
+  }
+  return text;
+}
+
+function parseDetails(value: string | undefined) {
+  if (!value?.trim()) return {};
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function appendRawError(text: string, details: Record<string, unknown>, t: Translate) {
+  const raw = stringValue(details.raw_error || details.error);
+  if (raw === "-" || text.includes(raw)) return text;
+  return `${text} ${t("logs.rawErrorSuffix", { error: raw })}`;
+}
+
+function stringValue(value: unknown) {
+  if (value === null || value === undefined || value === "") return "-";
+  return String(value);
+}
+
+function trimForDisplay(value: string, maxLength: number) {
+  if (value === "-" || value.length <= maxLength) return value;
+  return `${value.slice(0, maxLength)}...`;
+}
+
+function translateStatus(status: string, t: Translate) {
+  const map: Record<string, string> = {
+    running: t("logs.statusRunning"),
+    stopped: t("logs.statusStopped"),
+    paused: t("logs.statusPaused"),
+    exception: t("logs.statusException"),
+  };
+  return map[status] || status || "-";
+}
+
+function translateErrorCategory(category: string, t: Translate) {
+  const map: Record<string, string> = {
+    group_forbidden: t("logs.errorCategoryGroupForbidden"),
+    group_paid: t("logs.errorCategoryGroupPaid"),
+    group_not_found: t("logs.errorCategoryGroupNotFound"),
+    group_invalid_link: t("logs.errorCategoryGroupInvalidLink"),
+    pending_approval: t("logs.errorCategoryPendingApproval"),
+    account_frozen: t("logs.errorCategoryAccountFrozen"),
+    account_restricted: t("logs.errorCategoryAccountRestricted"),
+    floodwait: t("logs.errorCategoryFloodWait"),
+    network: t("logs.errorCategoryNetwork"),
+    unknown: t("logs.errorCategoryUnknown"),
+  };
+  return map[category] || category || "-";
+}
+
+function translateAvailability(value: string, t: Translate) {
+  const map: Record<string, string> = {
+    muted: t("logs.availabilityMuted"),
+    read_only: t("logs.availabilityReadOnly"),
+    paid_only: t("logs.availabilityPaidOnly"),
+    not_found: t("logs.availabilityNotFound"),
+    invalid: t("logs.availabilityInvalid"),
+  };
+  return map[value] || value || "-";
+}
+
+function translateVerificationStatus(value: string, t: Translate) {
+  const map: Record<string, string> = {
+    manual_created: t("logs.verificationStatusManualCreated"),
+    permission_blocked_after_verification: t("logs.verificationStatusPermissionBlocked"),
+    auto_failed: t("logs.verificationStatusAutoFailed"),
+  };
+  return map[value] || value || "-";
+}
 
 type Account = {
   id: number;
@@ -154,61 +380,60 @@ function normalizeGroupLink(value: string) {
     .replace(/^\//, "")
     .replace(/\/$/, "");
 }
-function inferGroupName(groupLink: string) {
+function inferGroupName(groupLink: string, fallback: string) {
   const cleaned = normalizeGroupLink(groupLink);
-  return cleaned || "未命名群";
+  return cleaned || fallback;
 }
-function formatAccountStatus(status?: string) {
+function formatAccountStatus(status: string | undefined, t: (key: string, params?: Record<string, string | number>) => string) {
   const labels: Record<string, string> = {
-    online: "在线",
-    offline: "离线",
-    validating: "验证中",
-    connecting: "连接中",
-    disconnecting: "断开中",
-    imported: "已导入",
-    valid: "可用",
-    authorized: "已授权",
-    exception: "异常",
-    frozen: "冻结",
-    session_limited: "已登录受限",
-    session_revoked: "Session作废",
-    session_unauthorized: "未授权",
-    invalid: "不可用",
+    online: t("taskDialog.accountOnline"),
+    offline: t("taskDialog.accountOffline"),
+    validating: t("taskDialog.accountValidating"),
+    connecting: t("accounts.statusConnecting"),
+    disconnecting: t("groupMessageDialog.statusDisconnecting"),
+    imported: t("groupMessageDialog.statusImported"),
+    valid: t("groupMessageDialog.statusValid"),
+    authorized: t("groupMessageDialog.statusAuthorized"),
+    exception: t("taskDialog.accountException"),
+    frozen: t("accounts.statusFrozen"),
+    session_limited: t("groupMessageDialog.statusSessionLimited"),
+    session_revoked: t("groupMessageDialog.statusSessionRevoked"),
+    session_unauthorized: t("groupMessageDialog.statusSessionUnauthorized"),
+    invalid: t("groupMessageDialog.statusInvalid"),
   };
-  return labels[(status || "offline").trim()] || status || "未知";
+  return labels[(status || "offline").trim()] || status || t("taskDialog.accountUnknown");
 }
-function formatRiskStatus(status?: string) {
+function formatRiskStatus(status: string | undefined, t: (key: string, params?: Record<string, string | number>) => string) {
   const labels: Record<string, string> = {
-    available: "可用",
+    available: t("groupMessageDialog.riskAvailable"),
     floodwait_30s: "FloodWait 30s",
-    daily_exhausted: "当日已用尽",
-    paused: "已暂停",
+    daily_exhausted: t("groupMessageDialog.riskDailyExhausted"),
+    paused: t("groupMessageDialog.riskPaused"),
   };
-  return labels[status || "available"] || status || "可用";
+  return labels[status || "available"] || status || t("groupMessageDialog.riskAvailable");
 }
-function formatGroupStatus(status?: string) {
+function formatGroupStatus(status: string | undefined, t: (key: string, params?: Record<string, string | number>) => string) {
   const labels: Record<string, string> = {
-    joined: "已加群",
-    can_send: "可发言",
-    read_only: "只读",
-    not_joined: "未加群",
-    muted: "已禁言",
-    not_found: "不存在",
-    paid_only: "付费群",
-    invalid: "链接错误",
-    pending_approval: "待审批",
-    in_group: "已加群",
-    sent: "已发送",
-    failed: "失败",
-    skipped: "已跳过",
-    exception: "异常",
+    joined: t("groupMessageDialog.groupJoined"),
+    can_send: t("groupMessageDialog.groupCanSend"),
+    read_only: t("groupMessageDialog.groupReadOnly"),
+    not_joined: t("groupMessageDialog.groupNotJoined"),
+    muted: t("groupMessageDialog.groupMuted"),
+    not_found: t("groupMessageDialog.groupNotFound"),
+    paid_only: t("groupMessageDialog.groupPaidOnly"),
+    invalid: t("groupMessageDialog.groupInvalid"),
+    pending_approval: t("groupMessageDialog.groupPendingApproval"),
+    in_group: t("groupMessageDialog.groupJoined"),
+    sent: t("groupMessageDialog.recordSuccess"),
+    failed: t("groupMessageDialog.recordFailed"),
+    skipped: t("groupMessageDialog.recordSkipped"),
+    exception: t("taskDialog.accountException"),
   };
-  return labels[status || "not_joined"] || status || "未知";
+  return labels[status || "not_joined"] || status || t("taskDialog.accountUnknown");
 }
 function sortIdsByAccountOrder(accounts: Account[], ids: number[]) {
   const order = new Map(accounts.map((account, index) => [account.id, index]));
-  return Array.from(new Set(ids))
-    .filter((id) => accounts.some((account) => account.id === id))
+  return Array.from(new Set(ids.map(Number).filter((id) => Number.isInteger(id) && id > 0)))
     .sort(
       (left, right) =>
         (order.get(left) ?? Number.MAX_SAFE_INTEGER) -
@@ -325,6 +550,7 @@ export function GroupMessageTaskDialog({
   onSetStatus,
   knowledgeBases = [],
 }: Props) {
+  const { language, t } = useI18n();
   const [activeTab, setActiveTab] = useState<DialogTab>("basic");
   const [taskName, setTaskName] = useState("");
   const [scheduleMode, setScheduleMode] = useState<ScheduleMode>("immediate");
@@ -340,6 +566,7 @@ export function GroupMessageTaskDialog({
   const [endRounds, setEndRounds] = useState(1);
   const [expandVolume, setExpandVolume] = useState(false);
   const [messagesPerGroup, setMessagesPerGroup] = useState(1);
+  const [maxConcurrentAccounts, setMaxConcurrentAccounts] = useState(3);
   const [intraGroupInterval, setIntraGroupInterval] = useState(60);
   const [dedupePerGroup, setDedupePerGroup] = useState(true);
   const [expandFailure, setExpandFailure] = useState(false);
@@ -388,12 +615,12 @@ export function GroupMessageTaskDialog({
       member_count: number;
       language?: string;
       availability?: string;
-      category_id?: number | null;
+      tag_ids?: number[];
     }>
   >([]);
   const [resourcePickerSearch, setResourcePickerSearch] = useState("");
-  const [resourcePickerCategory, setResourcePickerCategory] = useState("");
-  const [resourcePickerCategories, setResourcePickerCategories] = useState<
+  const [resourcePickerTagFilter, setResourcePickerTagFilter] = useState<string[]>([]);
+  const [resourcePickerTags, setResourcePickerTags] = useState<
     Array<{ id: number; name: string }>
   >([]);
   const [resourcePickerSelected, setResourcePickerSelected] = useState<
@@ -456,10 +683,11 @@ export function GroupMessageTaskDialog({
   );
   const filteredResourcePickerItems = useMemo(() => {
     let list = resourcePickerItems;
-    if (resourcePickerCategory)
+    if (resourcePickerTagFilter.length > 0) {
       list = list.filter(
-        (item) => String(item.category_id ?? "") === resourcePickerCategory,
+        (item) => item.tag_ids && item.tag_ids.some(id => resourcePickerTagFilter.includes(String(id)))
       );
+    }
     const term = resourcePickerSearch.trim().toLowerCase();
     if (term)
       list = list.filter(
@@ -468,7 +696,7 @@ export function GroupMessageTaskDialog({
           (item.title || "").toLowerCase().includes(term),
       );
     return list;
-  }, [resourcePickerItems, resourcePickerSearch, resourcePickerCategory]);
+  }, [resourcePickerItems, resourcePickerSearch, resourcePickerTagFilter]);
   const RESOURCE_PICKER_PAGE_SIZE = 30;
   const resourcePickerTotalPages = Math.max(
     1,
@@ -520,6 +748,7 @@ export function GroupMessageTaskDialog({
     setEndUntil(String(config.end_until || ""));
     setEndRounds(Number(config.end_rounds || 1));
     setMessagesPerGroup(Number(config.messages_per_group || 1));
+    setMaxConcurrentAccounts(Math.max(1, Number(config.max_concurrent_accounts || 3)));
     setIntraGroupInterval(Number(config.intra_group_interval || 60));
     setDedupePerGroup(config.dedupe_per_group !== false);
     setRetryMax(Number(config.retry_max || 2));
@@ -561,8 +790,8 @@ export function GroupMessageTaskDialog({
     setResourcePickerOpen(false);
     setResourcePickerItems([]);
     setResourcePickerSearch("");
-    setResourcePickerCategory("");
-    setResourcePickerCategories([]);
+    setResourcePickerTagFilter([]);
+    setResourcePickerTags([]);
     setResourcePickerSelected(new Set());
     setResourcePickerPage(1);
     setSelectedGroupRowIds(new Set());
@@ -572,7 +801,7 @@ export function GroupMessageTaskDialog({
     const groups = (editingTask?.task_groups || []).map((group, index) => ({
       id: index + 1,
       link: group.group_link,
-      group_name: group.group_name || inferGroupName(group.group_link),
+      group_name: group.group_name || inferGroupName(group.group_link, t("taskDialog.unnamedGroup")),
       member_count: Number(group.member_count || 0),
       group_status: group.group_status || "not_joined",
       sentCount: String(
@@ -741,7 +970,7 @@ export function GroupMessageTaskDialog({
         .map((l, i) => ({
           id: Date.now() + i,
           link: l,
-          group_name: inferGroupName(l),
+          group_name: inferGroupName(l, t("taskDialog.unnamedGroup")),
           member_count: 0,
           group_status: "not_joined",
           sentCount: "0",
@@ -756,13 +985,13 @@ export function GroupMessageTaskDialog({
   async function openResourcePicker() {
     setResourcePickerOpen(true);
     setResourcePickerSearch("");
-    setResourcePickerCategory("");
+    setResourcePickerTagFilter([]);
     setResourcePickerSelected(new Set());
     setResourcePickerPage(1);
     try {
-      const [resResponse, catResponse] = await Promise.all([
+      const [resResponse, tagResponse] = await Promise.all([
         fetch(`${apiBase}/api/tg-resources/for-sending?kind=group`),
-        fetch(`${apiBase}/api/tg-resource-categories`),
+        fetch(`${apiBase}/api/tg-resource-tags`),
       ]);
       if (resResponse.ok) {
         const data = (await resResponse.json()) as {
@@ -783,15 +1012,15 @@ export function GroupMessageTaskDialog({
           ),
         );
       }
-      if (catResponse.ok) {
-        const data = (await catResponse.json()) as {
+      if (tagResponse.ok) {
+        const data = (await tagResponse.json()) as {
           items: Array<{ id: number; name: string }>;
         };
-        setResourcePickerCategories(data.items || []);
+        setResourcePickerTags(data.items || []);
       }
     } catch {
       setResourcePickerItems([]);
-      setResourcePickerCategories([]);
+      setResourcePickerTags([]);
     }
   }
   function confirmResourcePicker() {
@@ -808,7 +1037,7 @@ export function GroupMessageTaskDialog({
         id: Date.now() + index,
         link: item.display_link || item.link,
         group_name:
-          item.title || inferGroupName(item.display_link || item.link),
+          item.title || inferGroupName(item.display_link || item.link, t("taskDialog.unnamedGroup")),
         member_count: Number(item.member_count || 0),
         group_status: item.availability || "not_joined",
         sentCount: "0",
@@ -884,7 +1113,7 @@ export function GroupMessageTaskDialog({
     const cleanGroups = groupRows
       .map((group, index) => ({
         group_link: group.link.trim(),
-        group_name: group.group_name.trim() || inferGroupName(group.link),
+        group_name: group.group_name.trim() || inferGroupName(group.link, t("taskDialog.unnamedGroup")),
         member_count: Math.max(0, Number(group.member_count || 0)),
         account_ids:
           assignStrategy === "manual"
@@ -900,27 +1129,27 @@ export function GroupMessageTaskDialog({
     const normalized = new Set<string>();
     for (const group of cleanGroups) {
       const key = normalizeGroupLink(group.group_link);
-      if (!key) return fail("存在无效的群链接");
-      if (normalized.has(key)) return fail("目标群链接重复，请去重后保存");
+      if (!key) return fail(t("groupMessageDialog.invalidGroupLink"));
+      if (normalized.has(key)) return fail(t("groupMessageDialog.duplicateGroupLink"));
       normalized.add(key);
     }
-    if (!taskName.trim()) return fail("任务名称为必填项");
+    if (!taskName.trim()) return fail(t("groupMessageDialog.taskNameRequired"));
     if (strictValidation) {
       if (scheduleMode === "scheduled" && !scheduledAt)
-        return fail("定时发送必须填写发送时间");
+        return fail(t("groupMessageDialog.scheduledAtRequired"));
       if (scheduleMode === "recurring" && endCondition === "until" && !endUntil)
-        return fail("周期任务按结束时间停止时必须填写结束时间");
+        return fail(t("groupMessageDialog.endUntilRequired"));
       if (templateMode === "rotation" && splitLines(templates).length === 0)
-        return fail("请至少填写一条消息话术");
+        return fail(t("groupMessageDialog.templateRequired"));
       if (templateMode === "ai" && !aiPrompt.trim())
-        return fail("AI 生成模式必须填写提示词");
-      if (cleanGroups.length === 0) return fail("请至少添加 1 个目标任务群");
-      if (selectedAccountIds.length === 0) return fail("请至少选择 1 个任务账号");
+        return fail(t("groupMessageDialog.aiPromptRequired"));
+      if (cleanGroups.length === 0) return fail(t("groupMessageDialog.groupRequired"));
+      if (selectedAccountIds.length === 0) return fail(t("groupMessageDialog.accountRequired"));
       if (
         assignStrategy === "manual" &&
         cleanGroups.some((group) => !group.assigned_account_id)
       )
-        return fail("指定绑定模式下每个目标群都必须选择账号");
+        return fail(t("groupMessageDialog.manualAssignRequired"));
     }
     setValidationError("");
     return {
@@ -955,6 +1184,7 @@ export function GroupMessageTaskDialog({
         end_until: endUntil,
         end_rounds: endRounds,
         messages_per_group: messagesPerGroup,
+        max_concurrent_accounts: maxConcurrentAccounts,
         intra_group_interval: intraGroupInterval,
         dedupe_per_group: dedupePerGroup,
         retry_max: retryMax,
@@ -1003,7 +1233,7 @@ export function GroupMessageTaskDialog({
     setPreviewError("");
     setPreviewItems([]);
     try {
-      if (!onPreviewAi) throw new Error("AI 预览接口未接入");
+      if (!onPreviewAi) throw new Error(t("groupMessageDialog.previewApiMissing"));
       const items = await onPreviewAi(
         aiPrompt,
         groupRows
@@ -1013,33 +1243,40 @@ export function GroupMessageTaskDialog({
             group_link: group.link,
           })),
       );
-      if (!items.length) setPreviewError("AI 未返回可用群发话术");
+      if (!items.length) setPreviewError(t("groupMessageDialog.previewEmpty"));
       setPreviewItems(items);
     } catch (exc) {
-      setPreviewError(exc instanceof Error ? exc.message : "AI 群发预览失败");
+      setPreviewError(exc instanceof Error ? exc.message : t("groupMessageDialog.previewFailed"));
     } finally {
       setPreviewLoading(false);
     }
   }
 
-  const volumeSummary = `每群 ${messagesPerGroup} 条${dedupePerGroup ? " · 同任务内不重复" : ""}`;
-  const failureSummary = `重试 ${retryMax} 次 · 遇 FloodWait ${floodwaitStrategy === "respect" ? "等待" : floodwaitStrategy === "skip" ? "跳过" : "暂停任务"} · 未加群${notInGroupStrategy === "auto_join" ? "自动加入" : notInGroupStrategy === "skip" ? "跳过" : "失败"}`;
-  const assignSummary = `${assignStrategy === "even" ? "均分" : assignStrategy === "round_robin" ? "轮转" : assignStrategy === "random" ? "随机" : "指定绑定"} · ${allowMultiAccount ? "多账号同群" : "单群单账号"} · 失联${offlineStrategy === "pause_group" ? "暂停" : "顶替"}`;
+  const volumeSummary = t("groupMessageDialog.volumeSummary", {
+    count: messagesPerGroup,
+    concurrency: t("groupMessageDialog.concurrencySummary", { count: maxConcurrentAccounts }),
+    dedupe: dedupePerGroup ? t("groupMessageDialog.dedupeSummary") : "",
+  });
+  const floodwaitLabel = floodwaitStrategy === "respect" ? t("groupMessageDialog.floodwaitRespect") : floodwaitStrategy === "skip" ? t("groupMessageDialog.floodwaitSkip") : t("groupMessageDialog.floodwaitPause");
+  const notInGroupLabel = notInGroupStrategy === "auto_join" ? t("groupMessageDialog.autoJoinOnce") : notInGroupStrategy === "skip" ? t("groupMessageDialog.skip") : t("groupMessageDialog.fail");
+  const failureSummary = t("groupMessageDialog.failureSummary", { retry: retryMax, floodwait: floodwaitLabel, notInGroup: notInGroupLabel });
+  const assignStrategyLabel = assignStrategy === "even" ? t("groupMessageDialog.assignEven") : assignStrategy === "round_robin" ? t("groupMessageDialog.assignRoundRobin") : assignStrategy === "random" ? t("groupMessageDialog.assignRandom") : t("groupMessageDialog.assignManual");
+  const assignSummary = t("groupMessageDialog.assignSummary", { strategy: assignStrategyLabel, multi: allowMultiAccount ? t("groupMessageDialog.multiAccountGroup") : t("groupMessageDialog.singleAccountGroup"), offline: offlineStrategy === "pause_group" ? t("groupMessageDialog.offlinePause") : t("groupMessageDialog.offlineFailover") });
   const busy = saving || starting || statusChanging;
   const statusButtonLabel = editingTask?.id
     ? editingTask.status === "running"
-      ? statusChanging ? "停止中..." : "停止"
-      : statusChanging ? "启动中..." : "启动"
-    : starting ? "启动中..." : "启动";
+      ? statusChanging ? t("taskDialog.stopping") : t("common.stop")
+      : statusChanging ? t("taskDialog.starting") : t("common.start")
+    : starting ? t("taskDialog.starting") : t("common.start");
   const showRecordsTab = Boolean(editingTask?.id);
 
   return (
     <>
-      <Dialog open={open}>
+      <Dialog open={open} onOpenChange={(_, data) => !data.open && onClose()}>
         <DialogSurface className="group-message-dialog-surface">
           <DialogBody className="group-message-dialog-body">
             <DialogTitle>
-              {editingTask ? "编辑批量群组信息" : "批量群组信息"}
+              {editingTask ? t("groupMessageDialog.editTitle") : t("groupMessageDialog.newTitle")}
             </DialogTitle>
             <DialogContent className="group-message-dialog-content gmt-dialog-content-fixed">
               <TabList
@@ -1047,11 +1284,11 @@ export function GroupMessageTaskDialog({
                 selectedValue={activeTab}
                 onTabSelect={(_, data) => setActiveTab(data.value as DialogTab)}
               >
-                <Tab value="basic">任务基本信息</Tab>
-                <Tab value="groups">目标任务群（{groupCount}）</Tab>
-                <Tab value="accounts">任务账号（{accountCount}）</Tab>
+                <Tab value="basic">{t("taskDialog.basicTab")}</Tab>
+                <Tab value="groups">{t("taskDialog.groupsTab", { count: groupCount })}</Tab>
+                <Tab value="accounts">{t("taskDialog.accountsTab", { count: accountCount })}</Tab>
                 {showRecordsTab && (
-                  <Tab value="records">发送记录（{records.length}）</Tab>
+                  <Tab value="records">{t("groupMessageDialog.recordsTab", { count: records.length })}</Tab>
                 )}
               </TabList>
               <div className="gmt-scroll-body">
@@ -1065,11 +1302,11 @@ export function GroupMessageTaskDialog({
                     <div className="gmt-block">
                       <label className="gmt-field-full">
                         <span className="task-field-label">
-                          任务名称 <span className="required-mark">*</span>
+                          {t("taskDialog.taskName")} <span className="required-mark">*</span>
                         </span>
                         <Input
                           className="task-field-input"
-                          placeholder="请输入任务名称"
+                          placeholder={t("taskDialog.taskName")}
                           value={taskName}
                           onChange={(_, d) => setTaskName(d.value)}
                         />
@@ -1077,11 +1314,11 @@ export function GroupMessageTaskDialog({
                     </div>
                     <div className="gmt-block">
                       <div className="gmt-block-head">
-                        <h3 className="gmt-block-title">调度</h3>
+                        <h3 className="gmt-block-title">{t("groupMessageDialog.schedule")}</h3>
                       </div>
                       <div className="gmt-row">
                         <label className="gmt-field">
-                          <span className="task-field-label">调度方式</span>
+                          <span className="task-field-label">{t("groupMessageDialog.scheduleMode")}</span>
                           <RadioGroup
                             layout="horizontal"
                             value={scheduleMode}
@@ -1089,16 +1326,16 @@ export function GroupMessageTaskDialog({
                               setScheduleMode(d.value as ScheduleMode)
                             }
                           >
-                            <Radio value="immediate" label="立即发送" />
-                            <Radio value="scheduled" label="定时发送" />
-                            <Radio value="recurring" label="周期发送" />
+                            <Radio value="immediate" label={t("groupMessageDialog.immediate")} />
+                            <Radio value="scheduled" label={t("groupMessageDialog.scheduled")} />
+                            <Radio value="recurring" label={t("groupMessageDialog.recurring")} />
                           </RadioGroup>
                         </label>
                       </div>
                       {scheduleMode === "scheduled" && (
                         <div className="gmt-row">
                           <label className="gmt-field">
-                            <span className="task-field-label">发送时间</span>
+                            <span className="task-field-label">{t("groupMessageDialog.sendTime")}</span>
                             <Input
                               type="datetime-local"
                               className="task-field-input"
@@ -1111,7 +1348,7 @@ export function GroupMessageTaskDialog({
                       {scheduleMode === "recurring" && (
                         <div className="gmt-row gmt-row-3col">
                           <label className="gmt-field">
-                            <span className="task-field-label">周期类型</span>
+                            <span className="task-field-label">{t("groupMessageDialog.recurringType")}</span>
                             <select
                               className="task-field-select"
                               value={recurringType}
@@ -1121,13 +1358,13 @@ export function GroupMessageTaskDialog({
                                 )
                               }
                             >
-                              <option value="daily">每天</option>
-                              <option value="weekly">每周</option>
+                              <option value="daily">{t("groupMessageDialog.daily")}</option>
+                              <option value="weekly">{t("groupMessageDialog.weekly")}</option>
                             </select>
                           </label>
                           <label className="gmt-field">
                             <span className="task-field-label">
-                              每隔（分钟）
+                              {t("groupMessageDialog.everyMinutes")}
                             </span>
                             <Input
                               className="task-field-input"
@@ -1142,7 +1379,7 @@ export function GroupMessageTaskDialog({
                             />
                           </label>
                           <label className="gmt-field">
-                            <span className="task-field-label">结束条件</span>
+                            <span className="task-field-label">{t("groupMessageDialog.endCondition")}</span>
                             <select
                               className="task-field-select"
                               value={endCondition}
@@ -1150,9 +1387,9 @@ export function GroupMessageTaskDialog({
                                 setEndCondition(e.target.value as EndCondition)
                               }
                             >
-                              <option value="never">永不</option>
-                              <option value="until">指定结束时间</option>
-                              <option value="rounds">发送 N 轮</option>
+                              <option value="never">{t("groupMessageDialog.never")}</option>
+                              <option value="until">{t("groupMessageDialog.untilTime")}</option>
+                              <option value="rounds">{t("groupMessageDialog.rounds")}</option>
                             </select>
                           </label>
                         </div>
@@ -1161,7 +1398,7 @@ export function GroupMessageTaskDialog({
                         endCondition === "until" && (
                           <div className="gmt-row">
                             <label className="gmt-field">
-                              <span className="task-field-label">结束时间</span>
+                              <span className="task-field-label">{t("groupMessageDialog.endTime")}</span>
                               <Input
                                 type="datetime-local"
                                 className="task-field-input"
@@ -1175,7 +1412,7 @@ export function GroupMessageTaskDialog({
                         endCondition === "rounds" && (
                           <div className="gmt-row">
                             <label className="gmt-field">
-                              <span className="task-field-label">发送轮数</span>
+                              <span className="task-field-label">{t("groupMessageDialog.sendRounds")}</span>
                               <Input
                                 className="task-field-input"
                                 type="number"
@@ -1192,7 +1429,7 @@ export function GroupMessageTaskDialog({
                         )}
                       <div className="gmt-row gmt-row-2col">
                         <label className="gmt-field">
-                          <span className="task-field-label">生效时段起</span>
+                          <span className="task-field-label">{t("groupMessageDialog.activeStart")}</span>
                           <Input
                             type="time"
                             className="task-field-input"
@@ -1201,7 +1438,7 @@ export function GroupMessageTaskDialog({
                           />
                         </label>
                         <label className="gmt-field">
-                          <span className="task-field-label">生效时段止</span>
+                          <span className="task-field-label">{t("groupMessageDialog.activeEnd")}</span>
                           <Input
                             type="time"
                             className="task-field-input"
@@ -1218,7 +1455,7 @@ export function GroupMessageTaskDialog({
                         onClick={() => setExpandVolume(!expandVolume)}
                       >
                         <ChevronIcon expanded={expandVolume} />
-                        <h3 className="gmt-block-title">发送量</h3>
+                        <h3 className="gmt-block-title">{t("groupMessageDialog.volume")}</h3>
                         <span className="gmt-chip-summary">
                           {volumeSummary}
                         </span>
@@ -1228,7 +1465,7 @@ export function GroupMessageTaskDialog({
                           <div className="gmt-row gmt-row-3col">
                             <label className="gmt-field">
                               <span className="task-field-label">
-                                每群每轮发送
+                                {t("groupMessageDialog.perGroupRound")}
                               </span>
                               <Input
                                 className="task-field-input"
@@ -1248,7 +1485,23 @@ export function GroupMessageTaskDialog({
                             </label>
                             <label className="gmt-field">
                               <span className="task-field-label">
-                                同群消息间隔（秒）
+                                {t("groupMessageDialog.maxConcurrentAccounts")}
+                              </span>
+                              <Input
+                                className="task-field-input"
+                                type="number"
+                                min="1"
+                                value={String(maxConcurrentAccounts)}
+                                onChange={(_, d) =>
+                                  setMaxConcurrentAccounts(
+                                    Math.max(1, Number(d.value) || 3),
+                                  )
+                                }
+                              />
+                            </label>
+                            <label className="gmt-field">
+                              <span className="task-field-label">
+                                {t("groupMessageDialog.intraGroupInterval")}
                               </span>
                               <Input
                                 className="task-field-input"
@@ -1266,7 +1519,7 @@ export function GroupMessageTaskDialog({
                             <label className="gmt-field gmt-field-check">
                               <Checkbox
                                 checked={dedupePerGroup}
-                                label="同一群在本任务内不重复发送"
+                                label={t("groupMessageDialog.dedupePerGroup")}
                                 onChange={(_, d) =>
                                   setDedupePerGroup(!!d.checked)
                                 }
@@ -1283,7 +1536,7 @@ export function GroupMessageTaskDialog({
                         onClick={() => setExpandFailure(!expandFailure)}
                       >
                         <ChevronIcon expanded={expandFailure} />
-                        <h3 className="gmt-block-title">失败处理</h3>
+                        <h3 className="gmt-block-title">{t("groupMessageDialog.failure")}</h3>
                         <span className="gmt-chip-summary">
                           {failureSummary}
                         </span>
@@ -1293,7 +1546,7 @@ export function GroupMessageTaskDialog({
                           <div className="gmt-row gmt-row-3col">
                             <label className="gmt-field">
                               <span className="task-field-label">
-                                失败重试次数
+                                {t("groupMessageDialog.retryMax")}
                               </span>
                               <Input
                                 className="task-field-input"
@@ -1313,7 +1566,7 @@ export function GroupMessageTaskDialog({
                             </label>
                             <label className="gmt-field">
                               <span className="task-field-label">
-                                重试间隔（秒）
+                                {t("groupMessageDialog.retryInterval")}
                               </span>
                               <Input
                                 className="task-field-input"
@@ -1329,7 +1582,7 @@ export function GroupMessageTaskDialog({
                             </label>
                             <label className="gmt-field">
                               <span className="task-field-label">
-                                连续失败暂停阈值
+                                {t("groupMessageDialog.failThreshold")}
                               </span>
                               <Input
                                 className="task-field-input"
@@ -1347,7 +1600,7 @@ export function GroupMessageTaskDialog({
                           <div className="gmt-row gmt-row-2col">
                             <label className="gmt-field">
                               <span className="task-field-label">
-                                触发 FloodWait
+                                {t("groupMessageDialog.floodwait")}
                               </span>
                               <select
                                 className="task-field-select"
@@ -1358,14 +1611,14 @@ export function GroupMessageTaskDialog({
                                   )
                                 }
                               >
-                                <option value="respect">按返回时间等待</option>
-                                <option value="skip">跳过该账号本轮</option>
-                                <option value="pause_task">暂停整个任务</option>
+                                <option value="respect">{t("groupMessageDialog.floodwaitRespect")}</option>
+                                <option value="skip">{t("groupMessageDialog.floodwaitSkip")}</option>
+                                <option value="pause_task">{t("groupMessageDialog.floodwaitPause")}</option>
                               </select>
                             </label>
                             <label className="gmt-field">
                               <span className="task-field-label">
-                                账号未加群
+                                {t("groupMessageDialog.notInGroup")}
                               </span>
                               <select
                                 className="task-field-select"
@@ -1377,10 +1630,10 @@ export function GroupMessageTaskDialog({
                                 }
                               >
                                 <option value="auto_join">
-                                  尝试自动加群一次
+                                  {t("groupMessageDialog.autoJoinOnce")}
                                 </option>
-                                <option value="skip">跳过</option>
-                                <option value="fail">直接失败</option>
+                                <option value="skip">{t("groupMessageDialog.skip")}</option>
+                                <option value="fail">{t("groupMessageDialog.fail")}</option>
                               </select>
                             </label>
                           </div>
@@ -1394,7 +1647,7 @@ export function GroupMessageTaskDialog({
                         onClick={() => setExpandAssign(!expandAssign)}
                       >
                         <ChevronIcon expanded={expandAssign} />
-                        <h3 className="gmt-block-title">账号分配</h3>
+                        <h3 className="gmt-block-title">{t("groupMessageDialog.accountAssign")}</h3>
                         <span className="gmt-chip-summary">
                           {assignSummary}
                         </span>
@@ -1403,7 +1656,7 @@ export function GroupMessageTaskDialog({
                         <div className="gmt-collapse-body">
                           <div className="gmt-row">
                             <label className="gmt-field">
-                              <span className="task-field-label">分配策略</span>
+                              <span className="task-field-label">{t("groupMessageDialog.assignStrategy")}</span>
                               <RadioGroup
                                 layout="horizontal"
                                 value={assignStrategy}
@@ -1411,10 +1664,10 @@ export function GroupMessageTaskDialog({
                                   setAssignStrategy(d.value as AssignStrategy)
                                 }
                               >
-                                <Radio value="even" label="均分" />
-                                <Radio value="round_robin" label="轮转" />
-                                <Radio value="random" label="随机" />
-                                <Radio value="manual" label="指定绑定" />
+                                <Radio value="even" label={t("groupMessageDialog.assignEven")} />
+                                <Radio value="round_robin" label={t("groupMessageDialog.assignRoundRobin")} />
+                                <Radio value="random" label={t("groupMessageDialog.assignRandom")} />
+                                <Radio value="manual" label={t("groupMessageDialog.assignManual")} />
                               </RadioGroup>
                             </label>
                           </div>
@@ -1422,7 +1675,7 @@ export function GroupMessageTaskDialog({
                             <label className="gmt-field gmt-field-check">
                               <Checkbox
                                 checked={allowMultiAccount}
-                                label="允许同一群多账号发送"
+                                label={t("groupMessageDialog.allowMultiAccount")}
                                 onChange={(_, d) =>
                                   setAllowMultiAccount(!!d.checked)
                                 }
@@ -1430,7 +1683,7 @@ export function GroupMessageTaskDialog({
                             </label>
                             <label className="gmt-field">
                               <span className="task-field-label">
-                                账号失联策略
+                                {t("groupMessageDialog.offlineStrategy")}
                               </span>
                               <select
                                 className="task-field-select"
@@ -1442,9 +1695,9 @@ export function GroupMessageTaskDialog({
                                 }
                               >
                                 <option value="pause_group">
-                                  暂停其负责的群
+                                  {t("groupMessageDialog.offlinePauseGroup")}
                                 </option>
-                                <option value="failover">自动顶替</option>
+                                <option value="failover">{t("groupMessageDialog.offlineFailoverOption")}</option>
                               </select>
                             </label>
                           </div>
@@ -1453,54 +1706,54 @@ export function GroupMessageTaskDialog({
                     </div>
                     <div className="gmt-block">
                       <div className="gmt-block-head">
-                        <h3 className="gmt-block-title">私聊回复监听</h3>
-                        <Checkbox checked={enableDmReply} label="监听私聊回复" onChange={(_, d) => setEnableDmReply(!!d.checked)} />
+                        <h3 className="gmt-block-title">{t("groupMessageDialog.dmReplyMonitor")}</h3>
+                        <Checkbox checked={enableDmReply} label={t("groupMessageDialog.enableDmReply")} onChange={(_, d) => setEnableDmReply(!!d.checked)} />
                       </div>
                       {enableDmReply && (
                         <div className="gmt-collapse-body">
                           <div className="gmt-row gmt-row-3col">
                             <label className="gmt-field">
-                              <span className="task-field-label">回复模式</span>
+                              <span className="task-field-label">{t("groupMessageDialog.replyMode")}</span>
                               <select className="task-field-select" value={dmReplyMode} onChange={(event) => setDmReplyMode(event.target.value as "manual" | "ai")}>
-                                <option value="manual">人工回复</option>
-                                <option value="ai">AI 自动续聊</option>
+                                <option value="manual">{t("groupMessageDialog.manualReply")}</option>
+                                <option value="ai">{t("groupMessageDialog.aiAutoFollowup")}</option>
                               </select>
                             </label>
                             {dmReplyMode === "ai" && (
                               <label className="gmt-field">
-                                <span className="task-field-label">知识库来源</span>
+                                <span className="task-field-label">{t("taskDialog.knowledgeSource")}</span>
                                 <select className="task-field-select" value={aiKnowledgeBaseSource} onChange={(event) => setAiKnowledgeBaseSource(event.target.value as AiKnowledgeBaseSource)}>
-                                  <option value="default">使用默认知识库</option>
-                                  <option value="select">选择已有知识库</option>
-                                  <option value="custom">为此任务单独填写</option>
+                                  <option value="default">{t("taskDialog.defaultKnowledge")}</option>
+                                  <option value="select">{t("taskDialog.selectKnowledge")}</option>
+                                  <option value="custom">{t("taskDialog.customKnowledge")}</option>
                                 </select>
                               </label>
                             )}
                             {dmReplyMode === "ai" && aiKnowledgeBaseSource === "select" && (
                               <label className="gmt-field">
-                                <span className="task-field-label">选择知识库</span>
+                                <span className="task-field-label">{t("taskDialog.selectKnowledge")}</span>
                                 <select className="task-field-select" value={String(aiKnowledgeBaseId || "")} onChange={(event) => setAiKnowledgeBaseId(event.target.value ? Number(event.target.value) : null)}>
-                                  <option value="">请选择</option>
+                                  <option value="">{t("taskDialog.chooseKnowledge")}</option>
                                   {knowledgeBases.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
                                 </select>
                               </label>
                             )}
                             {dmReplyMode === "ai" && (
                               <label className="gmt-field">
-                                <span className="task-field-label">安全模式</span>
+                                <span className="task-field-label">{t("taskDialog.safetyMode")}</span>
                                 <select className="task-field-select" value={aiFollowupSafetyMode} onChange={(event) => setAiFollowupSafetyMode(event.target.value as AiFollowupSafetyMode)}>
-                                  <option value="strict">严格</option>
-                                  <option value="balanced">平衡</option>
-                                  <option value="creative">创意</option>
+                                  <option value="strict">{t("taskDialog.strict")}</option>
+                                  <option value="balanced">{t("taskDialog.balanced")}</option>
+                                  <option value="creative">{t("taskDialog.creative")}</option>
                                 </select>
                               </label>
                             )}
                           </div>
                           {dmReplyMode === "ai" && aiKnowledgeBaseSource === "custom" && (
-                            <textarea className="monitor-task-flat-textarea monitor-task-flat-textarea-compact" placeholder="填写本发群任务专用产品资料、价格规则、联系方式、禁答规则等。" value={aiKnowledgeBase} onChange={(event) => setAiKnowledgeBase(event.target.value)} />
+                            <textarea className="monitor-task-flat-textarea monitor-task-flat-textarea-compact" placeholder={t("taskDialog.customKnowledgePlaceholder")} value={aiKnowledgeBase} onChange={(event) => setAiKnowledgeBase(event.target.value)} />
                           )}
                           {dmReplyMode === "ai" && (
-                            <Input placeholder="转人工关键词，可用逗号分隔，例如：价格,合同,发票,退款" value={aiHandoffKeywords} onChange={(_, data) => setAiHandoffKeywords(data.value)} />
+                            <Input placeholder={t("taskDialog.handoffKeywordsPlaceholder")} value={aiHandoffKeywords} onChange={(_, data) => setAiHandoffKeywords(data.value)} />
                           )}
                         </div>
                       )}
@@ -1508,22 +1761,22 @@ export function GroupMessageTaskDialog({
                     <div className="gmt-block">
                       <div className="gmt-block-head">
                         <h3 className="gmt-block-title">
-                          消息话术 <span className="required-mark">*</span>
+                          {t("groupMessageDialog.messageScripts")} <span className="required-mark">*</span>
                         </h3>
                         <Toolbar
                           className="monitor-task-flat-toolbar"
-                          aria-label="消息话术工具栏"
+                          aria-label={t("groupMessageDialog.scriptToolbar")}
                         >
                           <Checkbox
                             checked={templateMode === "rotation"}
-                            label="多条轮换"
+                            label={t("groupMessageDialog.rotationMode")}
                             onChange={(_, d) => {
                               if (d.checked) setTemplateMode("rotation");
                             }}
                           />
                           <Checkbox
                             checked={templateMode === "ai"}
-                            label="AI生成"
+                            label={t("groupMessageDialog.aiGenerate")}
                             onChange={(_, d) => {
                               if (d.checked) setTemplateMode("ai");
                             }}
@@ -1532,13 +1785,13 @@ export function GroupMessageTaskDialog({
                             <>
                               <Checkbox
                                 checked={enableGroupProfile}
-                                label="识别群组画像"
+                                label={t("taskDialog.groupProfile")}
                                 onChange={(_, d) => {
                                   setEnableGroupProfile(d.checked === true);
                                 }}
                               />
                               <Tooltip
-                                content="AI会先分析群聊天记录，识别群风格（技术讨论/灰产广告/跨境电商等），然后生成更贴合群氛围的话术"
+                                content={t("taskDialog.groupProfileHelp")}
                                 relationship="description"
                               >
                                 <button className="task-field-help-button" type="button">
@@ -1548,16 +1801,14 @@ export function GroupMessageTaskDialog({
                               <ToolbarButton
                                 onClick={() => void previewAiMessages()}
                               >
-                                预览生成效果
+                                {t("taskDialog.previewGenerate")}
                               </ToolbarButton>
                             </>
                           )}
                         </Toolbar>
                       </div>
                       <span className="gmt-variable-hint">
-                        AI 模式会调用设置中的 AI API
-                        逐群生成；轮换模式支持变量：{"{group_name}"}{" "}
-                        {"{account_name}"} {"{date}"} {"{time}"}
+                        {t("groupMessageDialog.variableHint", { groupName: "{group_name}", accountName: "{account_name}", date: "{date}", time: "{time}" })}
                       </span>
                       <div className="gmt-content-grid">
                         <div className="gmt-content-left">
@@ -1565,8 +1816,8 @@ export function GroupMessageTaskDialog({
                             className="monitor-task-flat-textarea gmt-content-textarea"
                             placeholder={
                               templateMode === "ai"
-                                ? "填写 AI 生成要求，例如：结合群名写一条自然、不硬广的活动提醒"
-                                : "每行一条候选话术，发送时轮换选用"
+                                ? t("groupMessageDialog.aiScriptPlaceholder")
+                                : t("groupMessageDialog.rotationPlaceholder")
                             }
                             value={templateMode === "ai" ? aiPrompt : templates}
                             onChange={(e) =>
@@ -1578,14 +1829,14 @@ export function GroupMessageTaskDialog({
                         </div>
                         <div className="gmt-content-right">
                           <div className="gmt-attachment-head">
-                            <span className="task-field-label">图片或文件</span>
+                            <span className="task-field-label">{t("groupMessageDialog.attachment")}</span>
                             <span className="gmt-attachment-actions">
                               <button
                                 className="gmt-link-button"
                                 type="button"
                                 onClick={() => fileInputRef.current?.click()}
                               >
-                                选择
+                                {t("groupMessageDialog.choose")}
                               </button>
                               {selectedAttachment && (
                                 <button
@@ -1593,7 +1844,7 @@ export function GroupMessageTaskDialog({
                                   type="button"
                                   onClick={clearAttachment}
                                 >
-                                  清除
+                                  {t("groupMessageDialog.clear")}
                                 </button>
                               )}
                             </span>
@@ -1605,7 +1856,7 @@ export function GroupMessageTaskDialog({
                               </span>
                             ) : (
                               <span className="group-message-empty-hint">
-                                暂无附件
+                                {t("groupMessageDialog.noAttachment")}
                               </span>
                             )}
                           </div>
@@ -1628,7 +1879,7 @@ export function GroupMessageTaskDialog({
                         onClick={() => setExpandNote(!expandNote)}
                       >
                         <ChevronIcon expanded={expandNote} />
-                        <h3 className="gmt-block-title">任务备注</h3>
+                        <h3 className="gmt-block-title">{t("groupMessageDialog.note")}</h3>
                         {!expandNote && note && (
                           <span className="gmt-chip-summary">
                             {note.slice(0, 30)}
@@ -1640,7 +1891,7 @@ export function GroupMessageTaskDialog({
                         <div className="gmt-collapse-body">
                           <textarea
                             className="monitor-task-flat-textarea monitor-task-flat-textarea-compact"
-                            placeholder="选填，给运营留个说明"
+                            placeholder={t("groupMessageDialog.notePlaceholder")}
                             value={note}
                             onChange={(e) => setNote(e.target.value)}
                           />
@@ -1653,22 +1904,22 @@ export function GroupMessageTaskDialog({
                   <section className="group-message-section group-message-tab-panel group-message-list-panel">
                     <div className="monitor-task-group-toolbar">
                       <Button onClick={() => setGroupImportOpen(true)}>
-                        外部导入
+                        {t("taskDialog.externalImport")}
                       </Button>
                       <Button
                         appearance="secondary"
                         onClick={() => void openResourcePicker()}
                       >
-                        从库里选择
+                        {t("taskDialog.chooseFromLibrary")}
                       </Button>
                       <Button
                         appearance="secondary"
                         disabled={!selectedGroupRowCount}
                         onClick={removeSelectedGroupRows}
                       >
-                        批量删除
+                        {t("taskDialog.batchDelete")}
                         {selectedGroupRowCount
-                          ? `（${selectedGroupRowCount}）`
+                          ? `(${selectedGroupRowCount})`
                           : ""}
                       </Button>
                     </div>
@@ -1679,7 +1930,7 @@ export function GroupMessageTaskDialog({
                         <span className="group-message-selection-cell">
                           <input
                             ref={groupRowSelectAllRef}
-                            aria-label="全选目标任务群"
+                            aria-label={t("taskDialog.selectAllGroups")}
                             checked={allGroupRowsSelected}
                             disabled={groupRows.length === 0}
                             onChange={(e) =>
@@ -1688,20 +1939,20 @@ export function GroupMessageTaskDialog({
                             type="checkbox"
                           />
                         </span>
-                        <span>群链接</span>
-                        <span>群名称</span>
-                        <span>成员数</span>
-                        <span>状态</span>
-                        <span>已发数</span>
-                        <span>失败数</span>
-                        <span>最后发送时间</span>
-                        {assignStrategy === "manual" && <span>指定账号</span>}
-                        <span>操作</span>
+                        <span>{t("taskDialog.groupLink")}</span>
+                        <span>{t("taskDialog.groupName")}</span>
+                        <span>{t("taskDialog.members")}</span>
+                        <span>{t("taskDialog.status")}</span>
+                        <span>{t("groupMessageDialog.sentCount")}</span>
+                        <span>{t("groupMessageDialog.failedCount")}</span>
+                        <span>{t("groupMessageDialog.lastSentAt")}</span>
+                        {assignStrategy === "manual" && <span>{t("groupMessageDialog.manualAccount")}</span>}
+                        <span>{t("taskDialog.actions")}</span>
                       </div>
                       <div className="group-message-data-table-body">
                         {groupRows.length === 0 ? (
                           <div className="group-message-data-table-empty">
-                            暂无群数据，点击“外部导入”或“从库里选择”添加。
+                            {t("groupMessageDialog.noGroupRows")}
                           </div>
                         ) : (
                           groupRows.map((item, index) => (
@@ -1711,7 +1962,7 @@ export function GroupMessageTaskDialog({
                             >
                               <span className="group-message-selection-cell">
                                 <input
-                                  aria-label={`选择目标任务群 ${item.group_name || item.link}`}
+                                  aria-label={t("taskDialog.selectTargetGroup", { name: item.group_name || item.link })}
                                   checked={selectedGroupRowIds.has(item.id)}
                                   onChange={(e) =>
                                     toggleGroupRowSelection(
@@ -1739,7 +1990,7 @@ export function GroupMessageTaskDialog({
                                 <span
                                   className={`status-chip gmt-group-status-${item.group_status}`}
                                 >
-                                  {formatGroupStatus(item.group_status)}
+                                  {formatGroupStatus(item.group_status, t)}
                                 </span>
                               </span>
                               <span>{item.sentCount || "0"}</span>
@@ -1767,7 +2018,7 @@ export function GroupMessageTaskDialog({
                                       )
                                     }
                                   >
-                                    <option value="">未分配</option>
+                                    <option value="">{t("taskDialog.unassigned")}</option>
                                     {selectedAccountIds.map((aid) => {
                                       const a = accounts.find(
                                         (x) => x.id === aid,
@@ -1786,7 +2037,7 @@ export function GroupMessageTaskDialog({
                                   className="group-message-table-icon refresh"
                                   disabled={refreshingGroupId === item.id}
                                   onClick={() => void refreshGroup(item, index)}
-                                  title="刷新"
+                                  title={t("taskDialog.refresh")}
                                   type="button"
                                 >
                                   <RefreshMiniIcon />
@@ -1794,7 +2045,7 @@ export function GroupMessageTaskDialog({
                                 <button
                                   className="group-message-table-icon delete"
                                   onClick={() => removeGroupRow(item.id)}
-                                  title="删除"
+                                  title={t("common.delete")}
                                   type="button"
                                 >
                                   <TrashMiniIcon />
@@ -1814,23 +2065,23 @@ export function GroupMessageTaskDialog({
                         appearance="secondary"
                         onClick={openAccountPicker}
                       >
-                        选择账号
+                        {t("taskDialog.chooseAccounts")}
                       </Button>
                     </div>
                     <div className="group-message-data-table gmt-account-table">
                       <div className="group-message-data-table-header">
-                        <span>手机号</span>
-                        <span>状态</span>
-                        <span>风控状态</span>
-                        <span>已发数</span>
-                        <span>失败数</span>
-                        <span>最后发送时间</span>
-                        <span>操作</span>
+                        <span>{t("taskDialog.phone")}</span>
+                        <span>{t("taskDialog.status")}</span>
+                        <span>{t("groupMessageDialog.riskStatus")}</span>
+                        <span>{t("groupMessageDialog.sentCount")}</span>
+                        <span>{t("groupMessageDialog.failedCount")}</span>
+                        <span>{t("groupMessageDialog.lastSentAt")}</span>
+                        <span>{t("taskDialog.actions")}</span>
                       </div>
                       <div className="group-message-data-table-body">
                         {accountRows.length === 0 && accountSelectionTouched ? (
                           <div className="group-message-data-table-empty">
-                            暂无账号数据，点击“选择账号”添加。
+                            {t("groupMessageDialog.noAccountRows")}
                           </div>
                         ) : (
                           accountRows.map((item) => (
@@ -1848,14 +2099,14 @@ export function GroupMessageTaskDialog({
                                 <span
                                   className={`status-chip account-status-${item.status}`}
                                 >
-                                  {formatAccountStatus(item.status)}
+                                  {formatAccountStatus(item.status, t)}
                                 </span>
                               </span>
                               <span>
                                 <span
                                   className={`status-chip gmt-risk-${item.risk_status}`}
                                 >
-                                  {formatRiskStatus(item.risk_status)}
+                                  {formatRiskStatus(item.risk_status, t)}
                                 </span>
                               </span>
                               <span>{item.sentCount || "0"}</span>
@@ -1865,7 +2116,7 @@ export function GroupMessageTaskDialog({
                                 <button
                                   className="group-message-table-icon delete"
                                   onClick={() => removeAccountRow(item.id)}
-                                  title="删除"
+                                  title={t("common.delete")}
                                   type="button"
                                 >
                                   <TrashMiniIcon />
@@ -1886,10 +2137,10 @@ export function GroupMessageTaskDialog({
                         value={recordFilter}
                         onChange={(e) => setRecordFilter(e.target.value)}
                       >
-                        <option value="all">全部</option>
-                        <option value="success">成功</option>
-                        <option value="failed">失败</option>
-                        <option value="skipped">跳过</option>
+                        <option value="all">{t("groupMessageDialog.recordAll")}</option>
+                        <option value="success">{t("groupMessageDialog.recordSuccess")}</option>
+                        <option value="failed">{t("groupMessageDialog.recordFailed")}</option>
+                        <option value="skipped">{t("groupMessageDialog.recordSkipped")}</option>
                       </select>
                       <Button
                         appearance="secondary"
@@ -1904,27 +2155,32 @@ export function GroupMessageTaskDialog({
                           onRetryFailedRecords?.(editingTask.id)
                         }
                       >
-                        全部重发失败项
+                        {t("groupMessageDialog.retryAllFailed")}
                       </Button>
                     </div>
                     <div className="group-message-data-table gmt-record-table">
                       <div className="group-message-data-table-header">
-                        <span>时间</span>
-                        <span>账号</span>
-                        <span>群名</span>
-                        <span>发送内容</span>
-                        <span>状态</span>
-                        <span>消息ID / 失败原因</span>
-                        <span>操作</span>
+                        <span>{t("taskDialog.time")}</span>
+                        <span>{t("groupMessageDialog.account")}</span>
+                        <span>{t("groupMessageDialog.groupName")}</span>
+                        <span>{t("groupMessageDialog.sentContent")}</span>
+                        <span>{t("taskDialog.status")}</span>
+                        <span>{t("groupMessageDialog.messageIdOrReason")}</span>
+                        <span>{t("taskDialog.actions")}</span>
                       </div>
                       <div className="group-message-data-table-body">
                         {filteredRecords.length === 0 ? (
                           <div className="group-message-data-table-empty">
-                            任务启动后将在此处显示发送记录
+                            {t("groupMessageDialog.noRecords")}
                           </div>
                         ) : (
                           filteredRecords.map((item) => {
                             const status = normalizeRecordStatus(item.status);
+                            const messageIdOrReason = item.reason
+                              ? localizeGroupMessageRecordReason(item.reason, language, t)
+                              : item.error_message
+                                ? localizeGroupMessageRecordReason(item.error_message, language, t)
+                                : item.tg_message_id || "-";
                             return (
                               <div
                                 className="group-message-data-table-row"
@@ -1948,25 +2204,17 @@ export function GroupMessageTaskDialog({
                                     className={`status-chip gmt-record-${status}`}
                                   >
                                     {status === "success"
-                                      ? "成功"
+                                      ? t("groupMessageDialog.recordSuccess")
                                       : status === "failed"
-                                        ? "失败"
-                                        : "跳过"}
+                                        ? t("groupMessageDialog.recordFailed")
+                                        : t("groupMessageDialog.recordSkipped")}
                                   </span>
                                 </span>
                                 <span
                                   className="group-message-table-cell-ellipsis"
-                                  title={
-                                    item.reason ||
-                                    item.error_message ||
-                                    item.tg_message_id ||
-                                    ""
-                                  }
+                                  title={messageIdOrReason === "-" ? "" : messageIdOrReason}
                                 >
-                                  {item.reason ||
-                                    item.error_message ||
-                                    item.tg_message_id ||
-                                    "-"}
+                                  {messageIdOrReason}
                                 </span>
                                 <div className="group-message-row-actions">
                                   {status !== "success" && (
@@ -1975,7 +2223,7 @@ export function GroupMessageTaskDialog({
                                       onClick={() => onRetryRecord?.(item.id)}
                                       type="button"
                                     >
-                                      重发
+                                      {t("groupMessageDialog.retry")}
                                     </button>
                                   )}
                                 </div>
@@ -1991,14 +2239,14 @@ export function GroupMessageTaskDialog({
             </DialogContent>
             <DialogActions>
               <Button disabled={busy} onClick={onClose}>
-                取消
+                {t("taskDialog.cancel")}
               </Button>
               <Button
                 appearance="secondary"
                 disabled={busy}
                 onClick={() => void save("draft")}
               >
-                {saving && !starting ? "保存中..." : "保存"}
+                {saving && !starting ? t("taskDialog.saving") : t("taskDialog.save")}
               </Button>
               <Button
                 appearance="primary"
@@ -2016,33 +2264,33 @@ export function GroupMessageTaskDialog({
                 onClick={() => setGroupImportOpen(false)}
               />
               <section
-                aria-label="批量导入群链接"
+                aria-label={t("taskDialog.importGroupLinks")}
                 className="task-inline-panel task-inline-panel-wide"
                 role="dialog"
               >
                 <div className="task-inline-panel-head">
-                  <h3>批量导入群链接</h3>
+                  <h3>{t("taskDialog.importGroupLinks")}</h3>
                 </div>
                 <div className="task-inline-panel-body">
                   <textarea
                     className="group-message-textarea group-message-import-textarea"
-                    placeholder="每行一条群链接"
+                    placeholder={t("taskDialog.importGroupLinksPlaceholder")}
                     value={groupImportText}
                     onChange={(e) => setGroupImportText(e.target.value)}
                   />
                 </div>
                 <div className="task-inline-panel-actions">
                   <Button onClick={() => setGroupImportOpen(false)}>
-                    取消
+                    {t("taskDialog.cancel")}
                   </Button>
                   <Button
                     appearance="secondary"
                     onClick={() => setGroupImportText("")}
                   >
-                    清空
+                    {t("taskDialog.clear")}
                   </Button>
                   <Button appearance="primary" onClick={applyGroupImport}>
-                    导入
+                    {t("taskDialog.import")}
                   </Button>
                 </div>
               </section>
@@ -2055,12 +2303,12 @@ export function GroupMessageTaskDialog({
                 onClick={() => setAccountPickerOpen(false)}
               />
               <section
-                aria-label="选择账号"
+                aria-label={t("taskDialog.chooseAccounts")}
                 className="task-inline-panel task-inline-panel-wide"
                 role="dialog"
               >
                 <div className="task-inline-panel-head">
-                  <h3>选择账号</h3>
+                  <h3>{t("taskDialog.chooseAccounts")}</h3>
                   <select
                     className="task-field-select task-resource-picker-filter"
                     value={accountFilter}
@@ -2069,8 +2317,8 @@ export function GroupMessageTaskDialog({
                       setAccountPickerPage(1);
                     }}
                   >
-                    <option value="all">全部目录</option>
-                    <option value="none">未分组</option>
+                    <option value="all">{t("taskDialog.allFolders")}</option>
+                    <option value="none">{t("taskDialog.ungrouped")}</option>
                     {accountGroups.map((g) => (
                       <option key={g.id} value={String(g.id)}>
                         {g.name}
@@ -2092,14 +2340,14 @@ export function GroupMessageTaskDialog({
                           type="checkbox"
                         />
                       </span>
-                      <span>手机号</span>
-                      <span>状态</span>
-                      <span>所在组</span>
+                      <span>{t("taskDialog.phone")}</span>
+                      <span>{t("taskDialog.status")}</span>
+                      <span>{t("taskDialog.group")}</span>
                     </div>
                     <div className="task-resource-picker-body">
                       {gmtPagedAccounts.length === 0 ? (
                         <div className="group-message-data-table-empty">
-                          该分组下没有账号。
+                          {t("taskDialog.noAccountsInGroup")}
                         </div>
                       ) : (
                         gmtPagedAccounts.map((a) => (
@@ -2117,8 +2365,8 @@ export function GroupMessageTaskDialog({
                               />
                             </span>
                             <span>{a.phone || "-"}</span>
-                            <span>{formatAccountStatus(a.status)}</span>
-                            <span>{a.group_name || "未分组"}</span>
+                            <span>{formatAccountStatus(a.status, t)}</span>
+                            <span>{a.group_name || t("taskDialog.ungrouped")}</span>
                           </label>
                         ))
                       )}
@@ -2127,8 +2375,7 @@ export function GroupMessageTaskDialog({
                   {filteredAccounts.length > GMT_ACCOUNT_PAGE_SIZE && (
                     <div className="task-picker-pagination">
                       <span>
-                        {filteredAccounts.length} 条 · 第{" "}
-                        {gmtAccountCurrentPage}/{gmtAccountTotalPages} 页
+                        {t("taskDialog.pagination", { total: filteredAccounts.length, page: gmtAccountCurrentPage, totalPages: gmtAccountTotalPages })}
                       </span>
                       <div className="task-picker-pagination-actions">
                         <button
@@ -2136,7 +2383,7 @@ export function GroupMessageTaskDialog({
                           onClick={() => setAccountPickerPage((v) => v - 1)}
                           type="button"
                         >
-                          上一页
+                          {t("taskDialog.previousPage")}
                         </button>
                         <button
                           disabled={
@@ -2145,7 +2392,7 @@ export function GroupMessageTaskDialog({
                           onClick={() => setAccountPickerPage((v) => v + 1)}
                           type="button"
                         >
-                          下一页
+                          {t("taskDialog.nextPage")}
                         </button>
                       </div>
                     </div>
@@ -2153,10 +2400,10 @@ export function GroupMessageTaskDialog({
                 </div>
                 <div className="task-inline-panel-actions">
                   <Button onClick={() => setAccountPickerOpen(false)}>
-                    取消
+                    {t("taskDialog.cancel")}
                   </Button>
                   <Button appearance="primary" onClick={confirmAccountPicker}>
-                    确认选择
+                    {t("taskDialog.confirmSelect")}
                   </Button>
                 </div>
               </section>
@@ -2169,30 +2416,33 @@ export function GroupMessageTaskDialog({
                 onClick={() => setResourcePickerOpen(false)}
               />
               <section
-                aria-label="从库里选择群"
+                aria-label={t("taskDialog.chooseGroupsFromLibrary")}
                 className="task-inline-panel task-inline-panel-wide"
                 role="dialog"
               >
                 <div className="task-inline-panel-head">
-                  <h3>从库里选择群</h3>
+                  <h3>{t("taskDialog.chooseGroupsFromLibrary")}</h3>
                   <select
+                    multiple
+                    size={1}
                     className="task-field-select task-resource-picker-filter"
-                    value={resourcePickerCategory}
+                    value={resourcePickerTagFilter}
                     onChange={(event) => {
-                      setResourcePickerCategory(event.target.value);
+                      const selected = Array.from(event.target.selectedOptions).map(opt => opt.value);
+                      setResourcePickerTagFilter(selected);
                       setResourcePickerPage(1);
                     }}
+                    style={{ minWidth: "150px" }}
                   >
-                    <option value="">全部分类</option>
-                    {resourcePickerCategories.map((cat) => (
-                      <option key={cat.id} value={String(cat.id)}>
-                        {cat.name}
+                    {resourcePickerTags.map((tag) => (
+                      <option key={tag.id} value={String(tag.id)}>
+                        {tag.name}
                       </option>
                     ))}
                   </select>
                   <Input
                     className="task-resource-picker-search"
-                    placeholder="搜索链接/名称"
+                    placeholder={t("taskDialog.searchLinkName")}
                     value={resourcePickerSearch}
                     onChange={(_, data) => {
                       setResourcePickerSearch(data.value);
@@ -2228,15 +2478,15 @@ export function GroupMessageTaskDialog({
                           type="checkbox"
                         />
                       </span>
-                      <span>链接</span>
-                      <span>名称</span>
-                      <span>语言</span>
-                      <span>成员数</span>
+                      <span>{t("taskDialog.link")}</span>
+                      <span>{t("taskDialog.name")}</span>
+                      <span>{t("taskDialog.language")}</span>
+                      <span>{t("taskDialog.members")}</span>
                     </div>
                     <div className="task-resource-picker-body">
                       {pagedResourcePickerItems.length === 0 ? (
                         <div className="group-message-data-table-empty">
-                          没有找到群资源
+                          {t("taskDialog.noGroupResources")}
                         </div>
                       ) : (
                         pagedResourcePickerItems.map((item) => (
@@ -2263,7 +2513,7 @@ export function GroupMessageTaskDialog({
                             </span>
                             <span>
                               {item.title ||
-                                inferGroupName(item.display_link || item.link)}
+                                inferGroupName(item.display_link || item.link, t("taskDialog.unnamedGroup"))}
                             </span>
                             <span
                               className="group-message-table-cell-ellipsis"
@@ -2281,9 +2531,7 @@ export function GroupMessageTaskDialog({
                     RESOURCE_PICKER_PAGE_SIZE && (
                     <div className="task-picker-pagination">
                       <span>
-                        {filteredResourcePickerItems.length} 条 · 第{" "}
-                        {resourcePickerCurrentPage}/{resourcePickerTotalPages}{" "}
-                        页
+                        {t("taskDialog.pagination", { total: filteredResourcePickerItems.length, page: resourcePickerCurrentPage, totalPages: resourcePickerTotalPages })}
                       </span>
                       <div className="task-picker-pagination-actions">
                         <button
@@ -2291,7 +2539,7 @@ export function GroupMessageTaskDialog({
                           onClick={() => setResourcePickerPage((v) => v - 1)}
                           type="button"
                         >
-                          上一页
+                          {t("taskDialog.previousPage")}
                         </button>
                         <button
                           disabled={
@@ -2301,7 +2549,7 @@ export function GroupMessageTaskDialog({
                           onClick={() => setResourcePickerPage((v) => v + 1)}
                           type="button"
                         >
-                          下一页
+                          {t("taskDialog.nextPage")}
                         </button>
                       </div>
                     </div>
@@ -2309,10 +2557,10 @@ export function GroupMessageTaskDialog({
                 </div>
                 <div className="task-inline-panel-actions">
                   <Button onClick={() => setResourcePickerOpen(false)}>
-                    取消
+                    {t("taskDialog.cancel")}
                   </Button>
                   <Button appearance="primary" onClick={confirmResourcePicker}>
-                    加入目标群
+                    {t("groupMessageDialog.addTargetGroups")}
                   </Button>
                 </div>
               </section>
@@ -2325,18 +2573,18 @@ export function GroupMessageTaskDialog({
                 onClick={() => setPreviewOpen(false)}
               />
               <section
-                aria-label="预览生成效果"
+                aria-label={t("taskDialog.previewGenerate")}
                 className="task-inline-panel task-inline-panel-wide"
                 role="dialog"
               >
                 <div className="task-inline-panel-head">
-                  <h3>预览生成效果</h3>
+                  <h3>{t("taskDialog.previewGenerate")}</h3>
                 </div>
                 <div className="task-inline-panel-body">
                   <div className="group-message-preview-list">
                     {previewLoading ? (
                       <div className="group-message-preview-item">
-                        正在调用 AI 生成...
+                        {t("groupMessageDialog.previewGenerating")}
                       </div>
                     ) : previewError ? (
                       <div className="group-message-preview-item">
@@ -2353,19 +2601,19 @@ export function GroupMessageTaskDialog({
                       ))
                     ) : (
                       <div className="group-message-preview-item">
-                        暂无预览结果
+                        {t("taskDialog.noPreview")}
                       </div>
                     )}
                   </div>
                 </div>
                 <div className="task-inline-panel-actions">
-                  <Button onClick={() => setPreviewOpen(false)}>关闭</Button>
+                  <Button onClick={() => setPreviewOpen(false)}>{t("taskDialog.close")}</Button>
                   <Button
                     appearance="primary"
                     disabled={previewLoading}
                     onClick={() => void previewAiMessages()}
                   >
-                    重新生成
+                    {t("taskDialog.regenerate")}
                   </Button>
                 </div>
               </section>
@@ -2378,48 +2626,48 @@ export function GroupMessageTaskDialog({
                 onClick={() => setConfirmOpen(false)}
               />
               <section
-                aria-label="确认启动"
+                aria-label={t("groupMessageDialog.confirmStartAria")}
                 className="task-inline-panel"
                 role="dialog"
               >
                 <div className="task-inline-panel-head">
-                  <h3>即将启动群发任务</h3>
+                  <h3>{t("groupMessageDialog.confirmStartTitle")}</h3>
                 </div>
                 <div className="task-inline-panel-body">
                   <div className="gmt-confirm-body">
-                    <p>· 任务名称：{taskName || "（未填写）"}</p>
-                    <p>· 目标群数：{groupCount} 个</p>
-                    <p>· 使用账号：{accountCount} 个</p>
-                    <p>· 分配策略：{assignSummary}</p>
+                    <p>{t("groupMessageDialog.confirmName", { name: taskName || t("groupMessageDialog.unnamed") })}</p>
+                    <p>{t("groupMessageDialog.confirmGroups", { count: groupCount })}</p>
+                    <p>{t("groupMessageDialog.confirmAccounts", { count: accountCount })}</p>
+                    <p>{t("groupMessageDialog.confirmAssign", { value: assignSummary })}</p>
                     <p>
-                      · 调度方式：
-                      {scheduleMode === "immediate"
-                        ? "立即发送"
-                        : scheduleMode === "scheduled"
-                          ? `定时 ${scheduledAt}`
-                          : `周期 每${recurringMinutes}分钟`}
+                      {t("groupMessageDialog.confirmSchedule", {
+                        value: scheduleMode === "immediate"
+                          ? t("groupMessageDialog.immediate")
+                          : scheduleMode === "scheduled"
+                            ? t("groupMessageDialog.scheduledAt", { time: scheduledAt })
+                            : t("groupMessageDialog.recurringEvery", { minutes: recurringMinutes }),
+                      })}
                     </p>
                     <p>
-                      · 单群发送：{messagesPerGroup} 条 / 轮
-                      {dedupePerGroup ? " · 不重复" : ""}
+                      {t("groupMessageDialog.confirmVolume", { count: messagesPerGroup, dedupe: dedupePerGroup ? t("groupMessageDialog.noDuplicate") : "" })}
                     </p>
-                    <p>· 失败处理：重试 {retryMax} 次</p>
+                    <p>{t("groupMessageDialog.confirmFailure", { count: retryMax })}</p>
                     <p>
-                      · 生效时段：{activeWindowStart} - {activeWindowEnd}
+                      {t("groupMessageDialog.confirmWindow", { start: activeWindowStart, end: activeWindowEnd })}
                     </p>
                     <p className="gmt-confirm-warning">
-                      群发为高风险操作，请确认账号风控配置已就绪。
+                      {t("groupMessageDialog.confirmWarning")}
                     </p>
                   </div>
                 </div>
                 <div className="task-inline-panel-actions">
-                  <Button onClick={() => setConfirmOpen(false)}>取消</Button>
+                  <Button onClick={() => setConfirmOpen(false)}>{t("taskDialog.cancel")}</Button>
                   <Button
                     appearance="primary"
                     disabled={busy}
                     onClick={() => void handleConfirmStart()}
                   >
-                    确认启动
+                    {t("groupMessageDialog.confirmStart")}
                   </Button>
                 </div>
               </section>
