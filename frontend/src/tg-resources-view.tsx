@@ -65,9 +65,13 @@ export function TgResourcesView({
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState("");
   const [kindFilter, setKindFilter] = useState("");
+  const [appliedSearch, setAppliedSearch] = useState("");
+  const [appliedKindFilter, setAppliedKindFilter] = useState("");
   const [tagFilter, setTagFilter] = useState<string[]>([]);
   const [showUntagged, setShowUntagged] = useState(false);
   const [availabilityFilter, setAvailabilityFilter] = useState("");
+  const [appliedAvailabilityFilter, setAppliedAvailabilityFilter] =
+    useState("");
   const [resourceDialogOpen, setResourceDialogOpen] = useState(false);
   const [resourceDraft, setResourceDraft] =
     useState<TgResourceDraft>(EMPTY_RESOURCE_DRAFT);
@@ -189,11 +193,12 @@ export function TgResourcesView({
     if (showLoading) setLoading(true);
     try {
       const params = new URLSearchParams();
-      if (search.trim()) params.set("search", search.trim());
-      if (kindFilter) params.set("kind", kindFilter);
+      if (appliedSearch.trim()) params.set("search", appliedSearch.trim());
+      if (appliedKindFilter) params.set("kind", appliedKindFilter);
       if (tagFilter.length > 0) params.set("tag_ids", tagFilter.join(","));
       if (showUntagged) params.set("untagged", "1");
-      if (availabilityFilter) params.set("availability", availabilityFilter);
+      if (appliedAvailabilityFilter)
+        params.set("availability", appliedAvailabilityFilter);
       const [resourceData, categoryData] = await Promise.all([
         requestJson<{ items: TgResource[] }>(
           `/api/tg-resources${params.toString() ? `?${params.toString()}` : ""}`,
@@ -220,7 +225,13 @@ export function TgResourcesView({
 
   useEffect(() => {
     void loadAll();
-  }, []);
+  }, [
+    appliedSearch,
+    appliedKindFilter,
+    appliedAvailabilityFilter,
+    tagFilter,
+    showUntagged,
+  ]);
 
   useEffect(() => {
     setSelectedIds((prev) => {
@@ -237,6 +248,22 @@ export function TgResourcesView({
     setEditingResourceId(null);
     setResourceDraft(EMPTY_RESOURCE_DRAFT);
     setResourceDialogOpen(true);
+  }
+
+  function applyFilters() {
+    const nextSearch = search;
+    const nextKindFilter = kindFilter;
+    const nextAvailabilityFilter = availabilityFilter;
+    const filtersUnchanged =
+      nextSearch === appliedSearch &&
+      nextKindFilter === appliedKindFilter &&
+      nextAvailabilityFilter === appliedAvailabilityFilter;
+
+    setAppliedSearch(nextSearch);
+    setAppliedKindFilter(nextKindFilter);
+    setAppliedAvailabilityFilter(nextAvailabilityFilter);
+
+    if (filtersUnchanged) void loadAll();
   }
 
   function openEditResource(item: TgResource) {
@@ -1354,7 +1381,7 @@ export function TgResourcesView({
               <option value="not_found">{t("tgResources.notFound")}</option>
               <option value="invalid">{t("tgResources.invalid")}</option>
             </Select>
-            <Button onClick={() => void loadAll()}>
+            <Button onClick={applyFilters}>
               {t("tgResources.applyFilter")}
             </Button>
           </div>
