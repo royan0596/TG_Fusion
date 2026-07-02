@@ -25,6 +25,11 @@ from app.group_verification_runtime import handle_group_verification
 
 
 RUNNING_BULK_JOIN_TASKS: dict[int, asyncio.Task] = {}
+REQUESTED_JOIN_SUCCESS_TEXT = "you have successfully requested to join this chat or channel"
+
+
+class RequestedJoinPendingError(Exception):
+    """Raised when Telegram accepted a join request that still needs approval."""
 
 
 async def _set_task_status(task_id: int, status: str) -> None:
@@ -58,6 +63,48 @@ async def _has_unfinished_targets(task_id: int) -> bool:
     return count > 0
 
 
+async def _release_stale_running_records(task_id: int) -> None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            """
+            UPDATE bulk_join_group_attempts
+            SET status = 'failed', error_code = 'STALE_RUNTIME', error_message = '运行时已重启或账号执行中断，释放目标给其它账号', completed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+            WHERE task_id = ? AND status = 'running'
+            """,
+            (task_id,),
+        )
+        await db.execute(
+            """
+            UPDATE bulk_join_group_account_states
+            SET status = 'pending', error_message = '', updated_at = CURRENT_TIMESTAMP
+            WHERE task_id = ? AND status = 'running'
+            """,
+            (task_id,),
+        )
+        await db.commit()
+
+
+def _client_is_connected(client: Any) -> bool:
+    if client is None:
+        return False
+    is_connected = getattr(client, "is_connected", None)
+    if callable(is_connected):
+        try:
+            return bool(is_connected())
+        except Exception:
+            return False
+    return True
+
+
+def _is_disconnected_error(exc: Exception) -> bool:
+    text = f"{type(exc).__name__} {exc}".lower()
+    return "disconnected" in text or "connection to telegram failed" in text or "not connected" in text
+
+
+def _is_requested_join_success_error(exc: Exception) -> bool:
+    return REQUESTED_JOIN_SUCCESS_TEXT in str(exc).lower()
+
+
 async def _join_group(client: Any, group_link: str) -> Any:
     from telethon.tl.functions.channels import JoinChannelRequest
     from telethon.tl.functions.messages import ImportChatInviteRequest
@@ -86,9 +133,16 @@ async def _join_group(client: Any, group_link: str) -> Any:
     try:
         await client(JoinChannelRequest(target))
     except Exception as exc:
+        if _is_requested_join_success_error(exc):
+            raise RequestedJoinPendingError(str(exc)) from exc
         if "ALREADY" not in str(exc).upper():
             entity = await client.get_entity(target)
-            await client(JoinChannelRequest(entity))
+            try:
+                await client(JoinChannelRequest(entity))
+            except Exception as retry_exc:
+                if _is_requested_join_success_error(retry_exc):
+                    raise RequestedJoinPendingError(str(retry_exc)) from retry_exc
+                raise
             return entity
     return await client.get_entity(target)
 
@@ -131,14 +185,19 @@ async def _run_account(task_id: int, account_id: int, config: dict) -> dict:
         await update_bulk_join_account_state(task_id, account_id, "error", error_message=message)
         return {"ok": False, "message": message}
     client = TELEGRAM_CLIENTS.get(account_id)
-    if client is None:
-        await update_bulk_join_account_state(task_id, account_id, "error", error_message="账号客户端未连接")
-        return {"ok": False, "message": "账号客户端未连接"}
+    if not _client_is_connected(client):
+        message = "账号客户端未连接或已断开"
+        await update_bulk_join_account_state(task_id, account_id, "error", error_message=message)
+        return {"ok": False, "message": message}
 
     success = failed = skipped = 0
     interval = max(1, int(config.get("join_interval_seconds") or 60))
     cooldown_hours = max(0, int(config.get("account_cooldown_hours") or 6))
     while not await _is_task_stopped(task_id):
+        if not _client_is_connected(client):
+            message = "账号客户端已断开，切换其它账号继续加群"
+            await update_bulk_join_account_state(task_id, account_id, "error", success_delta=success, failed_delta=failed, skipped_delta=skipped, error_message=message)
+            return {"ok": False, "message": message, "error_code": "CLIENT_DISCONNECTED"}
         target = await claim_next_bulk_join_target(task_id, account_id)
         if not target:
             break
@@ -171,6 +230,12 @@ async def _run_account(task_id: int, account_id: int, config: dict) -> dict:
             await update_bulk_join_attempt_result(task_id, target_id, account_id, "success", group_entity=entity)
             await _log_event("info", "bulk_join_group_success", f"批量加群成功：账号 {account_id} 已加入 {group_link}", {"task_id": task_id, "account_id": account_id, "target_id": target_id, "group_link": group_link})
         except Exception as exc:
+            if isinstance(exc, RequestedJoinPendingError) or _is_requested_join_success_error(exc):
+                skipped += 1
+                message = "已提交加入申请，等待群管理员审核，暂无法确认入群"
+                await update_bulk_join_attempt_result(task_id, target_id, account_id, "skipped", error_code="REQUESTED_JOIN_PENDING", error_message=message)
+                await _log_event("info", "bulk_join_group_requested", f"批量加群已提交申请：账号 {account_id} 已向 {group_link} 提交加入申请，等待管理员审核", {"task_id": task_id, "account_id": account_id, "target_id": target_id, "group_link": group_link, "error_code": "REQUESTED_JOIN_PENDING", "message": str(exc)})
+                continue
             floodwait = _floodwait_result(exc)
             if floodwait:
                 await update_bulk_join_attempt_result(task_id, target_id, account_id, "failed", error_code=floodwait["error_code"], error_message=floodwait["error_message"], floodwait_until=floodwait.get("floodwait_until") or "")
@@ -185,6 +250,10 @@ async def _run_account(task_id: int, account_id: int, config: dict) -> dict:
                 failed += 1
             await update_bulk_join_attempt_result(task_id, target_id, account_id, status, error_code=code, error_message=str(exc))
             await _log_event("warning", "bulk_join_group_failed", f"批量加群失败：账号 {account_id} 加入 {group_link} 失败：{exc}", {"task_id": task_id, "account_id": account_id, "target_id": target_id, "group_link": group_link, "error_code": code, "error": str(exc)})
+            if _is_disconnected_error(exc):
+                message = str(exc) or "账号客户端已断开"
+                await update_bulk_join_account_state(task_id, account_id, "error", success_delta=success, failed_delta=failed, skipped_delta=skipped, error_message=message)
+                return {"ok": False, "message": message, "error_code": "CLIENT_DISCONNECTED"}
         await asyncio.sleep(max(1.0, interval + random.uniform(-interval * 0.25, interval * 0.5)))
     next_available_at = None
     if config.get("enable_account_rotation", True) and cooldown_hours > 0:
@@ -195,6 +264,7 @@ async def _run_account(task_id: int, account_id: int, config: dict) -> dict:
 
 async def run_bulk_join_groups_task(task_id: int) -> None:
     try:
+        await _release_stale_running_records(task_id)
         config = await fetch_bulk_join_groups_config(task_id)
         if not config:
             await _set_task_status(task_id, "error")
