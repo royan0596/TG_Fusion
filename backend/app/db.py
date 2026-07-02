@@ -314,6 +314,19 @@ CREATE INDEX IF NOT EXISTS idx_tg_resources_category_id ON tg_resources(category
 CREATE INDEX IF NOT EXISTS idx_tg_resources_kind ON tg_resources(kind);
 CREATE INDEX IF NOT EXISTS idx_tg_resources_availability ON tg_resources(availability);
 
+CREATE TABLE IF NOT EXISTS tg_resource_tag_links (
+    resource_id INTEGER NOT NULL,
+    tag_id INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (resource_id, tag_id),
+    FOREIGN KEY (resource_id) REFERENCES tg_resources(id) ON DELETE CASCADE,
+    FOREIGN KEY (tag_id) REFERENCES tg_resource_categories(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_tg_resource_tag_links_resource ON tg_resource_tag_links(resource_id);
+CREATE INDEX IF NOT EXISTS idx_tg_resource_tag_links_tag ON tg_resource_tag_links(tag_id);
+
+
 CREATE TABLE IF NOT EXISTS tasks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL DEFAULT '',
@@ -1326,6 +1339,26 @@ async def initialize_database() -> None:
             )
             await db.execute("DELETE FROM tg_resource_categories WHERE id = ?", (categories["来自频道"],))
         
+        # Migrate category_id to tag_links (one-time migration)
+        # Check if migration is needed by looking for resources with category_id but no tag links
+        cursor = await db.execute("""
+            SELECT COUNT(*) FROM tg_resources r
+            WHERE r.category_id IS NOT NULL
+            AND NOT EXISTS (
+                SELECT 1 FROM tg_resource_tag_links tl
+                WHERE tl.resource_id = r.id AND tl.tag_id = r.category_id
+            )
+        """)
+        unmigrated_count = int((await cursor.fetchone())[0] or 0)
+        await cursor.close()
+        
+        if unmigrated_count > 0:
+            # Migrate existing category_id to tag_links
+            await db.execute("""
+                INSERT OR IGNORE INTO tg_resource_tag_links (resource_id, tag_id)
+                SELECT id, category_id FROM tg_resources WHERE category_id IS NOT NULL
+            """)
+        
         await db.executemany(
             """
             INSERT OR IGNORE INTO risk_templates(key, name, hour, day, dm_interval_seconds, join_day, gmsg_hour, gmsg_day, cross_group_message_interval_seconds, passive_reply_unlimited, note, color)
@@ -1590,7 +1623,19 @@ async def fetch_tg_resource_categories() -> list[dict]:
         cursor = await db.execute("SELECT id, name, color, sort_order, note, is_system, created_at, updated_at FROM tg_resource_categories ORDER BY is_system DESC, sort_order ASC, id ASC")
         rows = await cursor.fetchall()
         await cursor.close()
-    return [dict(row) for row in rows]
+        
+        # 为每个标签添加资源数量统计
+        categories = [dict(row) for row in rows]
+        for category in categories:
+            count_cursor = await db.execute(
+                "SELECT COUNT(*) FROM tg_resource_tag_links WHERE tag_id = ?",
+                (category["id"],),
+            )
+            count_row = await count_cursor.fetchone()
+            await count_cursor.close()
+            category["resource_count"] = int(count_row[0] if count_row else 0)
+    
+    return categories
 
 
 async def create_tg_resource_category(payload: dict) -> dict:
@@ -1691,7 +1736,239 @@ async def bulk_update_tg_resource_category(resource_ids: list[int], category_id:
     return {"ok": updated > 0, "updated": updated}
 
 
-def _build_tg_resources_filter_sql(search: str = "", kind: str = "", category_id: int | None = None, availability: str = "", exclude_unavailable: bool = False) -> tuple[str, list[object]]:
+async def fetch_tg_resource_tags(resource_id: int) -> list[dict]:
+    """获取资源的所有标签"""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            """
+            SELECT c.id, c.name, c.color, c.is_system
+            FROM tg_resource_tag_links tl
+            JOIN tg_resource_categories c ON c.id = tl.tag_id
+            WHERE tl.resource_id = ?
+            ORDER BY c.is_system DESC, c.sort_order ASC, c.id ASC
+            """,
+            (resource_id,),
+        )
+        rows = await cursor.fetchall()
+        await cursor.close()
+    return [dict(row) for row in rows]
+
+
+async def add_tg_resource_tags(resource_id: int, tag_ids: list[int]) -> dict:
+    """给资源添加标签（追加，保留现有标签）"""
+    normalized_tags = sorted({int(tid) for tid in tag_ids if int(tid) > 0})
+    if not normalized_tags:
+        return {"ok": False, "message": "未选择标签"}
+    
+    async with aiosqlite.connect(DB_PATH) as db:
+        # 验证资源存在
+        resource_cursor = await db.execute("SELECT id FROM tg_resources WHERE id = ?", (resource_id,))
+        resource_row = await resource_cursor.fetchone()
+        await resource_cursor.close()
+        if not resource_row:
+            return {"ok": False, "message": "资源不存在"}
+        
+        # 验证所有标签存在
+        placeholders = ",".join("?" for _ in normalized_tags)
+        tag_cursor = await db.execute(
+            f"SELECT id FROM tg_resource_categories WHERE id IN ({placeholders})",
+            normalized_tags,
+        )
+        valid_tag_ids = {row[0] for row in await tag_cursor.fetchall()}
+        await tag_cursor.close()
+        
+        if len(valid_tag_ids) != len(normalized_tags):
+            return {"ok": False, "message": "部分标签不存在"}
+        
+        # 添加标签关联（使用 INSERT OR IGNORE 避免重复）
+        added = 0
+        for tag_id in normalized_tags:
+            cursor = await db.execute(
+                "INSERT OR IGNORE INTO tg_resource_tag_links (resource_id, tag_id) VALUES (?, ?)",
+                (resource_id, tag_id),
+            )
+            added += cursor.rowcount
+            await cursor.close()
+        
+        await db.commit()
+    
+    return {"ok": True, "added": added}
+
+
+async def remove_tg_resource_tags(resource_id: int, tag_ids: list[int]) -> dict:
+    """从资源移除标签（保护系统标签）"""
+    normalized_tags = sorted({int(tid) for tid in tag_ids if int(tid) > 0})
+    if not normalized_tags:
+        return {"ok": False, "message": "未选择标签"}
+    
+    async with aiosqlite.connect(DB_PATH) as db:
+        # 检查是否尝试移除系统标签
+        placeholders = ",".join("?" for _ in normalized_tags)
+        system_cursor = await db.execute(
+            f"SELECT id, name FROM tg_resource_categories WHERE id IN ({placeholders}) AND is_system = 1",
+            normalized_tags,
+        )
+        system_tags = await system_cursor.fetchall()
+        await system_cursor.close()
+        
+        if system_tags:
+            system_names = ", ".join([row[1] for row in system_tags])
+            return {"ok": False, "message": f"不能移除系统标签：{system_names}"}
+        
+        # 移除标签关联
+        cursor = await db.execute(
+            f"DELETE FROM tg_resource_tag_links WHERE resource_id = ? AND tag_id IN ({placeholders})",
+            (resource_id, *normalized_tags),
+        )
+        removed = cursor.rowcount
+        await cursor.close()
+        await db.commit()
+    
+    return {"ok": True, "removed": removed}
+
+
+async def set_tg_resource_tags(resource_id: int, tag_ids: list[int]) -> dict:
+    """设置资源的标签（替换所有，保护系统标签）"""
+    normalized_tags = sorted({int(tid) for tid in tag_ids if int(tid) > 0})
+    
+    async with aiosqlite.connect(DB_PATH) as db:
+        # 验证资源存在
+        resource_cursor = await db.execute("SELECT id FROM tg_resources WHERE id = ?", (resource_id,))
+        resource_row = await resource_cursor.fetchone()
+        await resource_cursor.close()
+        if not resource_row:
+            return {"ok": False, "message": "资源不存在"}
+        
+        # 验证所有标签存在
+        if normalized_tags:
+            placeholders = ",".join("?" for _ in normalized_tags)
+            tag_cursor = await db.execute(
+                f"SELECT id FROM tg_resource_categories WHERE id IN ({placeholders})",
+                normalized_tags,
+            )
+            valid_tag_ids = {row[0] for row in await tag_cursor.fetchall()}
+            await tag_cursor.close()
+            
+            if len(valid_tag_ids) != len(normalized_tags):
+                return {"ok": False, "message": "部分标签不存在"}
+        
+        # 获取现有系统标签（必须保留）
+        system_cursor = await db.execute(
+            """
+            SELECT tl.tag_id
+            FROM tg_resource_tag_links tl
+            JOIN tg_resource_categories c ON c.id = tl.tag_id
+            WHERE tl.resource_id = ? AND c.is_system = 1
+            """,
+            (resource_id,),
+        )
+        system_tag_ids = {row[0] for row in await system_cursor.fetchall()}
+        await system_cursor.close()
+        
+        # 合并系统标签和新标签
+        final_tag_ids = system_tag_ids | set(normalized_tags)
+        
+        # 删除旧的非系统标签关联
+        await db.execute(
+            """
+            DELETE FROM tg_resource_tag_links
+            WHERE resource_id = ? AND tag_id NOT IN (
+                SELECT id FROM tg_resource_categories WHERE is_system = 1
+            )
+            """,
+            (resource_id,),
+        )
+        
+        # 插入新标签关联
+        for tag_id in final_tag_ids:
+            await db.execute(
+                "INSERT OR IGNORE INTO tg_resource_tag_links (resource_id, tag_id) VALUES (?, ?)",
+                (resource_id, tag_id),
+            )
+        
+        await db.commit()
+    
+    return {"ok": True, "tag_count": len(final_tag_ids)}
+
+
+async def bulk_add_tg_resource_tags(resource_ids: list[int], tag_ids: list[int]) -> dict:
+    """批量添加标签到多个资源"""
+    normalized_resources = sorted({int(rid) for rid in resource_ids if int(rid) > 0})
+    normalized_tags = sorted({int(tid) for tid in tag_ids if int(tid) > 0})
+    
+    if not normalized_resources:
+        return {"ok": False, "message": "未选择资源"}
+    if not normalized_tags:
+        return {"ok": False, "message": "未选择标签"}
+    
+    async with aiosqlite.connect(DB_PATH) as db:
+        # 验证所有标签存在
+        tag_placeholders = ",".join("?" for _ in normalized_tags)
+        tag_cursor = await db.execute(
+            f"SELECT id FROM tg_resource_categories WHERE id IN ({tag_placeholders})",
+            normalized_tags,
+        )
+        valid_tag_ids = {row[0] for row in await tag_cursor.fetchall()}
+        await tag_cursor.close()
+        
+        if len(valid_tag_ids) != len(normalized_tags):
+            return {"ok": False, "message": "部分标签不存在"}
+        
+        # 批量添加标签关联
+        added = 0
+        for resource_id in normalized_resources:
+            for tag_id in normalized_tags:
+                cursor = await db.execute(
+                    "INSERT OR IGNORE INTO tg_resource_tag_links (resource_id, tag_id) VALUES (?, ?)",
+                    (resource_id, tag_id),
+                )
+                added += cursor.rowcount
+                await cursor.close()
+        
+        await db.commit()
+    
+    return {"ok": True, "added": added, "resources_affected": len(normalized_resources)}
+
+
+async def bulk_remove_tg_resource_tags(resource_ids: list[int], tag_ids: list[int]) -> dict:
+    """批量从多个资源移除标签（保护系统标签）"""
+    normalized_resources = sorted({int(rid) for rid in resource_ids if int(rid) > 0})
+    normalized_tags = sorted({int(tid) for tid in tag_ids if int(tid) > 0})
+    
+    if not normalized_resources:
+        return {"ok": False, "message": "未选择资源"}
+    if not normalized_tags:
+        return {"ok": False, "message": "未选择标签"}
+    
+    async with aiosqlite.connect(DB_PATH) as db:
+        # 检查是否尝试移除系统标签
+        tag_placeholders = ",".join("?" for _ in normalized_tags)
+        system_cursor = await db.execute(
+            f"SELECT id, name FROM tg_resource_categories WHERE id IN ({tag_placeholders}) AND is_system = 1",
+            normalized_tags,
+        )
+        system_tags = await system_cursor.fetchall()
+        await system_cursor.close()
+        
+        if system_tags:
+            system_names = ", ".join([row[1] for row in system_tags])
+            return {"ok": False, "message": f"不能移除系统标签：{system_names}"}
+        
+        # 批量移除标签关联
+        resource_placeholders = ",".join("?" for _ in normalized_resources)
+        cursor = await db.execute(
+            f"DELETE FROM tg_resource_tag_links WHERE resource_id IN ({resource_placeholders}) AND tag_id IN ({tag_placeholders})",
+            (*normalized_resources, *normalized_tags),
+        )
+        removed = cursor.rowcount
+        await cursor.close()
+        await db.commit()
+    
+    return {"ok": True, "removed": removed, "resources_affected": len(normalized_resources)}
+
+
+def _build_tg_resources_filter_sql(search: str = "", kind: str = "", category_id: int | None = None, availability: str = "", exclude_unavailable: bool = False, tag_ids: list[int] | None = None, untagged: bool = False) -> tuple[str, list[object]]:
     clauses: list[str] = []
     params: list[object] = []
     if search.strip():
@@ -1714,12 +1991,25 @@ def _build_tg_resources_filter_sql(search: str = "", kind: str = "", category_id
     if exclude_unavailable:
         # 已知不能群发的状态：禁言/只读/付费群/不存在/链接错误
         clauses.append("(r.availability IS NULL OR r.availability NOT IN ('muted', 'read_only', 'paid_only', 'not_found', 'invalid'))")
+    
+    # 多标签筛选（OR 逻辑）
+    if tag_ids:
+        normalized_tag_ids = [int(tid) for tid in tag_ids if int(tid) > 0]
+        if normalized_tag_ids:
+            tag_placeholders = ",".join("?" for _ in normalized_tag_ids)
+            clauses.append(f"EXISTS (SELECT 1 FROM tg_resource_tag_links tl WHERE tl.resource_id = r.id AND tl.tag_id IN ({tag_placeholders}))")
+            params.extend(normalized_tag_ids)
+    
+    # 筛选未打标签的资源
+    if untagged:
+        clauses.append("NOT EXISTS (SELECT 1 FROM tg_resource_tag_links tl WHERE tl.resource_id = r.id)")
+    
     where_sql = " WHERE " + " AND ".join(clauses) if clauses else ""
     return where_sql, params
 
 
-async def fetch_tg_resources(search: str = "", kind: str = "", category_id: int | None = None, availability: str = "", exclude_unavailable: bool = False, limit: int | None = None, offset: int = 0) -> list[dict]:
-    where_sql, params = _build_tg_resources_filter_sql(search, kind, category_id, availability, exclude_unavailable)
+async def fetch_tg_resources(search: str = "", kind: str = "", category_id: int | None = None, availability: str = "", exclude_unavailable: bool = False, limit: int | None = None, offset: int = 0, tag_ids: list[int] | None = None, untagged: bool = False) -> list[dict]:
+    where_sql, params = _build_tg_resources_filter_sql(search, kind, category_id, availability, exclude_unavailable, tag_ids, untagged)
     pagination_sql = ""
     pagination_params: list[object] = []
     if limit is not None and int(limit) > 0:
@@ -1740,11 +2030,30 @@ async def fetch_tg_resources(search: str = "", kind: str = "", category_id: int 
         )
         rows = await cursor.fetchall()
         await cursor.close()
-    return [_decode_tg_resource_row(dict(row)) for row in rows]
+        
+        # 为每个资源加载标签信息
+        resources = [_decode_tg_resource_row(dict(row)) for row in rows]
+        for resource in resources:
+            tag_cursor = await db.execute(
+                """
+                SELECT c.id, c.name, c.color, c.is_system
+                FROM tg_resource_tag_links tl
+                JOIN tg_resource_categories c ON c.id = tl.tag_id
+                WHERE tl.resource_id = ?
+                ORDER BY c.is_system DESC, c.sort_order ASC, c.id ASC
+                """,
+                (resource["id"],),
+            )
+            tag_rows = await tag_cursor.fetchall()
+            await tag_cursor.close()
+            resource["tag_ids"] = [row[0] for row in tag_rows]
+            resource["resource_tags"] = [{"id": row[0], "name": row[1], "color": row[2], "is_system": bool(row[3])} for row in tag_rows]
+    
+    return resources
 
 
-async def count_tg_resources(search: str = "", kind: str = "", category_id: int | None = None, availability: str = "", exclude_unavailable: bool = False) -> int:
-    where_sql, params = _build_tg_resources_filter_sql(search, kind, category_id, availability, exclude_unavailable)
+async def count_tg_resources(search: str = "", kind: str = "", category_id: int | None = None, availability: str = "", exclude_unavailable: bool = False, tag_ids: list[int] | None = None, untagged: bool = False) -> int:
+    where_sql, params = _build_tg_resources_filter_sql(search, kind, category_id, availability, exclude_unavailable, tag_ids, untagged)
     async with aiosqlite.connect(DB_PATH) as db:
         cursor = await db.execute(
             f"SELECT COUNT(*) FROM tg_resources r {where_sql}",
@@ -1762,6 +2071,14 @@ async def create_tg_resource(payload: dict) -> dict:
     license_block = await check_can_create_tg_resource()
     if license_block:
         return license_block
+    
+    # 提取 tag_ids（如果提供）
+    tag_ids = payload.get("tag_ids", [])
+    if isinstance(tag_ids, list):
+        tag_ids = [int(tid) for tid in tag_ids if isinstance(tid, int) or (isinstance(tid, str) and tid.isdigit())]
+    else:
+        tag_ids = []
+    
     async with aiosqlite.connect(DB_PATH) as db:
         try:
             cursor = await db.execute(
@@ -1776,6 +2093,11 @@ async def create_tg_resource(payload: dict) -> dict:
             await cursor.close()
         except aiosqlite.IntegrityError:
             return {"ok": False, "message": "该链接已存在"}
+    
+    # 设置标签关联
+    if tag_ids:
+        await set_tg_resource_tags(resource_id, tag_ids)
+    
     return {"ok": True, "id": resource_id}
 
 
@@ -1783,6 +2105,15 @@ async def update_tg_resource(resource_id: int, payload: dict) -> dict:
     item = _normalize_tg_resource_payload(payload, source="manual")
     if not item["link"]:
         return {"ok": False, "message": "链接为必填项"}
+    
+    # 提取 tag_ids（如果提供）
+    tag_ids = payload.get("tag_ids", None)
+    if tag_ids is not None:
+        if isinstance(tag_ids, list):
+            tag_ids = [int(tid) for tid in tag_ids if isinstance(tid, int) or (isinstance(tid, str) and tid.isdigit())]
+        else:
+            tag_ids = []
+    
     async with aiosqlite.connect(DB_PATH) as db:
         try:
             cursor = await db.execute(
@@ -1798,6 +2129,11 @@ async def update_tg_resource(resource_id: int, payload: dict) -> dict:
             await db.commit()
         except aiosqlite.IntegrityError:
             return {"ok": False, "message": "该链接已存在"}
+    
+    # 更新标签关联（如果提供了 tag_ids）
+    if tag_ids is not None:
+        await set_tg_resource_tags(resource_id, tag_ids)
+    
     return {"ok": updated > 0, "updated": updated}
 
 
@@ -2027,6 +2363,13 @@ async def bulk_import_tg_resources(payload: dict) -> dict:
             default_category_id = int(raw_default_category)
         except (TypeError, ValueError):
             default_category_id = None
+    
+    # 支持 default_tag_ids
+    default_tag_ids: list[int] = []
+    raw_default_tag_ids = payload.get("default_tag_ids", [])
+    if isinstance(raw_default_tag_ids, list):
+        default_tag_ids = [int(tid) for tid in raw_default_tag_ids if isinstance(tid, int) or (isinstance(tid, str) and str(tid).isdigit())]
+    
     items = [_normalize_tg_resource_payload(item, source=str(item.get("source") or payload.get("source") or "imported")) for item in raw_items if isinstance(item, dict)]
     async with aiosqlite.connect(DB_PATH) as category_db:
         category_cursor = await category_db.execute("SELECT id, name FROM tg_resource_categories")
@@ -2062,13 +2405,15 @@ async def bulk_import_tg_resources(payload: dict) -> dict:
             item["category_id"] = default_category_id
     links = [item["link"] for item in items if item["link"]]
     existing: set[str] = set()
+    existing_resource_ids: dict[str, int] = {}
     if links:
         placeholders = ",".join("?" for _ in links)
         async with aiosqlite.connect(DB_PATH) as db:
-            cursor = await db.execute(f"SELECT link FROM tg_resources WHERE link IN ({placeholders})", links)
+            cursor = await db.execute(f"SELECT id, link FROM tg_resources WHERE link IN ({placeholders})", links)
             rows = await cursor.fetchall()
             await cursor.close()
-        existing = {str(row[0]) for row in rows}
+        existing = {str(row[1]) for row in rows}
+        existing_resource_ids = {str(row[1]): int(row[0]) for row in rows}
     preview: list[dict] = []
     seen: set[str] = set()
     for item in items:
@@ -2106,15 +2451,43 @@ async def bulk_import_tg_resources(payload: dict) -> dict:
                         "升级后可继续导入。"
                     )
                     continue
-                await db.execute("INSERT INTO tg_resources(kind, link, display_link, title, language, category_id, tags, note, source, is_private) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", params)
+                cursor = await db.execute("INSERT INTO tg_resources(kind, link, display_link, title, language, category_id, tags, note, source, is_private) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", params)
+                new_resource_id = cursor.lastrowid
+                await cursor.close()
                 inserted += 1
                 current_total += 1
+                
+                # 为新资源添加默认标签
+                if default_tag_ids:
+                    for tag_id in default_tag_ids:
+                        await db.execute(
+                            "INSERT OR IGNORE INTO tg_resource_tag_links (resource_id, tag_id) VALUES (?, ?)",
+                            (new_resource_id, tag_id),
+                        )
             elif on_conflict == "overwrite":
                 await db.execute("UPDATE tg_resources SET kind = ?, display_link = ?, title = ?, language = ?, category_id = ?, tags = ?, note = ?, source = ?, is_private = ?, updated_at = CURRENT_TIMESTAMP WHERE link = ?", (item["kind"], item["display_link"], item["title"], item["language"], item["category_id"], json.dumps(item["tags"], ensure_ascii=True), item["note"], item["source"], 1 if _extract_group_invite_hash(item["display_link"]) else 0, item["link"]))
                 updated += 1
+                
+                # 为更新的资源添加默认标签（如果提供且资源还没有这些标签）
+                if default_tag_ids and item["link"] in existing_resource_ids:
+                    existing_resource_id = existing_resource_ids[item["link"]]
+                    for tag_id in default_tag_ids:
+                        await db.execute(
+                            "INSERT OR IGNORE INTO tg_resource_tag_links (resource_id, tag_id) VALUES (?, ?)",
+                            (existing_resource_id, tag_id),
+                        )
             elif on_conflict == "fill_empty":
                 await db.execute("UPDATE tg_resources SET title = COALESCE(NULLIF(title, ''), ?), language = COALESCE(NULLIF(language, ''), ?), kind = COALESCE(NULLIF(kind, ''), ?), note = COALESCE(NULLIF(note, ''), ?), updated_at = CURRENT_TIMESTAMP WHERE link = ?", (item["title"], item["language"], item["kind"], item["note"], item["link"]))
                 updated += 1
+                
+                # 为更新的资源添加默认标签（如果提供且资源还没有这些标签）
+                if default_tag_ids and item["link"] in existing_resource_ids:
+                    existing_resource_id = existing_resource_ids[item["link"]]
+                    for tag_id in default_tag_ids:
+                        await db.execute(
+                            "INSERT OR IGNORE INTO tg_resource_tag_links (resource_id, tag_id) VALUES (?, ?)",
+                            (existing_resource_id, tag_id),
+                        )
             else:
                 skipped += 1
         await db.commit()
@@ -7318,7 +7691,26 @@ async def fetch_tg_resources_by_ids(resource_ids: list[int]) -> list[dict]:
         )
         rows = await cursor.fetchall()
         await cursor.close()
-    return [_decode_tg_resource_row(dict(row)) for row in rows]
+        
+        # 为每个资源加载标签信息
+        resources = [_decode_tg_resource_row(dict(row)) for row in rows]
+        for resource in resources:
+            tag_cursor = await db.execute(
+                """
+                SELECT c.id, c.name, c.color, c.is_system
+                FROM tg_resource_tag_links tl
+                JOIN tg_resource_categories c ON c.id = tl.tag_id
+                WHERE tl.resource_id = ?
+                ORDER BY c.is_system DESC, c.sort_order ASC, c.id ASC
+                """,
+                (resource["id"],),
+            )
+            tag_rows = await tag_cursor.fetchall()
+            await tag_cursor.close()
+            resource["tag_ids"] = [row[0] for row in tag_rows]
+            resource["resource_tags"] = [{"id": row[0], "name": row[1], "color": row[2], "is_system": bool(row[3])} for row in tag_rows]
+    
+    return resources
 
 
 async def save_tg_resource_ai_classification_suggestions(results: list[dict]) -> dict:

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import base64
+import json
+from datetime import datetime
+from datetime import timezone
 from pathlib import Path
 
 from fastapi import APIRouter
@@ -15,11 +18,14 @@ from app.db import bulk_import_tg_resources
 from app.db import bulk_collect_group_links_from_tg_resource_previews
 from app.db import bulk_delete_tg_resources
 from app.db import bulk_update_tg_resource_category
+from app.db import bulk_add_tg_resource_tags
+from app.db import bulk_remove_tg_resource_tags
 from app.db import apply_tg_resource_ai_classification_suggestions
 from app.db import bulk_delete_accounts
 from app.db import bulk_assign_account_proxies
 from app.db import bulk_move_accounts_to_group
 from app.db import bulk_set_accounts_online
+from app.db import bulk_harden_account_sessions
 from app.db import bulk_set_account_two_step_passwords
 from app.db import bulk_validate_accounts
 from app.db import clear_logs
@@ -54,6 +60,12 @@ from app.db import repair_bulk_invite_unresolved_contacts
 from app.db import rebalance_bulk_invite_assignments
 from app.db import reset_bulk_invite_account_states
 from app.db import setup_bulk_invite_admins
+from app.db import create_bulk_join_groups_task
+from app.db import update_bulk_join_groups_task
+from app.db import fetch_bulk_join_groups_task_detail
+from app.db import fetch_bulk_join_groups_targets
+from app.db import fetch_bulk_join_groups_progress
+from app.db import reset_bulk_join_groups_runtime
 from app.db import delete_account
 from app.db import delete_account_group
 from app.db import delete_api_profile
@@ -71,6 +83,10 @@ from app.db import fetch_api_profiles
 from app.db import fetch_logs
 from app.db import fetch_knowledge_bases
 from app.db import fetch_account_login_devices
+from app.db import harden_account_session
+from app.db import fetch_account_joined_groups
+from app.db import sync_account_joined_groups
+from app.db import sync_all_account_joined_groups
 from app.db import fetch_proxies
 from app.db import fetch_proxy_subscriptions
 from app.db import fetch_proxy_runtime_status
@@ -83,10 +99,13 @@ from app.db import fetch_tg_resources
 from app.db import fetch_tg_resources_by_ids
 from app.db import fetch_tg_resource_categories
 from app.db import fetch_tg_resource_usage
+from app.db import count_tg_resources
 from app.db import fetch_conversations
 from app.db import fetch_conversation_messages
 from app.db import fetch_forward_records
 from app.db import fetch_group_message_records
+from app.i18n import localize_log_entry
+from app.i18n import normalize_language
 from app.db import refresh_task_group_snapshot
 from app.db import refresh_tg_resource
 from app.db import collect_group_links_from_tg_resource_preview
@@ -96,6 +115,7 @@ from app.db import import_legacy_accounts
 from app.db import import_legacy_tasks
 from app.db import save_settings
 from app.db import save_logged_in_account
+from app.db import resend_account_login_code
 from app.db import refresh_proxy_subscription
 from app.db import set_default_knowledge_base
 from app.db import speed_test_proxy_subscription
@@ -151,6 +171,7 @@ from app.db import refresh_license_state
 from app.db import deactivate_license_state
 from app.db import save_group_profile
 from app.db import fetch_group_profile
+from app.db import inspect_group_send_permission
 from app.db import clear_group_profiles
 from app.db import clear_tg_resource_ai_classification_suggestions
 from app.db import save_tg_resource_ai_classification_suggestions
@@ -162,7 +183,9 @@ from app.ai_preview import test_ai_settings
 from app.ai_preview import analyze_group_profile
 from app.group_verification_runtime import click_verification_callback
 from app.group_verification_runtime import finalize_manual_verification
+from app.group_verification_runtime import is_stale_callback_error
 from app.group_verification_runtime import resolve_verification_peer
+from app.group_verification_runtime import STALE_CALLBACK_USER_MESSAGE
 
 
 router = APIRouter(prefix="/api")
@@ -179,6 +202,34 @@ async def _record_group_reply_action(account_id: int, group_link: str) -> None:
         await db.execute(
             "INSERT INTO action_counters(account_id, kind, target_key) VALUES (?, 'gmsg', ?)",
             (account_id, str(group_link or "").strip()),
+        )
+        await db.commit()
+
+
+async def _append_verification_action_history(conversation_id: int, action: dict) -> None:
+    entry = {
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        **{key: value for key, value in action.items() if value is not None},
+    }
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute("SELECT verification_data FROM conversations WHERE id = ?", (conversation_id,))
+        row = await cursor.fetchone()
+        await cursor.close()
+        if not row:
+            return
+        try:
+            verification_data = json.loads(row["verification_data"] or "{}")
+        except json.JSONDecodeError:
+            verification_data = {}
+        history = verification_data.get("action_history")
+        if not isinstance(history, list):
+            history = []
+        history.append(entry)
+        verification_data["action_history"] = history[-50:]
+        await db.execute(
+            "UPDATE conversations SET verification_data = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (json.dumps(verification_data, ensure_ascii=False), conversation_id),
         )
         await db.commit()
 
@@ -265,6 +316,10 @@ class AccountBatchValidatePayload(BaseModel):
     account_ids: list[int]
 
 
+class AccountBatchHardenSessionPayload(BaseModel):
+    account_ids: list[int]
+
+
 class AccountOnlinePayload(BaseModel):
     online: bool
 
@@ -315,6 +370,12 @@ class ProxyEnabledPayload(BaseModel):
 
 class ProxySubscriptionNodeSpeedTestPayload(BaseModel):
     node_key: str
+    name: str = ""
+    type: str = ""
+    server: str = ""
+    port: int | None = None
+    assigned_port: int | None = None
+    node_index: int | None = None
 
 
 class SessionImportPayload(BaseModel):
@@ -323,6 +384,7 @@ class SessionImportPayload(BaseModel):
     api_profile_id: int | None = None
     api_source: str = ""
     proxy_id: int | None = None
+    harden_after_import: bool = False
 
 
 class RiskTemplatePayload(BaseModel):
@@ -435,8 +497,27 @@ class BulkInviteTaskPayload(BaseModel):
     status: str = "draft"
 
 
+class BulkJoinGroupsTaskPayload(BaseModel):
+    name: str
+    description: str = ""
+    target_accounts_per_group: int = 1
+    targets: list[dict] = []
+    group_links: list[str] = []
+    account_group_ids: list[int] = []
+    account_ids: list[int] = []
+    join_interval_seconds: int = 60
+    max_concurrent_accounts: int = 5
+    enable_account_rotation: bool = True
+    account_cooldown_hours: int = 6
+    rotation_check_interval_seconds: int = 1800
+    status: str = "draft"
+
+
 class ConversationMessagePayload(BaseModel):
-    text: str
+    text: str = ""
+    image_data_url: str = ""
+    image_name: str = ""
+    image_mime: str = ""
 
 
 class ConversationStatusPayload(BaseModel):
@@ -451,12 +532,14 @@ class FirstReplyPreviewPayload(BaseModel):
     keywords: str = ""
     prompt: str = ""
     count: int = 5
+    language: str = "zh-CN"
 
 
 class GroupMessagePreviewPayload(BaseModel):
     prompt: str = ""
     sample_groups: list[dict] = []
     count: int = 3
+    language: str = "zh-CN"
 
 
 class TaskGroupRefreshPayload(BaseModel):
@@ -470,6 +553,7 @@ class TgResourcePayload(BaseModel):
     language: str = ""
     kind: str = ""
     category_id: int | None = None
+    tag_ids: list[int] = []
     tags: list[str] = []
     note: str = ""
 
@@ -482,6 +566,7 @@ class TgResourceBulkImportPayload(BaseModel):
     commit: bool = False
     source: str = "imported"
     default_category_id: int | None = None
+    default_tag_ids: list[int] = []
 
 
 class TgResourceBulkDeletePayload(BaseModel):
@@ -491,6 +576,11 @@ class TgResourceBulkDeletePayload(BaseModel):
 class TgResourceBulkCategoryPayload(BaseModel):
     resource_ids: list[int]
     category_id: int | None = None
+
+
+class TgResourceBulkTagsPayload(BaseModel):
+    resource_ids: list[int]
+    tag_ids: list[int]
 
 
 class TgResourceAiClassifyPayload(BaseModel):
@@ -552,7 +642,13 @@ async def list_conversation_messages(conversation_id: int) -> dict:
 
 @router.post("/tasks/conversations/{conversation_id}/messages")
 async def add_conversation_message(conversation_id: int, payload: ConversationMessagePayload) -> dict:
-    return await send_conversation_message(conversation_id, payload.text)
+    return await send_conversation_message(
+        conversation_id,
+        payload.text,
+        image_data_url=payload.image_data_url,
+        image_name=payload.image_name,
+        image_mime=payload.image_mime,
+    )
 
 
 @router.post("/tasks/conversations/{conversation_id}/status")
@@ -586,11 +682,10 @@ async def clear_all_conversations() -> dict:
 @router.post("/verification/conversations/{conversation_id}/click-button")
 async def click_verification_button(conversation_id: int, request: Request) -> dict:
     """用户在聊天界面点击验证按钮"""
-    import json
     from app.db import TELEGRAM_CLIENTS
     
     data = await request.json()
-    button_index = data.get("button_index")
+    button_index = int(data.get("button_index", -1))
     
     # 1. 获取验证会话信息
     async with aiosqlite.connect(DB_PATH) as db:
@@ -618,26 +713,31 @@ async def click_verification_button(conversation_id: int, request: Request) -> d
     
     buttons = verification_data.get("buttons", [])
     
-    if button_index >= len(buttons):
+    if button_index < 0 or button_index >= len(buttons):
         return {"ok": False, "message": "按钮索引无效"}
-    
+    button = buttons[button_index]
+    action_base = {
+        "button_index": button_index,
+        "button_text": str(button.get("text") or ""),
+        "button_type": str(button.get("type") or ""),
+        "action_hint": str(button.get("action_hint") or ""),
+    }
+
     try:
-        button = buttons[button_index]
         button_type = str(button.get("type") or "")
         action_hint = str(button.get("action_hint") or "")
-
-        if button_type == "callback" and action_hint == "confirm_joined":
-            return await finalize_manual_verification(conversation_id, action_text="人工确认已加入 / Manual join confirmed")
 
         # 3. 获取 Telegram 客户端并执行按钮动作
         account_id = conversation["account_id"]
         group_link = str(conversation.get("group_link") or conversation.get("source_group_link") or "")
         risk = await _check_group_reply_risk(account_id, group_link)
         if not risk.get("allow"):
+            await _append_verification_action_history(conversation_id, {**action_base, "action": "click_button", "ok": False, "message": str(risk.get("reason") or "风控阻止")})
             return {"ok": False, "message": str(risk.get("reason") or "风控阻止"), "cooldown_seconds": int(risk.get("cooldown_seconds") or 0)}
         client = TELEGRAM_CLIENTS.get(account_id)
         
         if not client:
+            await _append_verification_action_history(conversation_id, {**action_base, "action": "click_button", "ok": False, "message": "账号客户端未连接"})
             return {"ok": False, "message": "账号客户端未连接"}
 
         if button_type == "url" and action_hint == "join_channel":
@@ -664,13 +764,17 @@ async def click_verification_button(conversation_id: int, request: Request) -> d
                     if "ALREADY" not in str(exc).upper():
                         raise
             else:
+                await _append_verification_action_history(conversation_id, {**action_base, "action": "join_channel", "ok": False, "message": "URL 按钮缺少可加入的频道链接"})
                 return {"ok": False, "message": "URL 按钮缺少可加入的频道链接"}
             action_text = f"已执行加入频道按钮 / Join channel button clicked: {button.get('text') or '加入频道'}"
+            action_name = "join_channel"
         elif button_type == "callback" or button.get("data"):
             peer = await resolve_verification_peer(client, verification_data.get("chat_id"), group_link)
             await click_verification_callback(client, peer, str(verification_data["message_id"]), button, group_link=group_link)
             action_text = f"已点击验证按钮 / Verification button clicked: {button.get('text') or '验证按钮'}"
+            action_name = "click_callback"
         else:
+            await _append_verification_action_history(conversation_id, {**action_base, "action": "click_button", "ok": False, "message": "该按钮无法自动执行"})
             return {"ok": False, "message": "该按钮无法自动执行，请手动处理"}
 
         # 4. 添加系统消息
@@ -682,23 +786,81 @@ async def click_verification_button(conversation_id: int, request: Request) -> d
             await db.commit()
 
         if action_hint == "join_channel":
+            await _append_verification_action_history(conversation_id, {**action_base, "action": action_name, "ok": True, "message": action_text})
             return {"ok": True, "message": "已加入频道，请继续点击确认验证按钮 / Joined the channel. Please click the confirmation button to finish verification."}
-        return await finalize_manual_verification(conversation_id, action_text="人工完成验证 / Manual verification completed")
+        result = await finalize_manual_verification(conversation_id, action_text="人工完成验证 / Manual verification completed")
+        await _append_verification_action_history(conversation_id, {**action_base, "action": action_name, "ok": bool(result.get("ok")), "message": str(result.get("message") or action_text)})
+        return result
         
     except Exception as exc:
-        return {"ok": False, "message": f"点击按钮失败：{str(exc)}"}
+        message = STALE_CALLBACK_USER_MESSAGE if is_stale_callback_error(exc) else f"点击按钮失败：{str(exc)}"
+        await _append_verification_action_history(conversation_id, {**action_base, "action": "click_button", "ok": False, "message": message})
+        if is_stale_callback_error(exc):
+            return {"ok": False, "message": STALE_CALLBACK_USER_MESSAGE}
+        return {"ok": False, "message": message}
+
+
+@router.post("/verification/conversations/{conversation_id}/manual-complete")
+async def complete_verification_manually(conversation_id: int) -> dict:
+    """检查账号是否已恢复群内发言权限，确认后完成验证会话。"""
+    from app.db import TELEGRAM_CLIENTS
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute("SELECT * FROM conversations WHERE id = ?", (conversation_id,))
+        row = await cursor.fetchone()
+        await cursor.close()
+    if not row:
+        result = {"ok": False, "message": "验证会话不存在"}
+        await _append_verification_action_history(conversation_id, {"action": "permission_check_complete", "ok": False, "message": result["message"]})
+        return result
+    conversation = dict(row)
+    if conversation.get("status") != "pending_verification":
+        result = {"ok": False, "message": "会话不是待验证状态"}
+        await _append_verification_action_history(conversation_id, {"action": "permission_check_complete", "ok": False, "message": result["message"]})
+        return result
+
+    account_id = int(conversation.get("account_id") or 0)
+    group_link = str(conversation.get("group_link") or conversation.get("source_group_link") or "")
+    client = TELEGRAM_CLIENTS.get(account_id)
+    is_connected = getattr(client, "is_connected", None)
+    if client is None or (callable(is_connected) and not is_connected()):
+        message = "账号客户端未连接，无法确认验证是否完成 / Account client is not connected; cannot verify completion."
+        await _append_verification_action_history(conversation_id, {"action": "permission_check_complete", "ok": False, "message": message})
+        return {"ok": False, "message": message}
+
+    permission = await inspect_group_send_permission(client, group_link)
+    if permission.get("known") and permission.get("can_send_messages") is True:
+        result = await finalize_manual_verification(conversation_id, action_text="系统确认账号已恢复发言权限 / Send permission restored")
+        await _append_verification_action_history(conversation_id, {"action": "permission_check_complete", "ok": bool(result.get("ok")), "message": str(result.get("message") or ""), "permission": permission})
+        return result
+
+    reason = str(permission.get("reason") or permission.get("send_permission_status") or "仍无法确认账号已恢复发言权限")
+    if permission.get("known") and permission.get("can_send_messages") is False:
+        message = f"账号仍无法在群内发言：{reason} / Account still cannot send messages in the group."
+    else:
+        message = f"暂时无法确认账号是否已恢复发言权限：{reason} / Cannot confirm send permission yet."
+    await _append_verification_action_history(conversation_id, {"action": "permission_check_complete", "ok": False, "message": message, "permission": permission})
+    result = {"ok": False, "message": message, "permission": permission}
+    return result
 
 
 @router.post("/verification/conversations/{conversation_id}/answer")
 async def answer_verification_text(conversation_id: int, request: Request) -> dict:
     """用户在聊天界面输入文字回答验证"""
     import json
+    import tempfile
+    from contextlib import suppress
+    from pathlib import Path
     from app.db import TELEGRAM_CLIENTS
     
     data = await request.json()
     answer_text = data.get("text", "").strip()
+    image_data_url = str(data.get("image_data_url") or "").strip()
+    image_name = str(data.get("image_name") or "").strip()
+    image_mime = str(data.get("image_mime") or "").strip()
     
-    if not answer_text:
+    if not answer_text and not image_data_url:
         return {"ok": False, "message": "回答不能为空"}
     
     # 1. 获取验证会话信息
@@ -739,17 +901,39 @@ async def answer_verification_text(conversation_id: int, request: Request) -> di
             return {"ok": False, "message": str(risk.get("reason") or "风控阻止"), "cooldown_seconds": int(risk.get("cooldown_seconds") or 0)}
 
         # 发送回答到群组
-        await client.send_message(
-            verification_data["chat_id"],
-            answer_text
-        )
+        if image_data_url:
+            from app.task_runtime import _decode_image_data_url, _safe_image_suffix
+
+            image_bytes = _decode_image_data_url(image_data_url)
+            suffix = _safe_image_suffix(image_name, image_mime)
+            with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp_file:
+                tmp_file.write(image_bytes)
+                tmp_path = tmp_file.name
+            try:
+                await client.send_file(
+                    verification_data["chat_id"],
+                    tmp_path,
+                    caption=answer_text or None,
+                )
+            finally:
+                with suppress(FileNotFoundError):
+                    Path(tmp_path).unlink()
+        else:
+            await client.send_message(
+                verification_data["chat_id"],
+                answer_text
+            )
         await _record_group_reply_action(account_id, group_link)
         
         # 4. 添加到会话消息
+        message_text = answer_text
+        if image_data_url:
+            image_label = image_name or "image"
+            message_text = f"{answer_text}\n[图片: {image_label}]".strip()
         async with aiosqlite.connect(DB_PATH) as db:
             await db.execute(
                 "INSERT INTO conversation_messages(conversation_id, role, text) VALUES (?, 'operator', ?)",
-                (conversation_id, answer_text)
+                (conversation_id, message_text)
             )
             
             # 5. 等待验证结果（简单延迟）
@@ -828,7 +1012,7 @@ async def preview_first_replies(payload: FirstReplyPreviewPayload) -> dict:
     if not keywords and not payload.prompt.strip():
         return {"items": [], "message": "请先填写关键词或提示词"}
     try:
-        items = await generate_first_reply_preview(keywords=keywords, prompt=payload.prompt, count=max(1, min(payload.count, 5)))
+        items = await generate_first_reply_preview(keywords=keywords, prompt=payload.prompt, count=max(1, min(payload.count, 5)), language=payload.language)
         return {"items": items, "total": len(items)}
     except AiQuotaError as exc:
         return {"items": [], "total": 0, "license_blocked": True, "message": str(exc), "ai_usage": exc.ai_usage}
@@ -841,7 +1025,7 @@ async def preview_group_messages(payload: GroupMessagePreviewPayload) -> dict:
     if not payload.prompt.strip():
         return {"items": [], "total": 0, "message": "请先填写 AI 群发提示词"}
     try:
-        items = await generate_group_message_preview(prompt=payload.prompt, sample_groups=payload.sample_groups, count=max(1, min(payload.count, 5)))
+        items = await generate_group_message_preview(prompt=payload.prompt, sample_groups=payload.sample_groups, count=max(1, min(payload.count, 5)), language=payload.language)
         return {"items": items, "total": len(items)}
     except AiQuotaError as exc:
         return {"items": [], "total": 0, "license_blocked": True, "message": str(exc), "ai_usage": exc.ai_usage}
@@ -855,31 +1039,79 @@ async def refresh_group_snapshot(payload: TaskGroupRefreshPayload) -> dict:
 
 
 @router.get("/tg-resources")
-async def list_tg_resources(search: str = "", kind: str = "", category_id: int | None = None, availability: str = "", exclude_unavailable: int = 0) -> dict:
+async def list_tg_resources(search: str = "", kind: str = "", category_id: int | None = None, availability: str = "", exclude_unavailable: int = 0, limit: int | None = None, offset: int = 0, tag_ids: str = "", untagged: int = 0) -> dict:
+    normalized_limit = int(limit) if limit and int(limit) > 0 else None
+    normalized_offset = max(0, int(offset or 0))
+    
+    # 解析 tag_ids 参数（逗号分隔的 ID 列表）
+    parsed_tag_ids: list[int] | None = None
+    if tag_ids.strip():
+        try:
+            parsed_tag_ids = [int(tid.strip()) for tid in tag_ids.split(",") if tid.strip().isdigit()]
+        except (ValueError, AttributeError):
+            parsed_tag_ids = None
+    
     items = await fetch_tg_resources(
         search=search,
         kind=kind,
         category_id=category_id,
         availability=availability,
         exclude_unavailable=bool(exclude_unavailable),
+        limit=normalized_limit,
+        offset=normalized_offset,
+        tag_ids=parsed_tag_ids,
+        untagged=bool(untagged),
     )
-    return {"items": items, "total": len(items)}
+    total = await count_tg_resources(
+        search=search,
+        kind=kind,
+        category_id=category_id,
+        availability=availability,
+        exclude_unavailable=bool(exclude_unavailable),
+        tag_ids=parsed_tag_ids,
+        untagged=bool(untagged),
+    ) if normalized_limit is not None else len(items)
+    return {"items": items, "total": total, "limit": normalized_limit, "offset": normalized_offset}
 
 
 @router.get("/tg-resources/for-sending")
-async def list_tg_resources_for_sending(search: str = "", kind: str = "group", category_id: int | None = None) -> dict:
+async def list_tg_resources_for_sending(search: str = "", kind: str = "group", category_id: int | None = None, limit: int | None = None, offset: int = 0, tag_ids: str = "", untagged: int = 0) -> dict:
     """
     任务选群专用接口：永远过滤掉已知不可用群（被禁言/只读/付费群/不存在/链接错误），
     避免前端忘记传 exclude_unavailable 时仍能正确过滤。
     """
+    normalized_limit = int(limit) if limit and int(limit) > 0 else None
+    normalized_offset = max(0, int(offset or 0))
+    
+    # 解析 tag_ids 参数（逗号分隔的 ID 列表）
+    parsed_tag_ids: list[int] | None = None
+    if tag_ids.strip():
+        try:
+            parsed_tag_ids = [int(tid.strip()) for tid in tag_ids.split(",") if tid.strip().isdigit()]
+        except (ValueError, AttributeError):
+            parsed_tag_ids = None
+    
     items = await fetch_tg_resources(
         search=search,
         kind=kind,
         category_id=category_id,
         availability="",
         exclude_unavailable=True,
+        limit=normalized_limit,
+        offset=normalized_offset,
+        tag_ids=parsed_tag_ids,
+        untagged=bool(untagged),
     )
-    return {"items": items, "total": len(items)}
+    total = await count_tg_resources(
+        search=search,
+        kind=kind,
+        category_id=category_id,
+        availability="",
+        exclude_unavailable=True,
+        tag_ids=parsed_tag_ids,
+        untagged=bool(untagged),
+    ) if normalized_limit is not None else len(items)
+    return {"items": items, "total": total, "limit": normalized_limit, "offset": normalized_offset}
 
 
 @router.post("/tg-resources")
@@ -905,6 +1137,18 @@ async def remove_tg_resources(payload: TgResourceBulkDeletePayload) -> dict:
 @router.post("/tg-resources/bulk-update-category")
 async def update_tg_resources_category(payload: TgResourceBulkCategoryPayload) -> dict:
     return await bulk_update_tg_resource_category(payload.resource_ids, payload.category_id)
+
+
+@router.post("/tg-resources/bulk-add-tags")
+async def add_tg_resources_tags(payload: TgResourceBulkTagsPayload) -> dict:
+    """批量添加标签到多个资源"""
+    return await bulk_add_tg_resource_tags(payload.resource_ids, payload.tag_ids)
+
+
+@router.post("/tg-resources/bulk-remove-tags")
+async def remove_tg_resources_tags(payload: TgResourceBulkTagsPayload) -> dict:
+    """批量从多个资源移除标签"""
+    return await bulk_remove_tg_resource_tags(payload.resource_ids, payload.tag_ids)
 
 
 @router.post("/tg-resources/batch-ai-classify")
@@ -1088,6 +1332,11 @@ async def confirm_login_account_code(login_id: str, payload: AccountLoginCodePay
     return await confirm_account_login_code(login_id, payload.code)
 
 
+@router.post("/accounts/login/{login_id}/resend-code")
+async def resend_login_account_code(login_id: str) -> dict:
+    return await resend_account_login_code(login_id)
+
+
 @router.post("/accounts/login/{login_id}/password")
 async def confirm_login_account_password(login_id: str, payload: AccountLoginPasswordPayload) -> dict:
     return await confirm_account_login_password(login_id, payload.password)
@@ -1138,6 +1387,11 @@ async def set_accounts_two_step_password(payload: AccountBatchTwoStepPasswordPay
     return await bulk_set_account_two_step_passwords(payload.account_ids, payload.password, payload.current_password)
 
 
+@router.post("/accounts/bulk-harden-session")
+async def harden_accounts_session(payload: AccountBatchHardenSessionPayload) -> dict:
+    return await bulk_harden_account_sessions(payload.account_ids)
+
+
 @router.post("/accounts/bulk-validate")
 async def validate_accounts(payload: AccountBatchValidatePayload) -> dict:
     return await bulk_validate_accounts(payload.account_ids)
@@ -1158,6 +1412,11 @@ async def list_account_login_devices(account_id: int) -> dict:
     return await fetch_account_login_devices(account_id)
 
 
+@router.post("/accounts/{account_id}/harden-session")
+async def harden_account_session_route(account_id: int) -> dict:
+    return await harden_account_session(account_id)
+
+
 @router.get("/accounts/{account_id}/profile")
 async def get_account_profile(account_id: int) -> dict:
     return await fetch_account_profile(account_id)
@@ -1176,6 +1435,21 @@ async def edit_account_two_step_password(account_id: int, payload: AccountTwoSte
 @router.post("/accounts/{account_id}/validate")
 async def check_account(account_id: int) -> dict:
     return await validate_account(account_id)
+
+
+@router.get("/accounts/{account_id}/joined-groups")
+async def list_account_joined_groups(account_id: int) -> dict:
+    return await fetch_account_joined_groups(account_id)
+
+
+@router.post("/accounts/sync-all-joined-groups")
+async def trigger_sync_all_account_joined_groups() -> dict:
+    return await sync_all_account_joined_groups()
+
+
+@router.post("/accounts/{account_id}/sync-joined-groups")
+async def trigger_sync_account_joined_groups(account_id: int) -> dict:
+    return await sync_account_joined_groups(account_id)
 
 
 @router.post("/local-images/list")
@@ -1318,7 +1592,7 @@ async def test_proxy_subscription_nodes(subscription_id: int) -> dict:
 
 @router.post("/proxy-subscriptions/{subscription_id}/speed-test-node")
 async def test_proxy_subscription_node(subscription_id: int, payload: ProxySubscriptionNodeSpeedTestPayload) -> dict:
-    return await speed_test_proxy_subscription_node(subscription_id, payload.node_key)
+    return await speed_test_proxy_subscription_node(subscription_id, payload.model_dump())
 
 
 @router.post("/proxy-subscriptions/{subscription_id}/enabled")
@@ -1327,8 +1601,10 @@ async def toggle_proxy_subscription_enabled(subscription_id: int, payload: Proxy
 
 
 @router.get("/logs")
-async def list_logs(limit: int = 150) -> dict:
+async def list_logs(request: Request, limit: int = 150) -> dict:
+    language = normalize_language(request.headers.get("Accept-Language"))
     logs = await fetch_logs(limit=limit)
+    logs = [localize_log_entry(item, language) for item in logs]
     return {
         "items": logs,
         "total": len(logs),
@@ -1448,6 +1724,7 @@ class CustomerPayload(BaseModel):
     telegram_user_id: str = ""
     username: str = ""
     display_name: str = ""
+    language_code: str = ""
     phone: str = ""
     bio: str = ""
     tags: list[str] = []
@@ -1736,6 +2013,41 @@ async def reset_bulk_invite_accounts(task_id: int) -> dict:
 async def setup_bulk_invite_task_admins(task_id: int) -> dict:
     """设置执行账号为群管理员（仅邀请权限）"""
     return await setup_bulk_invite_admins(task_id)
+
+
+# ============================================================================
+# Bulk Join Groups Task Routes
+# ============================================================================
+
+
+@router.post("/tasks/bulk-join-groups")
+async def create_bulk_join_groups_task_route(payload: BulkJoinGroupsTaskPayload) -> dict:
+    return await create_bulk_join_groups_task(payload.model_dump(), payload.status or "draft")
+
+
+@router.put("/tasks/bulk-join-groups/{task_id}")
+async def update_bulk_join_groups_task_route(task_id: int, payload: BulkJoinGroupsTaskPayload) -> dict:
+    return await update_bulk_join_groups_task(task_id, payload.model_dump(), payload.status or "draft")
+
+
+@router.get("/tasks/bulk-join-groups/{task_id}")
+async def get_bulk_join_groups_task_detail(task_id: int) -> dict:
+    return await fetch_bulk_join_groups_task_detail(task_id)
+
+
+@router.get("/tasks/bulk-join-groups/{task_id}/targets")
+async def get_bulk_join_groups_targets(task_id: int, status: str = "") -> dict:
+    return await fetch_bulk_join_groups_targets(task_id, status)
+
+
+@router.get("/tasks/bulk-join-groups/{task_id}/progress")
+async def get_bulk_join_groups_progress(task_id: int) -> dict:
+    return await fetch_bulk_join_groups_progress(task_id)
+
+
+@router.post("/tasks/bulk-join-groups/{task_id}/reset-runtime")
+async def reset_bulk_join_groups_task_runtime(task_id: int) -> dict:
+    return await reset_bulk_join_groups_runtime(task_id)
 
 
 # ==================== Account Nurture Task APIs ====================
