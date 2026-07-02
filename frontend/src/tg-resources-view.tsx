@@ -1338,30 +1338,72 @@ export function TgResourcesView({
               <option value="channel">{t("tgResources.kindChannel")}</option>
               <option value="other">{t("tgResources.kindOther")}</option>
             </Select>
-            <div style={{ display: "flex", flexDirection: "column", gap: "4px", minWidth: "200px" }}>
-              <select
-                multiple
-                value={tagFilter}
-                onChange={(e) => {
-                  const selected = Array.from(e.target.selectedOptions).map(
-                    (opt) => opt.value
+            <div style={{ display: "flex", flexDirection: "column", gap: "8px", minWidth: "200px", maxWidth: "400px" }}>
+              {tagFilter.length > 0 && (
+                <Button
+                  size="small"
+                  onClick={() => setTagFilter([])}
+                  style={{ alignSelf: "flex-start" }}
+                >
+                  {t("tgResources.clearSelection")}
+                </Button>
+              )}
+              <div style={{ 
+                display: "flex", 
+                flexWrap: "wrap", 
+                gap: "6px",
+                padding: "4px",
+              }}>
+                {categories.map((category) => {
+                  const isSelected = tagFilter.includes(String(category.id));
+                  const isSystem = category.is_system || category.source_type === "system";
+                  
+                  return (
+                    <button
+                      key={category.id}
+                      onClick={() => {
+                        const idStr = String(category.id);
+                        if (isSelected) {
+                          setTagFilter(tagFilter.filter(id => id !== idStr));
+                        } else {
+                          setTagFilter([...tagFilter, idStr]);
+                        }
+                      }}
+                      style={{
+                        padding: "4px 12px",
+                        borderRadius: "16px",
+                        border: isSelected ? "none" : "1px solid #ccc",
+                        backgroundColor: isSelected ? "#0078d4" : "#f5f5f5",
+                        color: isSelected ? "#ffffff" : "#242424",
+                        cursor: "pointer",
+                        fontSize: "13px",
+                        fontFamily: "inherit",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "4px",
+                        transition: "all 0.2s ease",
+                        outline: "none",
+                      }}
+                      onMouseEnter={(e) => {
+                        if (!isSelected) {
+                          e.currentTarget.style.backgroundColor = "#eeeeee";
+                          e.currentTarget.style.borderColor = "#999";
+                        }
+                      }}
+                      onMouseLeave={(e) => {
+                        if (!isSelected) {
+                          e.currentTarget.style.backgroundColor = "#f5f5f5";
+                          e.currentTarget.style.borderColor = "#ccc";
+                        }
+                      }}
+                    >
+                      {isSystem && <LockClosedRegular style={{ fontSize: "12px" }} />}
+                      {category.name}
+                      {category.resource_count !== undefined && ` (${category.resource_count})`}
+                    </button>
                   );
-                  setTagFilter(selected);
-                }}
-                style={{
-                  minHeight: `${Math.min(5, Math.max(2, categories.length + 1)) * 24}px`,
-                  padding: "4px",
-                  borderRadius: "4px",
-                  border: "1px solid #ccc",
-                }}
-              >
-                {categories.map((category) => (
-                  <option key={category.id} value={String(category.id)}>
-                    {category.name}
-                    {category.resource_count !== undefined ? ` (${category.resource_count})` : ""}
-                  </option>
-                ))}
-              </select>
+                })}
+              </div>
               <Checkbox
                 label={t("tgResources.showUntagged")}
                 checked={showUntagged}
