@@ -59,6 +59,17 @@ class GroupVerificationRuntimeTest(unittest.IsolatedAsyncioTestCase):
             [[url_button("超级索引 @CJSY 中文搜索")]],
         )
 
+    async def test_limited_time_betting_promo_callbacks_are_not_verification(self):
+        await self.assert_no_match(
+            "🔥限时活动：注册就送68U🔥\n"
+            "大额秒提，投注返水天天送，热门赛事共燃世界杯。\n"
+            "多渠道充值大额秒提，点击下方按钮立即参与。",
+            [
+                [callback_button("多渠道充值大额秒提 共燃世界杯")],
+                [callback_button("多渠道充值大额秒提 共燃世界杯")],
+            ],
+        )
+
     async def test_sign_in_message_is_not_verification(self):
         await self.assert_no_match(
             "[bai python](tg://user?id=6814848715) 冠希又来签到了啊，以后优先考虑积分抽奖，平时多多水群加积分",

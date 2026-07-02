@@ -145,6 +145,14 @@ NON_VERIFY_CONTEXT_PHRASES = (
     "抽獎",
     "广告招商",
     "廣告招商",
+    "限时活动",
+    "限時活動",
+    "注册就送",
+    "註冊就送",
+    "大额秒提",
+    "大額秒提",
+    "多渠道充值",
+    "世界杯",
     "频道导航",
     "頻道導航",
     "资源合集",
@@ -521,6 +529,7 @@ async def _match_message(message: Any, chat_id: Any, client: Any = None, chat: A
     has_non_verify_context = _has_non_verify_context(text)
     has_verify_callback = any(_is_verify_callback_button(button) for button in buttons)
     has_callback = any(button.get("type") == "callback" for button in buttons)
+    has_contextual_consequence = has_consequence and (has_verify_keyword or has_joined_user or has_verify_callback)
     message_id = str(getattr(message, "id", ""))
     sender = await _sender_info(message, client, chat)
     likely_sender = bool(sender.get("is_likely_verification_sender"))
@@ -537,11 +546,11 @@ async def _match_message(message: Any, chat_id: Any, client: Any = None, chat: A
         return VerificationMatch(True, 0.96 if likely_sender else 0.82, "channel_follow_confirm", "ChannelFollowConfirmHandler", message, message_id, chat_id, text, buttons, channel_links, "检测到频道关注验证", sender)
     if has_verify_callback and (has_strong_verify or has_consequence or has_joined_user):
         return VerificationMatch(True, 0.88 if likely_sender else 0.74, "simple_callback_confirm", "SimpleCallbackConfirmHandler", message, message_id, chat_id, text, buttons, channel_links, "检测到确认按钮验证", sender)
-    if (has_strong_verify or has_consequence) and len([button for button in buttons if button.get("type") == "callback"]) > 1:
+    if (has_strong_verify or has_contextual_consequence) and len([button for button in buttons if button.get("type") == "callback"]) > 1:
         return VerificationMatch(True, 0.8 if likely_sender else 0.66, "button_quiz", "ButtonQuizHandler", message, message_id, chat_id, text, buttons, channel_links, "检测到按钮问答验证", sender)
     if likely_sender and (has_strong_verify or has_verify_keyword) and ("?" in text or "？" in text or "回答" in text or "输入" in text):
         return VerificationMatch(True, 0.72, "text_answer", "TextAnswerHandler", message, message_id, chat_id, text, buttons, channel_links, "检测到文字回答验证", sender)
-    if likely_sender and (has_strong_verify or has_consequence) and (has_callback or buttons or has_joined_user):
+    if likely_sender and (has_strong_verify or has_contextual_consequence) and (has_callback or buttons or has_joined_user):
         return VerificationMatch(True, 0.45, "manual_unknown", "FallbackManualHandler", message, message_id, chat_id, text, buttons, channel_links, "疑似验证但无法自动识别", sender)
     return None
 
