@@ -10,7 +10,7 @@ export type TgResource = {
   is_private: boolean;
   member_count: number;
   language: string;
-  category_id: number | null;
+  tag_ids?: number[];
   category_name?: string;
   category_color?: string;
   tags?: string[];
@@ -44,6 +44,8 @@ export type TgResourceCategory = {
   sort_order: number;
   note: string;
   is_system?: number | boolean;
+  source_type?: string;
+  resource_count?: number;
   created_at: string;
   updated_at: string;
 };
@@ -53,7 +55,7 @@ export type TgResourceDraft = {
   title: string;
   language: string;
   kind: "" | "group" | "channel" | "other";
-  category_id: string;
+  tag_ids: string[];
 };
 
 export type TgResourceImportItem = TgResourceDraft & {
