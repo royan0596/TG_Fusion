@@ -212,7 +212,7 @@ async def _run_account(task_id: int, account_id: int, config: dict) -> dict:
                 await update_bulk_join_attempt_result(task_id, target_id, account_id, "skipped", error_code="RISK_BLOCKED", error_message=str(risk.get("reason") or "风控阻止"))
                 continue
             entity = await _join_group(client, group_link)
-            verification = await handle_group_verification(GroupVerificationRequest(task_id=task_id, account_id=account_id, group_link=group_link, entity=entity, client=client, source="bulk_join_groups"))
+            verification = await handle_group_verification(GroupVerificationRequest(task_id=task_id, account_id=account_id, group_link=group_link, entity=entity, client=client, source="bulk_join_groups", context={"target_id": target_id, "group_link": group_link}))
             if verification.needs_manual:
                 skipped += 1
                 await update_bulk_join_attempt_result(task_id, target_id, account_id, "skipped", error_code="PENDING_VERIFICATION", error_message=verification.reason or "等待人工验证", group_entity=entity)
@@ -231,9 +231,9 @@ async def _run_account(task_id: int, account_id: int, config: dict) -> dict:
             await _log_event("info", "bulk_join_group_success", f"批量加群成功：账号 {account_id} 已加入 {group_link}", {"task_id": task_id, "account_id": account_id, "target_id": target_id, "group_link": group_link})
         except Exception as exc:
             if isinstance(exc, RequestedJoinPendingError) or _is_requested_join_success_error(exc):
-                skipped += 1
+                success += 1
                 message = "已提交加入申请，等待群管理员审核，暂无法确认入群"
-                await update_bulk_join_attempt_result(task_id, target_id, account_id, "skipped", error_code="REQUESTED_JOIN_PENDING", error_message=message)
+                await update_bulk_join_attempt_result(task_id, target_id, account_id, "success", error_code="REQUESTED_JOIN_PENDING", error_message=message)
                 await _log_event("info", "bulk_join_group_requested", f"批量加群已提交申请：账号 {account_id} 已向 {group_link} 提交加入申请，等待管理员审核", {"task_id": task_id, "account_id": account_id, "target_id": target_id, "group_link": group_link, "error_code": "REQUESTED_JOIN_PENDING", "message": str(exc)})
                 continue
             floodwait = _floodwait_result(exc)

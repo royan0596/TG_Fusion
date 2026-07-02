@@ -103,7 +103,7 @@ def test_run_account_rejects_disconnected_client_before_claiming_target(monkeypa
     asyncio.run(run_test())
 
 
-def test_run_account_treats_requested_join_as_non_failure(monkeypatch, tmp_path):
+def test_run_account_treats_requested_join_as_success_without_failure(monkeypatch, tmp_path):
     calls: dict[str, object] = {"attempts": [], "events": [], "states": []}
     targets = [{"id": 7, "display_link": "https://t.me/approval_group"}]
 
@@ -156,7 +156,7 @@ def test_run_account_treats_requested_join_as_non_failure(monkeypatch, tmp_path)
 
         assert result == {"ok": True}
         attempt_args, attempt_kwargs = calls["attempts"][0]
-        assert attempt_args[3] == "skipped"
+        assert attempt_args[3] == "success"
         assert attempt_kwargs["error_code"] == "REQUESTED_JOIN_PENDING"
         event_args, _ = calls["events"][0]
         assert event_args[0] == "info"
@@ -164,8 +164,98 @@ def test_run_account_treats_requested_join_as_non_failure(monkeypatch, tmp_path)
         assert "批量加群失败" not in event_args[2]
         final_state_args, final_state_kwargs = calls["states"][-1]
         assert final_state_args[2] == "completed"
-        assert final_state_kwargs["skipped_delta"] == 1
+        assert final_state_kwargs["success_delta"] == 1
+        assert final_state_kwargs["skipped_delta"] == 0
         assert final_state_kwargs["failed_delta"] == 0
+
+    asyncio.run(run_test())
+
+
+def test_requested_join_success_result_increments_target_and_keeps_pending_message(monkeypatch, tmp_path):
+    async def run_test():
+        monkeypatch.setattr(app_db, "DB_PATH", tmp_path / "db.sqlite3")
+
+        async with aiosqlite.connect(app_db.DB_PATH) as db:
+            await db.execute(
+                """
+                CREATE TABLE bulk_join_group_targets (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id INTEGER NOT NULL,
+                    success_count INTEGER NOT NULL DEFAULT 0,
+                    failed_count INTEGER NOT NULL DEFAULT 0,
+                    skipped_count INTEGER NOT NULL DEFAULT 0,
+                    target_count INTEGER NOT NULL DEFAULT 3,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    error_code TEXT NOT NULL DEFAULT '',
+                    error_message TEXT NOT NULL DEFAULT '',
+                    group_name TEXT NOT NULL DEFAULT '',
+                    tg_chat_id TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE bulk_join_group_attempts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id INTEGER NOT NULL,
+                    target_id INTEGER NOT NULL,
+                    account_id INTEGER NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    error_code TEXT NOT NULL DEFAULT '',
+                    error_message TEXT NOT NULL DEFAULT '',
+                    floodwait_until TEXT NOT NULL DEFAULT '',
+                    completed_at TEXT,
+                    updated_at TEXT
+                )
+                """
+            )
+            await db.execute(
+                """
+                INSERT INTO bulk_join_group_targets(id, task_id, target_count, status)
+                VALUES (7, 100, 3, 'running')
+                """
+            )
+            await db.execute(
+                """
+                INSERT INTO bulk_join_group_attempts(task_id, target_id, account_id, status)
+                VALUES (100, 7, 36, 'running')
+                """
+            )
+            await db.commit()
+
+        message = "已提交加入申请，等待群管理员审核，暂无法确认入群"
+        await app_db.update_bulk_join_attempt_result(
+            100,
+            7,
+            36,
+            "success",
+            error_code="REQUESTED_JOIN_PENDING",
+            error_message=message,
+        )
+
+        async with aiosqlite.connect(app_db.DB_PATH) as db:
+            target_cursor = await db.execute(
+                """
+                SELECT success_count, failed_count, skipped_count, status, error_code, error_message
+                FROM bulk_join_group_targets
+                WHERE id = 7
+                """
+            )
+            target = await target_cursor.fetchone()
+            await target_cursor.close()
+            attempt_cursor = await db.execute(
+                """
+                SELECT status, error_code, error_message
+                FROM bulk_join_group_attempts
+                WHERE task_id = 100 AND target_id = 7 AND account_id = 36
+                """
+            )
+            attempt = await attempt_cursor.fetchone()
+            await attempt_cursor.close()
+
+        assert target == (1, 0, 0, "running", "REQUESTED_JOIN_PENDING", message)
+        assert attempt == ("success", "REQUESTED_JOIN_PENDING", message)
 
     asyncio.run(run_test())
 
