@@ -1,4 +1,4 @@
-import { createContext, type ReactNode, useContext, useEffect, useMemo, useState } from "react";
+﻿import { createContext, type ReactNode, useContext, useEffect, useMemo, useState } from "react";
 
 export type AppLanguage = "zh-CN" | "en-US";
 
@@ -547,7 +547,7 @@ const resources: Record<AppLanguage, TranslationTree> = {
       newTask: "新建任务",
       unnamed: "未命名",
       taskSummary: "任务：{{name}}",
-      categorySummary: "分类 {{category}}",
+      categorySummary: "标签 {{category}}",
       behaviorSummary: "行为 {{behavior}}",
       keywordSummary: "关键词 {{count}} 个",
       templateSummary: "{{label}} {{count}} 条",
@@ -1398,7 +1398,7 @@ const resources: Record<AppLanguage, TranslationTree> = {
       categoryNameRequired: "标签名称为必填项",
       categorySaveFailed: "标签保存失败",
       categorySaved: "标签已保存",
-      confirmDeleteCategory: "确认删除分类“{{name}}”？该分类下资源会变为未分类。",
+      confirmDeleteCategory: "确认删除标签\"{{name}}\"？该标签下资源会变为未打标签。",
       categoryDeleteFailed: "标签删除失败",
       categoryDeleted: "标签已删除",
       parseFailed: "解析失败",
@@ -1412,9 +1412,9 @@ const resources: Record<AppLanguage, TranslationTree> = {
       exportNoLinks: "选中的资源中没有有效链接",
       exportLinksDone: "已导出 {{count}} 条链接",
       exportFailed: "导出失败",
-      confirmAiClassify: "将选中的 {{count}} 条群/频道信息发给AI进行批量分类。\n\n点击“确定”会覆盖已有AI建议；点击“取消”则只分类尚无建议的资源。",
+      confirmAiClassify: "将选中的 {{count}} 条群/频道信息发给AI进行批量打标签。\n\n点击“确定”会覆盖已有AI建议；点击“取消”则只对尚无建议的资源打标签。",
       aiClassifyFailed: "AI标签推荐失败",
-      aiClassifyDone: "AI分类完成：处理 {{total}} 条，生成 {{classified}} 条建议。请查看分类列的“AI建议”并选中后点击“应用AI建议”按钮。",
+      aiClassifyDone: "AI标签推荐完成：处理 {{total}} 条，生成 {{classified}} 条建议。请查看标签列的“AI建议”并选中后点击“应用AI建议”按钮。",
       confirmApplyAi: "确认应用选中资源中的 {{count}} 条AI标签建议？不存在的标签会自动创建。",
       applyAiFailed: "应用AI标签失败",
       aiCreatedCategories: "，新建标签 {{names}}",
@@ -1633,9 +1633,9 @@ const resources: Record<AppLanguage, TranslationTree> = {
       detailGroupMessageAiGenerateFailed: "群发任务 {{taskId}} AI 生成失败：{{reason}}。",
       detailGroupMessageSendSuccess: "群发任务 {{taskId}} 发送成功：记录 {{recordId}}，账号 {{accountId}}，群 {{groupLink}}，内容：{{messageText}}。",
       detailGroupMessageSendPermissionBlocked: "账号 {{accountId}} 加群前检测到群 {{groupLink}} 不可发言：{{reason}}。标记：{{availability}}。",
-      detailGroupMessageResolveGroupFailed: "账号 {{accountId}} 准备群 {{groupLink}} 失败：{{reason}}。分类：{{category}}。",
+      detailGroupMessageResolveGroupFailed: "账号 {{accountId}} 准备群 {{groupLink}} 失败：{{reason}}。类别：{{category}}。",
       detailGroupMessageJoinPendingApproval: "账号 {{accountId}} 加入群 {{groupLink}} 需要管理员审批，申请已提交。",
-      detailGroupMessageSendFailure: "账号 {{accountId}} 在群 {{groupLink}} 发送失败并跳过：{{reason}}。分类：{{category}}，标记：{{availability}}。",
+      detailGroupMessageSendFailure: "账号 {{accountId}} 在群 {{groupLink}} 发送失败并跳过：{{reason}}。类别：{{category}}，标记：{{availability}}。",
       detailGroupMessageAccountConsecutiveFailures: "账号 {{accountId}} 连续失败达到阈值 {{threshold}}。",
       detailGroupMessageRecordRetry: "群发记录 {{recordId}} 已重新排队。",
       detailGroupMessageFailedRecordsRetry: "任务 {{taskId}} 的失败群发记录已重新排队：{{updated}} 条。",
