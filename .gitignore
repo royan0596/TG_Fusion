@@ -29,7 +29,9 @@
 !/frontend/src/task-dialog-shell.tsx
 !/frontend/src/group-message-task-dialog.tsx
 !/frontend/src/active-user-collect-task-dialog.tsx
+!/frontend/src/bulk-join-groups-task-dialog.tsx
 !/frontend/src/vite-env.d.ts
+!/frontend/src/i18n.tsx
 !/frontend/src/assets/
 
 !/backend/
@@ -39,9 +41,17 @@
 !/backend/app/db.py
 !/backend/app/api.py
 !/backend/app/task_runtime.py
+!/backend/app/bulk_join_groups_runtime.py
 !/backend/app/license_state.py
 !/backend/app/verification_handler.py
 !/backend/app/send_error_analyzer.py
+!/backend/app/ai_preview.py
+!/backend/app/group_verification_runtime.py
+!/backend/tests/
+/backend/tests/*
+!/backend/tests/test_ai_preview.py
+!/backend/tests/test_group_verification_runtime.py
+!/backend/tests/test_session_path_resolution.py
 
 !/cloudflare/
 /cloudflare/*
@@ -65,6 +75,25 @@
 /src-tauri/src/*
 !/src-tauri/src/main.rs
 !/src-tauri/src/stats.rs
+
+!/.trellis/
+/.trellis/*
+!/.trellis/spec/
+/.trellis/spec/*
+!/.trellis/spec/frontend/
+/.trellis/spec/frontend/*
+!/.trellis/spec/frontend/state-management.md
+!/.trellis/tasks/
+/.trellis/tasks/*
+!/.trellis/tasks/06-29-bulk-join-groups-task-implementation/
+/.trellis/tasks/06-29-bulk-join-groups-task-implementation/*
+!/.trellis/tasks/06-29-bulk-join-groups-task-implementation/check.jsonl
+!/.trellis/tasks/06-29-bulk-join-groups-task-implementation/implement.jsonl
+!/.trellis/tasks/06-29-bulk-join-groups-task-implementation/prd.md
+!/.trellis/tasks/06-29-bulk-join-groups-task-implementation/task.json
+!/.trellis/tasks/06-29-bulk-join-groups-task-implementation/research/
+/.trellis/tasks/06-29-bulk-join-groups-task-implementation/research/*
+!/.trellis/tasks/06-29-bulk-join-groups-task-implementation/research/codebase-findings.md
 
 /frontend/src/assets/*
 !/frontend/src/assets/star-core-logo.svg
