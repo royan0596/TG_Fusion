@@ -93,6 +93,43 @@ function parseLinks(text: string): string[] {
   return Array.from(new Set(text.split(/[\n,，\s]+/).map((item) => item.trim()).filter(Boolean)));
 }
 
+function positiveInt(value: unknown, fallback: number): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
+}
+
+function normalizeIdList(value: unknown): number[] {
+  let rawItems: unknown[] = [];
+  if (Array.isArray(value)) {
+    rawItems = value;
+  } else if (typeof value === "string") {
+    try {
+      const parsed = JSON.parse(value);
+      rawItems = Array.isArray(parsed) ? parsed : parseLinks(value);
+    } catch {
+      rawItems = parseLinks(value);
+    }
+  }
+  const ids = rawItems
+    .map((item) => Number(item))
+    .filter((item) => Number.isFinite(item) && item > 0)
+    .map((item) => Math.floor(item));
+  return Array.from(new Set(ids));
+}
+
+function normalizeTargetForSave(target: TargetRow): TargetRow {
+  const next: TargetRow = { ...target };
+  if (target.tg_resource_id !== undefined && target.tg_resource_id !== null) {
+    const resourceId = positiveInt(target.tg_resource_id, 0);
+    if (resourceId > 0) next.tg_resource_id = resourceId;
+    else delete next.tg_resource_id;
+  }
+  if (target.target_count !== undefined && target.target_count !== null) {
+    next.target_count = positiveInt(target.target_count, 1);
+  }
+  return next;
+}
+
 export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroups, editingTask, saving, starting, statusChanging, onClose, onSave, onSetStatus }: Props) {
   const [drawerOpen, setDrawerOpen] = useState<DrawerKind>(null);
   const [draft, setDraft] = useState<BulkJoinGroupsTaskPayload>({ ...DEFAULT_PAYLOAD });
@@ -109,8 +146,19 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
 
   useEffect(() => {
     if (!open) return;
+    const savedManualAccountIds = (editingTask as Record<string, unknown> | null | undefined)?.manual_account_ids;
+    const accountIds = savedManualAccountIds !== undefined ? normalizeIdList(savedManualAccountIds) : normalizeIdList(editingTask?.account_ids);
     setDrawerOpen(null);
-    setDraft({ ...DEFAULT_PAYLOAD, ...editingTask, category: "bulk_join_groups", behavior_mode: "bulk_join_groups", targets: editingTask?.targets || [], group_links: editingTask?.group_links || [] });
+    setDraft({
+      ...DEFAULT_PAYLOAD,
+      ...editingTask,
+      category: "bulk_join_groups",
+      behavior_mode: "bulk_join_groups",
+      targets: editingTask?.targets || [],
+      group_links: editingTask?.group_links || [],
+      account_group_ids: normalizeIdList(editingTask?.account_group_ids),
+      account_ids: accountIds,
+    });
     setImportText("");
     setResourceSearch("");
     setResourceCategoryFilter("");
@@ -290,8 +338,23 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
   const handleSave = async (nextStatus: "draft" | "running") => {
     if (!draft.name.trim()) return alert("请填写任务名称"), { ok: false };
     if (!draft.targets.length) return alert("请导入或选择目标群"), { ok: false };
-    if (!draft.account_group_ids.length && !draft.account_ids.length) return alert("请选择账号分组"), { ok: false };
-    return onSave({ ...draft, account_ids: Array.from(new Set(draft.account_ids)), group_links: draft.targets.map((item) => item.group_link), status: nextStatus }, nextStatus);
+    const accountGroupIds = normalizeIdList(draft.account_group_ids);
+    const accountIds = normalizeIdList(draft.account_ids);
+    if (!accountGroupIds.length && !accountIds.length) return alert("请选择账号分组"), { ok: false };
+    const targets = draft.targets.map(normalizeTargetForSave);
+    return onSave({
+      ...draft,
+      target_accounts_per_group: positiveInt(draft.target_accounts_per_group, 1),
+      targets,
+      group_links: targets.map((item) => item.group_link),
+      account_group_ids: accountGroupIds,
+      account_ids: accountIds,
+      join_interval_seconds: positiveInt(draft.join_interval_seconds, 60),
+      max_concurrent_accounts: positiveInt(draft.max_concurrent_accounts, 5),
+      account_cooldown_hours: positiveInt(draft.account_cooldown_hours, 6),
+      rotation_check_interval_seconds: positiveInt(draft.rotation_check_interval_seconds, 1800),
+      status: nextStatus,
+    }, nextStatus);
   };
 
   const handleToggleStatus = async () => {
@@ -304,7 +367,6 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
   };
 
   const busy = saving || starting || statusChanging;
-
   return (
     <>
       <Dialog open={open} onOpenChange={(_, data) => !data.open && onClose()}>
@@ -369,7 +431,7 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
             </DialogContent>
             <DialogActions>
               <Button onClick={onClose} disabled={busy}>关闭</Button>
-              <Button onClick={() => void handleSave("draft")} disabled={busy}>保存草稿</Button>
+              <Button onClick={() => void handleSave("draft")} disabled={busy}>{draft.id ? "保存" : "保存草稿"}</Button>
               <Button appearance="primary" onClick={() => void handleToggleStatus()} disabled={busy}>{draft.status === "running" ? "停止" : "启动"}</Button>
             </DialogActions>
           </DialogBody>
