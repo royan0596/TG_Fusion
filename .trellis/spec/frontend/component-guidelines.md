@@ -164,6 +164,36 @@ const ACCOUNT_STATUS_FILTER_OPTIONS = [
 
 原因：任务弹窗字段多且类型混杂，流式布局会导致中文标签和输入框相互挤压，用户无法建立配置顺序，也容易漏配隐藏字段。分区网格让字段按业务概念组织，并保证桌面和窄屏都有稳定对齐。
 
+### Convention: 重复次数字段用 0 表示不限
+
+批量任务弹窗里的重复次数、每目标次数、每群次数等数值字段，如果业务需要“无限/不限”语义，应优先用 `0` 表示不限，而不是额外增加一个“无限重复”复选框。界面文案必须在 label 或 placeholder 中明确说明，例如 `每群次数（0=无限）`。
+
+```tsx
+<Field label="每群次数（0=无限）">
+  <Input
+    min={0}
+    placeholder="0=无限"
+    type="number"
+    value={String(config.per_group_send_limit)}
+  />
+</Field>
+```
+
+保存 payload 时要把展示语义归一化到后端已有字段：
+
+```tsx
+const perGroupLimit = positiveInt(config.per_group_send_limit, 1);
+const payloadConfig = {
+  ...config,
+  per_group_send_limit: perGroupLimit,
+  unlimited_per_group: perGroupLimit === 0,
+};
+```
+
+编辑旧任务时，如果旧配置中存在 `unlimited_per_group: true`，前端应把对应次数字段显示为 `0`，避免用户看到一个已隐藏的旧开关状态。
+
+原因：同一个含义同时由数值字段和复选框表达，会让布局变高、状态组合变复杂，还容易出现 `per_group_send_limit` 与 `unlimited_per_group` 不一致。使用 `0=不限` 是批量配置里更紧凑且可测试的约定。
+
 ---
 
 ## 可访问性

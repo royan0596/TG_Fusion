@@ -188,6 +188,9 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     assetConfig.account_group_ids = accountGroupIds;
     assetConfig.tag_ids = idList(assetConfig.tag_ids);
     assetConfig.unlimited_per_group = Boolean(assetConfig.unlimited_per_group);
+    if (assetConfig.unlimited_per_group) {
+      assetConfig.per_group_send_limit = 0;
+    }
     const groupConfig = { ...DEFAULT_PAYLOAD.group_message_config, ...(editingTask?.group_message_config || {}) };
     setDraft({ ...DEFAULT_PAYLOAD, ...editingTask, account_group_ids: accountGroupIds, asset_group_message_config: assetConfig, group_message_config: groupConfig } as AssetGroupMessageTaskPayload);
     setTemplatesText(templateText(groupConfig.templates));
@@ -218,10 +221,17 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
   function payloadForSave(): AssetGroupMessageTaskPayload {
     const tagIds = idList(tagText.split(/[,，\s]+/));
     const templates = templatesText.split(/\n+/).map((item) => item.trim()).filter(Boolean);
+    const perGroupLimit = positiveInt(draft.asset_group_message_config.per_group_send_limit, DEFAULT_PAYLOAD.asset_group_message_config.per_group_send_limit);
     return {
       ...draft,
       selected_group_links: selectedTargetLinks.size > 0 ? Array.from(selectedTargetLinks) : undefined,
-      asset_group_message_config: { ...draft.asset_group_message_config, account_group_ids: draft.account_group_ids, tag_ids: tagIds },
+      asset_group_message_config: {
+        ...draft.asset_group_message_config,
+        account_group_ids: draft.account_group_ids,
+        tag_ids: tagIds,
+        per_group_send_limit: perGroupLimit,
+        unlimited_per_group: perGroupLimit === 0,
+      },
       group_message_config: { ...draft.group_message_config, templates },
     };
   }
@@ -397,8 +407,8 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
                   <Field label="总成功目标">
                     <Input className="asset-gmt-control-number" type="number" min={0} value={String(draft.asset_group_message_config.total_success_target)} onChange={(_, data) => updateAssetConfig({ total_success_target: positiveInt(data.value, 100) })} />
                   </Field>
-                  <Field label="每群次数">
-                    <Input className="asset-gmt-control-number" type="number" min={0} disabled={draft.asset_group_message_config.unlimited_per_group} value={String(draft.asset_group_message_config.per_group_send_limit)} onChange={(_, data) => updateAssetConfig({ per_group_send_limit: positiveInt(data.value, 1) })} />
+                  <Field label="每群次数（0=无限）">
+                    <Input className="asset-gmt-control-number" type="number" min={0} placeholder="0=无限" value={String(draft.asset_group_message_config.per_group_send_limit)} onChange={(_, data) => updateAssetConfig({ per_group_send_limit: positiveInt(data.value, 1) })} />
                   </Field>
                   <Field label="同群重复间隔(秒)">
                     <Input className="asset-gmt-control-number-wide" type="number" min={0} value={String(draft.asset_group_message_config.repeat_interval_seconds)} onChange={(_, data) => updateAssetConfig({ repeat_interval_seconds: positiveInt(data.value, 3600) })} />
@@ -419,13 +429,6 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
                     </Select>
                   </Field>
                 </div>
-                <label className="asset-gmt-strategy-toggle-row">
-                  <Checkbox aria-label="每群无限重复" checked={draft.asset_group_message_config.unlimited_per_group} onChange={(_, data) => updateAssetConfig({ unlimited_per_group: Boolean(data.checked) })} />
-                  <span>
-                    <strong>每群无限重复</strong>
-                    <small>启用后不再使用每群发送次数，直到任务结束条件满足。</small>
-                  </span>
-                </label>
               </section>
 
               <section className="asset-gmt-strategy-panel">

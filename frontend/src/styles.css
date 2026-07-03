@@ -1001,13 +1001,15 @@
 .asset-gmt-strategy-panel-grid {
   display: grid;
   grid-template-columns: minmax(230px, 0.85fr) minmax(350px, 1.3fr) minmax(230px, 0.85fr);
-  align-items: start;
+  align-items: stretch;
   gap: 10px;
 }
 
 .asset-gmt-strategy-panel {
   display: grid;
+  grid-template-rows: auto 1fr;
   gap: 9px;
+  height: 100%;
   min-width: 0;
   padding: 11px 12px;
   border: 1px solid #e7edf5;
@@ -1025,6 +1027,7 @@
 
 .asset-gmt-strategy-field-list {
   display: grid;
+  align-content: start;
   gap: 7px;
 }
 
@@ -1077,41 +1080,6 @@
 
 .asset-gmt-strategy-panel .asset-gmt-control-select-wide.fui-Select {
   width: 168px;
-}
-
-.asset-gmt-strategy-toggle-row {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  margin-top: 1px;
-  padding: 7px 8px;
-  border: 1px solid #e8eef6;
-  border-radius: 9px;
-  background: rgba(255, 255, 255, 0.72);
-  cursor: pointer;
-}
-
-.asset-gmt-strategy-toggle-row .fui-Checkbox {
-  flex: 0 0 auto;
-}
-
-.asset-gmt-strategy-toggle-row > span {
-  display: grid;
-  gap: 1px;
-  min-width: 0;
-}
-
-.asset-gmt-strategy-toggle-row strong {
-  color: #1f2937;
-  font-size: 12px;
-  font-weight: 750;
-  line-height: 1.25;
-}
-
-.asset-gmt-strategy-toggle-row small {
-  color: #64748b;
-  font-size: 11px;
-  line-height: 1.35;
 }
 
 .asset-gmt-content-area {
