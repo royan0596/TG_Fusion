@@ -11463,7 +11463,7 @@ async def preview_asset_group_message_targets(payload: dict) -> dict:
         db.row_factory = aiosqlite.Row
         account_ids = await _bulk_join_expand_account_pool(db, config["account_group_ids"], [])
         targets = await _collect_asset_group_message_targets(db, account_ids, config)
-    return {"ok": True, "items": targets[:50], "total": len(targets), "account_count": len(account_ids)}
+    return {"ok": True, "items": targets, "total": len(targets), "account_count": len(account_ids)}
 
 
 async def _collect_asset_group_message_targets(db: aiosqlite.Connection, account_ids: list[int], config: dict) -> list[dict]:
