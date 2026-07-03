@@ -14,6 +14,7 @@ import {
   Select,
   Textarea,
 } from "@fluentui/react-components";
+import { Toolbar, ToolbarButton } from "@fluentui/react-toolbar";
 
 type AccountGroup = { id: number; name: string };
 type KnowledgeBase = { id: number; name: string; is_default?: boolean | number };
@@ -463,57 +464,77 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
             <hr className="asset-gmt-divider" />
 
             <SectionHeader title="内容设置" />
-            <div className="asset-gmt-form-grid">
-              <Field label="内容模式">
-                <Select value={draft.group_message_config.template_mode} onChange={(_, data) => updateGroupConfig({ template_mode: data.value as "rotation" | "ai" })}>
-                  <option value="rotation">模板轮换</option>
-                  <option value="ai">AI 生成</option>
-                </Select>
-              </Field>
-            </div>
-            {draft.group_message_config.template_mode === "ai" ? (
-              <div className="asset-gmt-content-area">
-                <Field label="AI 提示词" full>
-                  <Textarea rows={5} value={draft.group_message_config.ai_prompt} placeholder="描述目标群体、语气、产品卖点和约束" onChange={(_, data) => updateGroupConfig({ ai_prompt: data.value })} />
-                </Field>
-                {onPreviewAi && preview && preview.items.length > 0 && (
-                  <Button size="small" disabled={aiPreviewLoading} onClick={() => void previewAiMessages()}>
-                    {aiPreviewLoading ? "生成中..." : "AI 预览"}
-                  </Button>
-                )}
+            <div className="asset-gmt-content-editor">
+              <div className="asset-gmt-content-editor-head">
+                <div>
+                  <h4>{draft.group_message_config.template_mode === "ai" ? "AI 提示词" : "消息模板"}</h4>
+                  <p>{draft.group_message_config.template_mode === "ai" ? "描述目标群体、语气、产品卖点和发送约束。" : "每行一条模板，发送时按配置轮换使用。"}</p>
+                </div>
+                <Toolbar className="asset-gmt-content-toolbar" aria-label="内容编辑工具栏">
+                  <ToolbarButton
+                    aria-pressed={draft.group_message_config.template_mode === "rotation"}
+                    className={draft.group_message_config.template_mode === "rotation" ? "asset-gmt-toolbar-mode is-active" : "asset-gmt-toolbar-mode"}
+                    onClick={() => updateGroupConfig({ template_mode: "rotation" })}
+                  >
+                    模板轮换
+                  </ToolbarButton>
+                  <ToolbarButton
+                    aria-pressed={draft.group_message_config.template_mode === "ai"}
+                    className={draft.group_message_config.template_mode === "ai" ? "asset-gmt-toolbar-mode is-active" : "asset-gmt-toolbar-mode"}
+                    onClick={() => updateGroupConfig({ template_mode: "ai" })}
+                  >
+                    AI生成
+                  </ToolbarButton>
+                  {draft.group_message_config.template_mode === "ai" && onPreviewAi && (
+                    <ToolbarButton disabled={aiPreviewLoading || !preview || preview.items.length === 0} onClick={() => void previewAiMessages()}>
+                      {aiPreviewLoading ? "生成中..." : "AI 预览"}
+                    </ToolbarButton>
+                  )}
+                </Toolbar>
               </div>
-            ) : (
-              <Field label="消息模板" full>
-                <Textarea rows={7} value={templatesText} placeholder="每行一条模板，发送时轮换使用" onChange={(_, data) => setTemplatesText(data.value)} />
-              </Field>
-            )}
-            <div className="asset-gmt-attachment-section">
-              <div className="asset-gmt-attachment-head">
-                <span>附件</span>
-                <span className="asset-gmt-attachment-actions">
-                  <button className="asset-gmt-link-button" type="button" onClick={() => fileInputRef.current?.click()}>选择</button>
-                  {selectedAttachment && <button className="asset-gmt-link-button asset-gmt-link-danger" type="button" onClick={clearAttachment}>清除</button>}
+              <div className="asset-gmt-content-layout">
+                <div className="asset-gmt-content-main">
+                  <Textarea
+                    aria-label={draft.group_message_config.template_mode === "ai" ? "AI 提示词" : "消息模板"}
+                    className="asset-gmt-content-textarea"
+                    rows={9}
+                    value={draft.group_message_config.template_mode === "ai" ? draft.group_message_config.ai_prompt : templatesText}
+                    placeholder={draft.group_message_config.template_mode === "ai" ? "描述目标群体、语气、产品卖点和约束" : "每行一条模板，发送时轮换使用"}
+                    onChange={(_, data) => {
+                      if (draft.group_message_config.template_mode === "ai") updateGroupConfig({ ai_prompt: data.value });
+                      else setTemplatesText(data.value);
+                    }}
+                  />
+                </div>
+                <aside className="asset-gmt-attachment-section" aria-label="附件设置">
+                  <div className="asset-gmt-attachment-head">
+                    <span>附件</span>
+                    <span className="asset-gmt-attachment-actions">
+                      <button className="asset-gmt-link-button" type="button" onClick={() => fileInputRef.current?.click()}>选择</button>
+                      {selectedAttachment && <button className="asset-gmt-link-button asset-gmt-link-danger" type="button" onClick={clearAttachment}>清除</button>}
+                    </span>
+                  </div>
+                  <div className="asset-gmt-attachment-box">
+                    {selectedAttachment ? (
+                      <span className="asset-gmt-attachment-name">{selectedAttachment.name}</span>
+                    ) : (
+                      <span className="asset-gmt-attachment-empty">未选择附件</span>
+                    )}
+                  </div>
+                  <input ref={fileInputRef} accept="*/*" hidden onChange={(e) => handleAttachmentPick("file", e.target.files)} type="file" />
+                </aside>
+              </div>
+            </div>
+            <div className="asset-gmt-dm-secondary">
+              <label className="asset-gmt-check-row asset-gmt-dm-check-row">
+                <Checkbox aria-label="启用私聊回复监控" checked={draft.group_message_config.enable_dm_reply} onChange={(_, data) => updateGroupConfig({ enable_dm_reply: Boolean(data.checked) })} />
+                <span>
+                  <strong>启用私聊回复监控</strong>
+                  <small>记录群消息引发的私聊，并支持人工或 AI 接管。</small>
                 </span>
-              </div>
-              <div className="asset-gmt-attachment-box">
-                {selectedAttachment ? (
-                  <span className="asset-gmt-attachment-name">{selectedAttachment.name}</span>
-                ) : (
-                  <span className="asset-gmt-attachment-empty">未选择附件</span>
-                )}
-              </div>
-              <input ref={fileInputRef} accept="*/*" hidden onChange={(e) => handleAttachmentPick("file", e.target.files)} type="file" />
-            </div>
-            <hr className="asset-gmt-divider-light" />
-            <label className="asset-gmt-check-row">
-              <Checkbox aria-label="启用私聊回复监控" checked={draft.group_message_config.enable_dm_reply} onChange={(_, data) => updateGroupConfig({ enable_dm_reply: Boolean(data.checked) })} />
-              <span>
-                <strong>启用私聊回复监控</strong>
-                <small>记录群消息引发的私聊，并支持人工或 AI 接管。</small>
-              </span>
-            </label>
-            {draft.group_message_config.enable_dm_reply ? (
-              <div className="asset-gmt-dm-config">
+              </label>
+              {draft.group_message_config.enable_dm_reply ? (
+                <div className="asset-gmt-dm-config">
                 <div className="asset-gmt-form-grid asset-gmt-form-grid-compact">
                   <Field label="回复模式">
                     <Select value={draft.group_message_config.dm_reply_mode} onChange={(_, data) => updateGroupConfig({ dm_reply_mode: data.value as "manual" | "ai" })}>
@@ -546,8 +567,9 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
                     <Textarea rows={4} value={draft.group_message_config.ai_knowledge_base} placeholder="输入自定义知识库内容" onChange={(_, data) => updateGroupConfig({ ai_knowledge_base: data.value })} />
                   </Field>
                 )}
-              </div>
-            ) : null}
+                </div>
+              ) : null}
+            </div>
             {feedback && <div className="form-error">{feedback}</div>}
           </DialogContent>
           <DialogActions className="asset-gmt-dialog-actions">
