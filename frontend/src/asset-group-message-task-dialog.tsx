@@ -15,12 +15,16 @@ import {
   Textarea,
 } from "@fluentui/react-components";
 import { Toolbar, ToolbarButton } from "@fluentui/react-toolbar";
+import { useI18n } from "./i18n";
 
 type AccountGroup = { id: number; name: string };
 type KnowledgeBase = { id: number; name: string; is_default?: boolean | number };
-type PreviewTarget = { group_link: string; display_link?: string; group_name?: string; member_count?: number; availability?: string; candidate_account_ids?: number[] };
+type PreviewTarget = { group_link: string; display_link?: string; group_name?: string; tg_chat_id?: string | number | null; member_count?: number; availability?: string; candidate_account_ids?: number[] };
 type AttachmentKind = "file" | "image";
 type Attachment = { kind: AttachmentKind; name: string; url?: string };
+type Translate = (key: string, params?: Record<string, string | number>) => string;
+
+const TARGET_PAGE_SIZE = 25;
 
 export type AssetGroupMessageTaskPayload = {
   id?: number;
@@ -144,6 +148,30 @@ function feedbackText(value: unknown, fallback: string): string {
   }
 }
 
+function statusClassName(value: string | undefined): string {
+  const normalized = (value || "unknown").toLowerCase().replace(/[^a-z0-9_-]+/g, "-");
+  return `asset-gmt-target-status-${normalized || "unknown"}`;
+}
+
+function translateTargetAvailability(value: string | undefined, t: Translate): string {
+  const normalized = (value || "unknown").toLowerCase();
+  const map: Record<string, string> = {
+    accessible: t("tgResources.accessible"),
+    can_send: t("tgResources.canSend"),
+    muted: t("tgResources.muted"),
+    read_only: t("tgResources.readOnly"),
+    paid_only: t("tgResources.paidOnly"),
+    not_found: t("tgResources.notFound"),
+    invalid: t("tgResources.invalid"),
+    unknown: t("tgResources.availabilityUnknown"),
+  };
+  return map[normalized] || t("tgResources.availabilityUnknown");
+}
+
+function hasChatId(value: PreviewTarget["tg_chat_id"]): boolean {
+  return value !== undefined && value !== null && String(value).trim() !== "";
+}
+
 function SectionHeader({ title, actions }: { title: string; actions?: ReactNode }) {
   return (
     <div className="asset-gmt-section-head">
@@ -166,6 +194,7 @@ function Field({ label, hint, full, children }: { label: string; hint?: string; 
 
 
 export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, knowledgeBases, editingTask, saving, starting, statusChanging, onClose, onSave, onSetStatus, onPreviewAi }: Props) {
+  const { t } = useI18n();
   const [draft, setDraft] = useState<AssetGroupMessageTaskPayload>(DEFAULT_PAYLOAD);
   const [templatesText, setTemplatesText] = useState(DEFAULT_PAYLOAD.group_message_config.templates.join("\n"));
   const [tagText, setTagText] = useState("");
@@ -179,8 +208,6 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
   const [aiPreviewLoading, setAiPreviewLoading] = useState(false);
   const [feedback, setFeedback] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
-  
-  const TARGET_PAGE_SIZE = 50;
 
   useEffect(() => {
     if (!open) return;
@@ -283,6 +310,12 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     return preview.items.slice(start, start + TARGET_PAGE_SIZE);
   }, [preview, targetPage]);
 
+  const targetRange = useMemo(() => {
+    if (!preview || preview.items.length === 0) return { start: 0, end: 0 };
+    const start = (targetPage - 1) * TARGET_PAGE_SIZE + 1;
+    return { start, end: Math.min(start + TARGET_PAGE_SIZE - 1, preview.items.length) };
+  }, [preview, targetPage]);
+
   const targetTotalPages = useMemo(() => {
     if (!preview) return 0;
     return Math.ceil(preview.items.length / TARGET_PAGE_SIZE);
@@ -300,6 +333,7 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
       const data = await response.json();
       if (!data?.ok) throw new Error(feedbackText(data?.message, "预览失败"));
       setPreview({ total: Number(data.total) || 0, account_count: Number(data.account_count) || 0, items: data.items || [] });
+      setTargetPage(1);
     } catch (exc) {
       setFeedback(feedbackText(exc instanceof Error ? exc.message : exc, "预览失败"));
     } finally {
@@ -353,9 +387,19 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
                   <span>共 {preview.total} 个群，涉及 {preview.account_count} 个账号</span>
                   {selectedTargetLinks.size > 0 && <span>已选择 {selectedTargetLinks.size} 个</span>}
                 </div>
-                <div className="asset-gmt-target-list">
-                  {paginatedTargets.map((item) => (
-                    <label key={item.group_link} className="asset-gmt-target-item">
+                <div className="asset-gmt-target-list" role="table" aria-label="目标群组预览">
+                  <div className="asset-gmt-target-header" role="row">
+                    <span>选择</span>
+                    <span>#</span>
+                    <span>群名称</span>
+                    <span>链接</span>
+                    <span>成员</span>
+                    <span>候选账号</span>
+                    <span>状态</span>
+                    <span>聊天 ID</span>
+                  </div>
+                  {paginatedTargets.map((item, index) => (
+                    <label key={item.group_link} className="asset-gmt-target-item" role="row">
                       <Checkbox
                         checked={selectedTargetLinks.has(item.group_link)}
                         onChange={(_, data) => {
@@ -367,20 +411,23 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
                           });
                         }}
                       />
-                      <span className="asset-gmt-target-info">
-                        <strong>{item.group_name || item.display_link || item.group_link}</strong>
-                        <small>{item.display_link || item.group_link} · {item.member_count || 0} 人 · {(item.candidate_account_ids || []).length} 候选账号</small>
-                      </span>
+                      <span className="asset-gmt-target-index">{(targetPage - 1) * TARGET_PAGE_SIZE + index + 1}</span>
+                      <strong className="asset-gmt-target-name" title={item.group_name || item.display_link || item.group_link}>{item.group_name || item.display_link || item.group_link}</strong>
+                      <span className="asset-gmt-target-link" title={item.display_link || item.group_link}>{item.display_link || item.group_link}</span>
+                      <span>{item.member_count || 0}</span>
+                      <span>{(item.candidate_account_ids || []).length}</span>
+                      <span className={`asset-gmt-target-status ${statusClassName(item.availability)}`}>{translateTargetAvailability(item.availability, t)}</span>
+                      <span className="asset-gmt-target-chat-id" title={hasChatId(item.tg_chat_id) ? String(item.tg_chat_id) : ""}>{hasChatId(item.tg_chat_id) ? String(item.tg_chat_id) : "-"}</span>
                     </label>
                   ))}
                 </div>
-                {targetTotalPages > 1 && (
-                  <div className="asset-gmt-pagination">
-                    <Button size="small" disabled={targetPage === 1} onClick={() => setTargetPage((p) => Math.max(1, p - 1))}>上一页</Button>
-                    <span>第 {targetPage} / {targetTotalPages} 页</span>
-                    <Button size="small" disabled={targetPage === targetTotalPages} onClick={() => setTargetPage((p) => Math.min(targetTotalPages, p + 1))}>下一页</Button>
+                <div className="asset-gmt-pagination">
+                  <span>显示 {targetRange.start}-{targetRange.end} / {preview.items.length} 个目标 · 第 {targetTotalPages === 0 ? 0 : targetPage} / {targetTotalPages} 页</span>
+                  <div className="asset-gmt-pagination-actions">
+                    <Button size="small" disabled={targetPage === 1 || targetTotalPages <= 1} onClick={() => setTargetPage((p) => Math.max(1, p - 1))}>上一页</Button>
+                    <Button size="small" disabled={targetPage >= targetTotalPages || targetTotalPages <= 1} onClick={() => setTargetPage((p) => Math.min(targetTotalPages, p + 1))}>下一页</Button>
                   </div>
-                )}
+                </div>
               </div>
             )}
             <hr className="asset-gmt-divider" />

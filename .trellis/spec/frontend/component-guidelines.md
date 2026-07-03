@@ -106,6 +106,33 @@ const ACCOUNT_STATUS_FILTER_OPTIONS = [
 
 原因：用户配置值是数据，不是界面文案；跟随系统语言切换会导致英文模式下显示错误 key，或把用户保存的中文/英文备注意外替换。
 
+### 后端枚举状态展示必须本地化
+
+后端返回的状态枚举、权限标记和可用性标记可以保留原值用于逻辑判断或 CSS class，但用户可见文本必须映射到 i18n 文案。不要直接把 `can_send`、`read_only`、`muted`、`unknown` 等原始值渲染到界面；中文模式下这会形成中英混排，也会把内部协议暴露给用户。
+
+```tsx
+function statusClassName(value: string | undefined): string {
+  const normalized = (value || "unknown").toLowerCase().replace(/[^a-z0-9_-]+/g, "-");
+  return `target-status-${normalized || "unknown"}`;
+}
+
+function statusLabel(value: string | undefined, t: Translate): string {
+  const labels: Record<string, string> = {
+    can_send: t("tgResources.canSend"),
+    read_only: t("tgResources.readOnly"),
+    muted: t("tgResources.muted"),
+    unknown: t("tgResources.availabilityUnknown"),
+  };
+  return labels[(value || "unknown").toLowerCase()] || t("tgResources.availabilityUnknown");
+}
+
+<span className={`target-status ${statusClassName(item.availability)}`}>
+  {statusLabel(item.availability, t)}
+</span>
+```
+
+原因：枚举原值是跨层协议，不是最终 UI 文案。视觉样式需要稳定 class 时仍可使用原值，但显示层必须遵守当前语言，避免中文界面出现英文状态或后端内部命名。
+
 ### Fluent 弹窗内抽屉优先使用内置组件
 
 任务弹窗内需要从侧边滑出的选择器、导入面板或临时工作区时，优先使用 Fluent UI 已提供的 Drawer 组件，例如 `OverlayDrawer`、`InlineDrawer`、`DrawerHeader`、`DrawerHeaderTitle`、`DrawerBody`、`DrawerFooter`。不要为单个任务弹窗重新手写 `div` backdrop、panel 和 slide animation，除非 Fluent 组件无法满足明确需求。
