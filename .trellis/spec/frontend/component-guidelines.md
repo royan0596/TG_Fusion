@@ -124,6 +124,46 @@ const ACCOUNT_STATUS_FILTER_OPTIONS = [
 
 原因：Fluent Drawer 自带可访问性、焦点管理、遮罩和关闭语义；手写侧滑层容易遗漏键盘/焦点行为，也会造成每个任务弹窗维护一套不一致的抽屉样式。
 
+### 任务弹窗表单必须使用分区网格
+
+复杂任务弹窗不要把 `<label>`、输入框、按钮直接顺序堆在一个流式容器里。凡是包含 8 个以上字段或跨多个业务概念的任务配置弹窗，必须使用分区卡片和响应式表单网格：标题/说明、字段标签、控件、帮助文本要有固定结构；桌面端优先 2 列或 3 列，窄屏收敛到 1 列。
+
+```tsx
+<section className="asset-gmt-card">
+  <div className="asset-gmt-section-head">
+    <h3>发送批次与重复</h3>
+    <p>控制每批发送量、重复投放和任务完成条件。</p>
+  </div>
+  <div className="asset-gmt-grid asset-gmt-grid-three">
+    <Field label="每批数量" hint="每个调度间隔内启动的发送动作数。">
+      <Input type="number" value={String(batchSize)} />
+    </Field>
+    <Field label="批次间隔秒">
+      <Input type="number" value={String(batchIntervalSeconds)} />
+    </Field>
+    <Field label="结束条件">
+      <Select value={endCondition}>{/* options */}</Select>
+    </Field>
+  </div>
+</section>
+```
+
+布尔配置使用可点击的设置行，标题和说明分开展示，并给 Fluent `Checkbox` 补充可访问名称。不要把复选框和多个说明文字挤在同一行里。
+
+```tsx
+<label className="asset-gmt-check-row">
+  <Checkbox aria-label="每群无限重复" checked={unlimitedRepeats} />
+  <span>
+    <strong>每群无限重复</strong>
+    <small>启用后不再使用每群发送次数，直到任务结束条件满足。</small>
+  </span>
+</label>
+```
+
+任务弹窗底部操作区应与内容区分离；弹窗内容可滚动时，保存/启动等主操作应保持在固定底部或清晰的 footer 区域，按钮顺序保持 `取消`、`保存草稿`、`保存并启动`。
+
+原因：任务弹窗字段多且类型混杂，流式布局会导致中文标签和输入框相互挤压，用户无法建立配置顺序，也容易漏配隐藏字段。分区网格让字段按业务概念组织，并保证桌面和窄屏都有稳定对齐。
+
 ---
 
 ## 可访问性

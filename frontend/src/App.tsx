@@ -1,4 +1,11 @@
-import { type MouseEvent, useEffect, useRef, useState } from "react";
+import {
+  type ChangeEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { pinyin } from "pinyin-pro";
 import {
   Button,
@@ -31,44 +38,348 @@ import {
 } from "@fluentui/react-components";
 import packageJson from "../package.json";
 import starCoreLogo from "./assets/star-core-logo.svg";
-import { ActiveUserCollectTaskDialog, type ActiveUserCollectTaskPayload } from "./active-user-collect-task-dialog";
-import { GroupMessageTaskDialog, type GroupMessageRecord, type GroupMessageTaskPayload } from "./group-message-task-dialog";
-import { BulkInviteTaskDialog, type BulkInviteTaskPayload } from "./bulk-invite-task-dialog";
-import { AccountNurtureTaskDialog, type AccountNurtureTaskPayload } from "./account-nurture-task-dialog";
+import {
+  ActiveUserCollectTaskDialog,
+  type ActiveUserCollectTaskPayload,
+} from "./active-user-collect-task-dialog";
+import {
+  GroupMessageTaskDialog,
+  localizeGroupMessageLogMessage,
+  type GroupMessageRecord,
+  type GroupMessageTaskPayload,
+} from "./group-message-task-dialog";
+import {
+  BulkInviteTaskDialog,
+  type BulkInviteTaskPayload,
+} from "./bulk-invite-task-dialog";
+import {
+  BulkJoinGroupsTaskDialog,
+  type BulkJoinGroupsTaskPayload,
+} from "./bulk-join-groups-task-dialog";
+import {
+  AssetGroupMessageTaskDialog,
+  type AssetGroupMessageTaskPayload,
+} from "./asset-group-message-task-dialog";
+import {
+  AccountNurtureTaskDialog,
+  type AccountNurtureTaskPayload,
+} from "./account-nurture-task-dialog";
 import { TaskDialogShell } from "./task-dialog-shell";
 import { TgResourcesView } from "./tg-resources-view";
 import { CustomersView } from "./customers-view";
 import { LicensePanel, type LicenseState } from "./license-view";
+import { type AppLanguage, useI18n } from "./i18n";
 
 type Health = { ok: boolean; app: string; version: string; time: string };
-type Summary = { mode: string; data_dir: string; online_account_count?: number; license?: LicenseState | null; modules: Array<{ name: string; status: string }> };
-type Account = { id: number; group_id: number | null; api_profile_id: number | null; api_source?: string; proxy_id: number | null; proxy_timeout_seconds?: number | null; phone: string; display_name: string; group_name: string; status: string; message_notifications_enabled?: boolean; joined_group_count?: number; joined_group_count_synced_at?: string; joined_group_count_error?: string; session_path: string; created_at: string; updated_at: string; api_profile_name?: string; proxy_name?: string; group_proxy_name?: string };
-type AccountLoginDevice = { current: boolean; device_model: string; platform: string; system_version: string; app_name: string; app_version: string; api_id: number; ip: string; country: string; region: string; date_created: string; date_active: string };
-type AccountProfile = { full_name: string; username: string; bio: string; avatar_url: string };
-type AccountProfileDraft = AccountProfile & { avatarFile: File | null; avatarPreviewUrl: string; avatarDataUrl: string };
+type Summary = {
+  mode: string;
+  data_dir: string;
+  online_account_count?: number;
+  license?: LicenseState | null;
+  modules: Array<{ name: string; status: string }>;
+};
+type Account = {
+  id: number;
+  group_id: number | null;
+  api_profile_id: number | null;
+  api_source?: string;
+  proxy_id: number | null;
+  proxy_timeout_seconds?: number | null;
+  phone: string;
+  display_name: string;
+  group_name: string;
+  status: string;
+  message_notifications_enabled?: boolean;
+  joined_group_count?: number;
+  joined_group_count_synced_at?: string;
+  joined_group_count_error?: string;
+  session_path: string;
+  created_at: string;
+  updated_at: string;
+  api_profile_name?: string;
+  proxy_name?: string;
+  group_proxy_name?: string;
+};
+type AccountLoginDevice = {
+  current: boolean;
+  device_model: string;
+  platform: string;
+  system_version: string;
+  app_name: string;
+  app_version: string;
+  api_id: number;
+  ip: string;
+  country: string;
+  region: string;
+  date_created: string;
+  date_active: string;
+};
+type AccountProfile = {
+  full_name: string;
+  username: string;
+  bio: string;
+  avatar_url: string;
+};
+type AccountProfileDraft = AccountProfile & {
+  avatarFile: File | null;
+  avatarPreviewUrl: string;
+  avatarDataUrl: string;
+};
+const ACCOUNT_STATUS_OPTIONS = [
+  { value: "online", labelKey: "accounts.statusOnline" },
+  { value: "offline", labelKey: "accounts.statusOffline" },
+  { value: "validating", labelKey: "accounts.statusValidating" },
+  { value: "connecting", labelKey: "accounts.statusConnecting" },
+  { value: "disconnecting", labelKey: "accounts.statusDisconnecting" },
+  { value: "session_ok", labelKey: "accounts.statusNormal" },
+  { value: "session_limited", labelKey: "accounts.statusLimited" },
+  { value: "session_revoked", labelKey: "accounts.statusRevoked" },
+  { value: "frozen", labelKey: "accounts.statusFrozen" },
+  { value: "unauthorized", labelKey: "accounts.statusUnauthorized" },
+  { value: "session_unauthorized", labelKey: "accounts.statusUnauthorized" },
+  { value: "missing_api_config", labelKey: "accounts.statusMissingApiConfig" },
+  { value: "missing_api", labelKey: "accounts.statusMissingApi" },
+  { value: "missing_session", labelKey: "accounts.statusMissingSession" },
+  { value: "session_not_found", labelKey: "accounts.statusSessionNotFound" },
+  { value: "invalid_session", labelKey: "accounts.statusInvalidSession" },
+  { value: "ready_for_login", labelKey: "accounts.statusReadyLogin" },
+  { value: "login_check_failed", labelKey: "accounts.statusLoginFailed" },
+  { value: "connect_failed", labelKey: "accounts.statusConnectFailed" },
+  { value: "exception", labelKey: "accounts.statusException" },
+  { value: "quarantined", labelKey: "accounts.statusQuarantined" },
+  { value: "error", labelKey: "accounts.statusException" },
+] as const;
+const ACCOUNT_STATUS_FILTER_OPTIONS = [
+  ...ACCOUNT_STATUS_OPTIONS,
+  { value: "missing_proxy_config", labelKey: "accounts.unconfigured" },
+] as const;
 type LocalImageItem = { name: string; path: string; data_url: string };
-type BulkProgress = { running: boolean; total: number; done: number; success: number; failed: number; current: string; message: string; errors: string[] };
-type BulkUsernameRule = "random_prefix_sequence" | "random_prefix_phone" | "name_phone" | "random_prefix_digits";
-type AccountGroup = { id: number; name: string; description: string; api_profile_id: number | null; default_proxy_id?: number | null; risk_policy: string; account_count: number; api_profile_name?: string; proxy_name?: string };
-type GroupDraft = { name: string; description: string; api_profile_id: string; default_proxy_source: "inherit" | "manual" | "subscription"; default_proxy_id: string; risk_policy: string };
+type BulkProgress = {
+  running: boolean;
+  total: number;
+  done: number;
+  success: number;
+  failed: number;
+  current: string;
+  message: string;
+  errors: string[];
+};
+type BulkUsernameRule =
+  | "random_prefix_sequence"
+  | "random_prefix_phone"
+  | "name_phone"
+  | "random_prefix_digits";
+type AccountGroup = {
+  id: number;
+  name: string;
+  description: string;
+  api_profile_id: number | null;
+  default_proxy_id?: number | null;
+  risk_policy: string;
+  account_count: number;
+  api_profile_name?: string;
+  proxy_name?: string;
+};
+type GroupDraft = {
+  name: string;
+  description: string;
+  api_profile_id: string;
+  default_proxy_source: "inherit" | "manual" | "subscription";
+  default_proxy_id: string;
+  risk_policy: string;
+};
 type AccountsResponse = { items: Account[]; total: number };
-type LegacyImportResponse = { ok: boolean; imported: number; updated: number; skipped: number; message: string };
-type PageKey = "tasks" | "customers" | "accounts" | "groups" | "proxies" | "knowledge" | "logs" | "settings";
-type ProxyRow = { id: number; name: string; proxy_type: string; proxy_host: string; proxy_port: number; username: string; password: string; secret: string; enabled: number; account_usage_count: number; group_usage_count: number; is_valid: number; last_test_result: string; last_tested_at: string; source_type?: string; source_subscription_id?: number | null; source_node_key?: string; updated_at: string };
-type ProxySubscriptionNodePreview = { name: string; type: string; server: string; port: number; latency_ms?: number | null; test_status?: string; assigned_port?: number | null; node_key?: string; _node_index?: number | null };
-type ProxySubscriptionRow = { id: number; name: string; subscription_url: string; enabled: number | boolean; listen_start_port: number; port_count: number; nodes_per_group: number; strategy: string; region_filter: string; node_count: number; node_summary: string; nodes: ProxySubscriptionNodePreview[]; preview_nodes: ProxySubscriptionNodePreview[]; last_refresh_at: string; last_error: string; created_at: string; updated_at: string };
-type ProxyRuntimeStatus = { ok: boolean; running: boolean; pid: number | null; message: string; enabled_node_count: number; supported_node_count: number; listen_ports: number[]; config_path: string; binary_path: string; missing_binary: boolean; last_error: string; updated_at: string };
-type LogRow = { id: number; created_at: string; level: string; event_type: string; message: string; details: string };
-type RiskRow = { key: string; name: string; hour: number; day: number; dm_interval_seconds: number; join_day: number; gmsg_hour: number; gmsg_day: number; cross_group_message_interval_seconds: number; passive_reply_unlimited: boolean | number; note: string; color: string };
-type KnowledgeBase = { id: number; name: string; content: string; is_default: boolean | number; created_at: string; updated_at: string };
-type Settings = { session_dir: string; tdata_dir: string; log_dir: string; socks5_port_start: number; socks5_port_end: number; debug_mode: boolean; ai_mode: string; ai_provider: string; ai_api_key: string; ai_model_name: string; ai_base_url: string };
-type ProxyDraft = { name: string; proxy_type: "socks5" | "mtproto"; proxy_host: string; proxy_port: string; username: string; password: string; secret: string };
+type LegacyImportResponse = {
+  ok: boolean;
+  imported: number;
+  updated: number;
+  skipped: number;
+  message: string;
+};
+type SessionHardeningSummary = {
+  ok: boolean;
+  updated: number;
+  failed: number;
+  terminated: number;
+  message?: string;
+};
+type PageKey =
+  | "tasks"
+  | "customers"
+  | "accounts"
+  | "groups"
+  | "proxies"
+  | "knowledge"
+  | "logs"
+  | "settings";
+type ProxyRow = {
+  id: number;
+  name: string;
+  proxy_type: string;
+  proxy_host: string;
+  proxy_port: number;
+  username: string;
+  password: string;
+  secret: string;
+  enabled: number;
+  account_usage_count: number;
+  group_usage_count: number;
+  is_valid: number;
+  last_test_result: string;
+  last_tested_at: string;
+  source_type?: string;
+  source_subscription_id?: number | null;
+  source_node_key?: string;
+  updated_at: string;
+};
+type ProxySubscriptionNodePreview = {
+  name: string;
+  type: string;
+  server: string;
+  port: number;
+  latency_ms?: number | null;
+  test_status?: string;
+  assigned_port?: number | null;
+  node_key?: string;
+  _node_index?: number | null;
+};
+type ProxySubscriptionRow = {
+  id: number;
+  name: string;
+  subscription_url: string;
+  enabled: number | boolean;
+  listen_start_port: number;
+  port_count: number;
+  nodes_per_group: number;
+  strategy: string;
+  region_filter: string;
+  node_count: number;
+  node_summary: string;
+  nodes: ProxySubscriptionNodePreview[];
+  preview_nodes: ProxySubscriptionNodePreview[];
+  last_refresh_at: string;
+  last_error: string;
+  created_at: string;
+  updated_at: string;
+};
+type ProxyRuntimeStatus = {
+  ok: boolean;
+  running: boolean;
+  pid: number | null;
+  message: string;
+  enabled_node_count: number;
+  supported_node_count: number;
+  listen_ports: number[];
+  config_path: string;
+  binary_path: string;
+  missing_binary: boolean;
+  last_error: string;
+  updated_at: string;
+};
+type LogRow = {
+  id: number;
+  created_at: string;
+  level: string;
+  event_type: string;
+  message: string;
+  details: string;
+};
+type RiskRow = {
+  key: string;
+  name: string;
+  hour: number;
+  day: number;
+  dm_interval_seconds: number;
+  join_day: number;
+  gmsg_hour: number;
+  gmsg_day: number;
+  cross_group_message_interval_seconds: number;
+  passive_reply_unlimited: boolean | number;
+  note: string;
+  color: string;
+};
+type KnowledgeBase = {
+  id: number;
+  name: string;
+  content: string;
+  is_default: boolean | number;
+  created_at: string;
+  updated_at: string;
+};
+type Settings = {
+  session_dir: string;
+  tdata_dir: string;
+  log_dir: string;
+  socks5_port_start: number;
+  socks5_port_end: number;
+  debug_mode: boolean;
+  ai_mode: string;
+  ai_provider: string;
+  ai_api_key: string;
+  ai_model_name: string;
+  ai_base_url: string;
+};
+type ProxyDraft = {
+  name: string;
+  proxy_type: "socks5" | "mtproto";
+  proxy_host: string;
+  proxy_port: string;
+  username: string;
+  password: string;
+  secret: string;
+};
 type ProxySubscriptionDraft = { name: string; subscription_url: string };
-type AccountDraft = { phone: string; display_name: string; group_id: string; api_profile_id: string; proxy_source: "inherit" | "manual" | "subscription"; proxy_id: string; session_path: string };
-type LoginAccountDraft = AccountDraft & { code: string; password: string; login_id: string; authorized: boolean; password_required: boolean; loading: boolean; message: string };
-type RiskDraft = { name: string; hour: string; day: string; dm_interval_seconds: string; join_day: string; gmsg_hour: string; gmsg_day: string; cross_group_message_interval_seconds: string; passive_reply_unlimited: boolean; note: string; color: string };
-type KnowledgeBaseDraft = { name: string; content: string; is_default: boolean };
-type ApiProfile = { id: number; name: string; api_id: string; api_hash: string; device_model: string; system_version: string; app_version: string; lang_code: string; system_lang_code: string; lang_pack: string; description: string; is_default: boolean | number };
+type AccountDraft = {
+  phone: string;
+  display_name: string;
+  group_id: string;
+  api_profile_id: string;
+  proxy_source: "inherit" | "manual" | "subscription";
+  proxy_id: string;
+  session_path: string;
+};
+type LoginAccountDraft = AccountDraft & {
+  code: string;
+  password: string;
+  login_id: string;
+  authorized: boolean;
+  password_required: boolean;
+  resend_cooldown_seconds: number;
+  loading: boolean;
+  message: string;
+};
+type RiskDraft = {
+  name: string;
+  hour: string;
+  day: string;
+  dm_interval_seconds: string;
+  join_day: string;
+  gmsg_hour: string;
+  gmsg_day: string;
+  cross_group_message_interval_seconds: string;
+  passive_reply_unlimited: boolean;
+  note: string;
+  color: string;
+};
+type KnowledgeBaseDraft = {
+  name: string;
+  content: string;
+  is_default: boolean;
+};
+type ApiProfile = {
+  id: number;
+  name: string;
+  api_id: string;
+  api_hash: string;
+  device_model: string;
+  system_version: string;
+  app_version: string;
+  lang_code: string;
+  system_lang_code: string;
+  lang_pack: string;
+  description: string;
+  is_default: boolean | number;
+};
 type ApiProfileDraft = Omit<ApiProfile, "id">;
 type TaskGroupDraft = {
   group_link: string;
@@ -105,6 +416,7 @@ type TaskDraft = {
   group_links: string[];
   account_ids: number[];
   group_message_config?: Record<string, unknown>;
+  asset_group_message_config?: Record<string, unknown>;
   active_user_collect_config?: Record<string, unknown>;
   // 批量邀请任务相关字段
   contact_list?: string[];
@@ -149,6 +461,12 @@ type TaskRow = TaskDraft & {
   pending_count?: number;
   skipped_count?: number;
   contact_count?: number;
+  partial_count?: number;
+  target_group_count?: number;
+  joined_account_count?: number;
+  target_account_count?: number;
+  target_accounts_per_group?: number;
+  targets?: Array<Record<string, unknown>>;
   preparing_accounts?: number;
   working_accounts?: number;
   cooling_accounts?: number;
@@ -185,32 +503,152 @@ type BulkInviteCardStats = {
   other: number;
   percent: number;
 };
-type TaskConversation = { id: number; task_id: number; task_name: string; target_display_name: string; status: string; reason: string; updated_at: string; hit_keyword: string; source_group_link: string; source_group_name?: string; reply_mode: string; notifications_enabled: boolean; account_id?: number | null; account_phone?: string; account_display_name?: string; verification_type?: string; group_link?: string };
-type ForwardRecord = { id: number; task_id: number; task_name: string; group_name: string; group_link: string; keyword: string; target_name: string; status: string; error_message: string; updated_at: string };
-type TaskMessage = { id: number; conversation_id: number; role: string; text: string; created_at: string; verification_buttons?: string };
-type VerificationButton = { text?: string; type?: string; url?: string; action_hint?: string };
-type AppUpdate = { version: string; downloadAndInstall: (onEvent?: (event: { event: string; data?: { contentLength?: number; chunkLength?: number } }) => void) => Promise<void> };
-type UpdateNotice = { status: "hidden" | "available" | "downloading" | "installing"; version?: string; progress?: number };
+type TaskConversation = {
+  id: number;
+  task_id: number;
+  task_name: string;
+  target_display_name: string;
+  status: string;
+  reason: string;
+  updated_at: string;
+  hit_keyword: string;
+  source_group_link: string;
+  source_group_name?: string;
+  reply_mode: string;
+  notifications_enabled: boolean;
+  account_id?: number | null;
+  account_phone?: string;
+  account_display_name?: string;
+  verification_type?: string;
+  group_link?: string;
+};
+type ForwardRecord = {
+  id: number;
+  task_id: number;
+  task_name: string;
+  group_name: string;
+  group_link: string;
+  keyword: string;
+  target_name: string;
+  status: string;
+  error_message: string;
+  updated_at: string;
+};
+type TaskMessage = {
+  id: number;
+  conversation_id: number;
+  role: string;
+  text: string;
+  created_at: string;
+  verification_buttons?: string;
+  verification_media?: string;
+};
+type VerificationMedia = {
+  type?: string;
+  mime?: string;
+  size?: number;
+  data_url?: string;
+  skipped?: boolean;
+  reason?: string;
+};
+type ChatImageDraft = {
+  name: string;
+  mime: string;
+  dataUrl: string;
+};
+type VerificationButton = {
+  text?: string;
+  type?: string;
+  url?: string;
+  action_hint?: string;
+};
+type AppUpdate = {
+  version: string;
+  downloadAndInstall: (
+    onEvent?: (event: {
+      event: string;
+      data?: { contentLength?: number; chunkLength?: number };
+    }) => void,
+  ) => Promise<void>;
+};
+type UpdateNotice = {
+  status: "hidden" | "available" | "downloading" | "installing";
+  version?: string;
+  progress?: number;
+};
 
-const AI_PROVIDER_DEFAULTS: Record<string, { label: string; baseUrl: string; model: string }> = {
-  openai: { label: "OpenAI", baseUrl: "https://api.openai.com/v1", model: "gpt-4.1-mini" },
-  deepseek: { label: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat" },
-  openrouter: { label: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", model: "openai/gpt-4.1-mini" },
-  kimi: { label: "Kimi", baseUrl: "https://api.moonshot.cn/v1", model: "moonshot-v1-8k" },
-  qwen: { label: "通义千问", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus" },
-  doubao: { label: "豆包", baseUrl: "https://ark.cn-beijing.volces.com/api/v3", model: "doubao-1-5-lite-32k-250115" },
-  zhipu: { label: "智谱 AI", baseUrl: "https://open.bigmodel.cn/api/paas/v4", model: "glm-4-flash" },
-  gemini: { label: "Gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta", model: "gemini-1.5-flash" },
+const AI_PROVIDER_DEFAULTS: Record<
+  string,
+  { label: string; baseUrl: string; model: string }
+> = {
+  openai: {
+    label: "OpenAI",
+    baseUrl: "https://api.openai.com/v1",
+    model: "gpt-4.1-mini",
+  },
+  deepseek: {
+    label: "DeepSeek",
+    baseUrl: "https://api.deepseek.com/v1",
+    model: "deepseek-chat",
+  },
+  openrouter: {
+    label: "OpenRouter",
+    baseUrl: "https://openrouter.ai/api/v1",
+    model: "openai/gpt-4.1-mini",
+  },
+  kimi: {
+    label: "Kimi",
+    baseUrl: "https://api.moonshot.cn/v1",
+    model: "moonshot-v1-8k",
+  },
+  qwen: {
+    label: "通义千问",
+    baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    model: "qwen-plus",
+  },
+  doubao: {
+    label: "豆包",
+    baseUrl: "https://ark.cn-beijing.volces.com/api/v3",
+    model: "doubao-1-5-lite-32k-250115",
+  },
+  zhipu: {
+    label: "智谱 AI",
+    baseUrl: "https://open.bigmodel.cn/api/paas/v4",
+    model: "glm-4-flash",
+  },
+  gemini: {
+    label: "Gemini",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    model: "gemini-1.5-flash",
+  },
 };
 
 declare global {
   interface Window {
     __TAURI_INTERNALS__?: unknown;
-    pywebview?: { api?: { minimize?: () => void; toggle_maximize?: () => void; close?: () => void; choose_session?: () => Promise<string | null>; choose_directory?: () => Promise<string | null>; save_json_file?: (filename: string, content: string) => Promise<boolean> } };
+    pywebview?: {
+      api?: {
+        minimize?: () => void;
+        toggle_maximize?: () => void;
+        close?: () => void;
+        choose_session?: () => Promise<string | null>;
+        choose_directory?: () => Promise<string | null>;
+        save_json_file?: (
+          filename: string,
+          content: string,
+        ) => Promise<boolean>;
+        save_text_file?: (
+          filename: string,
+          content: string,
+        ) => Promise<boolean>;
+      };
+    };
   }
 }
 
-const API_BASE = new URLSearchParams(window.location.search).get("api_base") || "http://127.0.0.1:8765";
+const API_BASE =
+  new URLSearchParams(window.location.search).get("api_base") ||
+  "http://127.0.0.1:8765";
 const APP_VERSION = packageJson.version;
 const AVATAR_UPLOAD_SIZE = 512;
 const AVATAR_UPLOAD_QUALITY = 0.82;
@@ -221,10 +659,16 @@ async function startWindowDrag() {
   await getCurrentWindow().startDragging();
 }
 
-const TITLE_BAR_INTERACTIVE_SELECTOR = "button, a, input, textarea, select, [role='button'], [role='tab'], [role='menuitem'], [contenteditable='true'], [data-window-no-drag='true']";
+const TITLE_BAR_INTERACTIVE_SELECTOR =
+  "button, a, input, textarea, select, [role='button'], [role='tab'], [role='menuitem'], [contenteditable='true'], [data-window-no-drag='true']";
 
 function isInteractiveTitleBarTarget(target: EventTarget | null) {
-  const element = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+  const element =
+    target instanceof Element
+      ? target
+      : target instanceof Node
+        ? target.parentElement
+        : null;
   return Boolean(element?.closest(TITLE_BAR_INTERACTIVE_SELECTOR));
 }
 
@@ -280,15 +724,15 @@ async function closeWindow() {
   window.pywebview?.api?.close?.();
 }
 
-const PAGES: Array<{ key: PageKey; label: string; description: string }> = [
-  { key: "tasks", label: "控制台", description: "批量监听、引流与执行状态总览" },
-  { key: "customers", label: "客户库", description: "潜在客户资产池、标签与跟进状态" },
-  { key: "accounts", label: "账号库", description: "Telegram 账号资产与会话状态" },
-  { key: "groups", label: "群/频道库", description: "群与频道资源池、分类与可用性" },
-  { key: "proxies", label: "代理", description: "代理池、连通性与绑定关系" },
-  { key: "knowledge", label: "知识库", description: "AI续聊产品资料与营销话术库" },
-  { key: "logs", label: "日志", description: "运行日志与系统事件追踪" },
-  { key: "settings", label: "系统配置", description: "授权、系统参数、AI配置与风控模板" },
+const PAGES: Array<{ key: PageKey; labelKey: string }> = [
+  { key: "tasks", labelKey: "nav.tasks" },
+  { key: "customers", labelKey: "nav.customers" },
+  { key: "accounts", labelKey: "nav.accounts" },
+  { key: "groups", labelKey: "nav.groups" },
+  { key: "proxies", labelKey: "nav.proxies" },
+  { key: "knowledge", labelKey: "nav.knowledge" },
+  { key: "logs", labelKey: "nav.logs" },
+  { key: "settings", labelKey: "nav.settings" },
 ];
 
 const EMPTY_TASK_DRAFT: TaskDraft = {
@@ -322,11 +766,21 @@ const EMPTY_TASK_DRAFT: TaskDraft = {
 };
 
 function normalizeTaskGroupLink(value: string) {
-  return value.trim().toLowerCase().replace(/^https?:\/\//i, "").replace(/^(?:t\.me|telegram\.me)\//i, "").replace(/^@/, "").replace(/^\//, "").replace(/\/$/, "");
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//i, "")
+    .replace(/^(?:t\.me|telegram\.me)\//i, "")
+    .replace(/^@/, "")
+    .replace(/^\//, "")
+    .replace(/\/$/, "");
 }
 
 function splitTaskKeywords(value: string) {
-  return value.split(/[\n,，]+/).map((item) => item.trim()).filter(Boolean);
+  return value
+    .split(/[\n,，]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
 }
 
 function availabilityFromSendPermission(status?: string) {
@@ -336,36 +790,119 @@ function availabilityFromSendPermission(status?: string) {
   return "accessible";
 }
 
-function formatGroupPermissionSuffix(status?: string, slowModeSeconds?: number) {
-  if (status === "can_send") return slowModeSeconds ? ` · 可发言，慢速 ${slowModeSeconds}s` : " · 可发言";
-  if (status === "muted") return " · 禁言";
-  if (status === "read_only") return " · 只读";
+function formatGroupPermissionSuffix(
+  status?: string,
+  slowModeSeconds?: number,
+  t?: (key: string, params?: Record<string, string | number>) => string,
+) {
+  if (!t) return "";
+  if (status === "can_send")
+    return slowModeSeconds
+      ? t("groups.permissionCanSendSlow", { seconds: slowModeSeconds })
+      : t("groups.permissionCanSend");
+  if (status === "muted") return t("groups.permissionMuted");
+  if (status === "read_only") return t("groups.permissionReadOnly");
   return "";
 }
 
 function sortTaskAccountIds(availableAccounts: Account[], ids: number[]) {
-  const order = new Map(availableAccounts.map((account, index) => [account.id, index]));
-  return Array.from(new Set(ids)).filter((id) => availableAccounts.some((account) => account.id === id)).sort((left, right) => (order.get(left) ?? Number.MAX_SAFE_INTEGER) - (order.get(right) ?? Number.MAX_SAFE_INTEGER));
+  const order = new Map(
+    availableAccounts.map((account, index) => [account.id, index]),
+  );
+  return Array.from(new Set(ids))
+    .filter((id) => availableAccounts.some((account) => account.id === id))
+    .sort(
+      (left, right) =>
+        (order.get(left) ?? Number.MAX_SAFE_INTEGER) -
+        (order.get(right) ?? Number.MAX_SAFE_INTEGER),
+    );
 }
 
-function rebalanceTaskGroups(taskGroups: TaskGroupDraft[], accountIds: number[], availableAccounts: Account[]) {
+function rebalanceTaskGroups(
+  taskGroups: TaskGroupDraft[],
+  accountIds: number[],
+  availableAccounts: Account[],
+) {
   const sortedAccountIds = sortTaskAccountIds(availableAccounts, accountIds);
   return taskGroups.map((group, index) => ({
     ...group,
-    account_ids: sortedAccountIds.length > 0 ? [sortedAccountIds[index % sortedAccountIds.length]] : [],
+    account_ids:
+      sortedAccountIds.length > 0
+        ? [sortedAccountIds[index % sortedAccountIds.length]]
+        : [],
   }));
 }
 
-const EMPTY_ACCOUNT_DRAFT: AccountDraft = { phone: "", display_name: "", group_id: "", api_profile_id: "", proxy_source: "inherit", proxy_id: "", session_path: "" };
-const EMPTY_ACCOUNT_PROFILE_DRAFT: AccountProfileDraft = { full_name: "", username: "", bio: "", avatar_url: "", avatarFile: null, avatarPreviewUrl: "", avatarDataUrl: "" };
-const EMPTY_LOGIN_ACCOUNT_DRAFT: LoginAccountDraft = { ...EMPTY_ACCOUNT_DRAFT, code: "", password: "", login_id: "", authorized: false, password_required: false, loading: false, message: "" };
-const EMPTY_PROXY_DRAFT: ProxyDraft = { name: "", proxy_type: "socks5", proxy_host: "", proxy_port: "", username: "", password: "", secret: "" };
-const EMPTY_PROXY_SUBSCRIPTION_DRAFT: ProxySubscriptionDraft = { name: "", subscription_url: "" };
-const EMPTY_RISK_DRAFT: RiskDraft = { name: "", hour: "0", day: "0", dm_interval_seconds: "0", join_day: "0", gmsg_hour: "0", gmsg_day: "0", cross_group_message_interval_seconds: "0", passive_reply_unlimited: false, note: "", color: "#0F6CBD" };
-const EMPTY_KNOWLEDGE_BASE_DRAFT: KnowledgeBaseDraft = { name: "", content: "", is_default: false };
+const EMPTY_ACCOUNT_DRAFT: AccountDraft = {
+  phone: "",
+  display_name: "",
+  group_id: "",
+  api_profile_id: "",
+  proxy_source: "inherit",
+  proxy_id: "",
+  session_path: "",
+};
+const EMPTY_ACCOUNT_PROFILE_DRAFT: AccountProfileDraft = {
+  full_name: "",
+  username: "",
+  bio: "",
+  avatar_url: "",
+  avatarFile: null,
+  avatarPreviewUrl: "",
+  avatarDataUrl: "",
+};
+const EMPTY_LOGIN_ACCOUNT_DRAFT: LoginAccountDraft = {
+  ...EMPTY_ACCOUNT_DRAFT,
+  code: "",
+  password: "",
+  login_id: "",
+  authorized: false,
+  password_required: false,
+  resend_cooldown_seconds: 0,
+  loading: false,
+  message: "",
+};
+const EMPTY_PROXY_DRAFT: ProxyDraft = {
+  name: "",
+  proxy_type: "socks5",
+  proxy_host: "",
+  proxy_port: "",
+  username: "",
+  password: "",
+  secret: "",
+};
+const EMPTY_PROXY_SUBSCRIPTION_DRAFT: ProxySubscriptionDraft = {
+  name: "",
+  subscription_url: "",
+};
+const EMPTY_RISK_DRAFT: RiskDraft = {
+  name: "",
+  hour: "0",
+  day: "0",
+  dm_interval_seconds: "0",
+  join_day: "0",
+  gmsg_hour: "0",
+  gmsg_day: "0",
+  cross_group_message_interval_seconds: "0",
+  passive_reply_unlimited: false,
+  note: "",
+  color: "#0F6CBD",
+};
+const EMPTY_KNOWLEDGE_BASE_DRAFT: KnowledgeBaseDraft = {
+  name: "",
+  content: "",
+  is_default: false,
+};
 
 export function App() {
-  type FeedbackState = { tone: "success" | "error"; text: string; sticky?: boolean };
+  type FeedbackState = {
+    tone: "success" | "error";
+    text: string;
+    sticky?: boolean;
+  };
+  const { language, setLanguage, t } = useI18n();
+  const [settingsLanguageDraft, setSettingsLanguageDraft] =
+    useState<AppLanguage>(language);
   const [activePage, setActivePage] = useState<PageKey>("tasks");
   const [health, setHealth] = useState<Health | null>(null);
   const [summary, setSummary] = useState<Summary | null>(null);
@@ -381,56 +918,136 @@ export function App() {
   const [groupDeleteDialogOpen, setGroupDeleteDialogOpen] = useState(false);
   const [editingAccountId, setEditingAccountId] = useState<number | null>(null);
   const [editingGroupId, setEditingGroupId] = useState<number | null>(null);
-  const [deletingAccountId, setDeletingAccountId] = useState<number | null>(null);
+  const [deletingAccountId, setDeletingAccountId] = useState<number | null>(
+    null,
+  );
   const [deletingGroupId, setDeletingGroupId] = useState<number | null>(null);
   const [proxyDialogOpen, setProxyDialogOpen] = useState(false);
   const [proxyBulkDialogOpen, setProxyBulkDialogOpen] = useState(false);
   const [proxyDeleteDialogOpen, setProxyDeleteDialogOpen] = useState(false);
-  const [proxySubscriptionDialogOpen, setProxySubscriptionDialogOpen] = useState(false);
+  const [proxySubscriptionDialogOpen, setProxySubscriptionDialogOpen] =
+    useState(false);
   const [taskDialogOpen, setTaskDialogOpen] = useState(false);
-  const [groupMessageTaskDialogOpen, setGroupMessageTaskDialogOpen] = useState(false);
-  const [bulkInviteTaskDialogOpen, setBulkInviteTaskDialogOpen] = useState(false);
-  const [accountNurtureTaskDialogOpen, setAccountNurtureTaskDialogOpen] = useState(false);
+  const [groupMessageTaskDialogOpen, setGroupMessageTaskDialogOpen] =
+    useState(false);
+  const [assetGroupMessageTaskDialogOpen, setAssetGroupMessageTaskDialogOpen] =
+    useState(false);
+  const [bulkInviteTaskDialogOpen, setBulkInviteTaskDialogOpen] =
+    useState(false);
+  const [bulkJoinGroupsTaskDialogOpen, setBulkJoinGroupsTaskDialogOpen] =
+    useState(false);
+  const [accountNurtureTaskDialogOpen, setAccountNurtureTaskDialogOpen] =
+    useState(false);
   const [riskDialogOpen, setRiskDialogOpen] = useState(false);
   const [riskDeleteDialogOpen, setRiskDeleteDialogOpen] = useState(false);
   const [apiDialogOpen, setApiDialogOpen] = useState(false);
   const [apiDeleteDialogOpen, setApiDeleteDialogOpen] = useState(false);
   const [knowledgeDialogOpen, setKnowledgeDialogOpen] = useState(false);
-  const [knowledgeDeleteDialogOpen, setKnowledgeDeleteDialogOpen] = useState(false);
+  const [knowledgeDeleteDialogOpen, setKnowledgeDeleteDialogOpen] =
+    useState(false);
   const [editingProxyId, setEditingProxyId] = useState<number | null>(null);
-  const [editingProxySubscriptionId, setEditingProxySubscriptionId] = useState<number | null>(null);
+  const [editingProxySubscriptionId, setEditingProxySubscriptionId] = useState<
+    number | null
+  >(null);
   const [editingTaskId, setEditingTaskId] = useState<number | null>(null);
   const [editingRiskKey, setEditingRiskKey] = useState<string | null>(null);
-  const [editingApiProfileId, setEditingApiProfileId] = useState<number | null>(null);
-  const [editingKnowledgeBaseId, setEditingKnowledgeBaseId] = useState<number | null>(null);
+  const [editingApiProfileId, setEditingApiProfileId] = useState<number | null>(
+    null,
+  );
+  const [editingKnowledgeBaseId, setEditingKnowledgeBaseId] = useState<
+    number | null
+  >(null);
   const [deletingProxyId, setDeletingProxyId] = useState<number | null>(null);
-  const [deletingProxySubscriptionId, setDeletingProxySubscriptionId] = useState<number | null>(null);
+  const [deletingProxySubscriptionId, setDeletingProxySubscriptionId] =
+    useState<number | null>(null);
   const [deletingRiskKey, setDeletingRiskKey] = useState<string | null>(null);
-  const [deletingApiProfileId, setDeletingApiProfileId] = useState<number | null>(null);
-  const [deletingKnowledgeBaseId, setDeletingKnowledgeBaseId] = useState<number | null>(null);
-  const [groupDraft, setGroupDraft] = useState<GroupDraft>({ name: "", description: "", api_profile_id: "", default_proxy_source: "inherit", default_proxy_id: "", risk_policy: "trusted" });
-  const [accountDraft, setAccountDraft] = useState<AccountDraft>(EMPTY_ACCOUNT_DRAFT);
-  const [loginAccountDraft, setLoginAccountDraft] = useState<LoginAccountDraft>(EMPTY_LOGIN_ACCOUNT_DRAFT);
+  const [deletingApiProfileId, setDeletingApiProfileId] = useState<
+    number | null
+  >(null);
+  const [deletingKnowledgeBaseId, setDeletingKnowledgeBaseId] = useState<
+    number | null
+  >(null);
+  const [groupDraft, setGroupDraft] = useState<GroupDraft>({
+    name: "",
+    description: "",
+    api_profile_id: "",
+    default_proxy_source: "inherit",
+    default_proxy_id: "",
+    risk_policy: "trusted",
+  });
+  const [accountDraft, setAccountDraft] =
+    useState<AccountDraft>(EMPTY_ACCOUNT_DRAFT);
+  const [loginAccountDraft, setLoginAccountDraft] = useState<LoginAccountDraft>(
+    EMPTY_LOGIN_ACCOUNT_DRAFT,
+  );
+
+  useEffect(() => {
+    if (!loginAccountDialogOpen || loginAccountDraft.resend_cooldown_seconds <= 0)
+      return;
+    const timer = window.setInterval(() => {
+      setLoginAccountDraft((current) => ({
+        ...current,
+        resend_cooldown_seconds: Math.max(
+          0,
+          current.resend_cooldown_seconds - 1,
+        ),
+      }));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [loginAccountDialogOpen, loginAccountDraft.resend_cooldown_seconds]);
+
   const [proxyDraft, setProxyDraft] = useState<ProxyDraft>(EMPTY_PROXY_DRAFT);
-  const [proxySubscriptionDraft, setProxySubscriptionDraft] = useState<ProxySubscriptionDraft>(EMPTY_PROXY_SUBSCRIPTION_DRAFT);
+  const [proxySubscriptionDraft, setProxySubscriptionDraft] =
+    useState<ProxySubscriptionDraft>(EMPTY_PROXY_SUBSCRIPTION_DRAFT);
   const [proxyBulkText, setProxyBulkText] = useState("");
   const [riskDraft, setRiskDraft] = useState<RiskDraft>(EMPTY_RISK_DRAFT);
-  const [knowledgeDraft, setKnowledgeDraft] = useState<KnowledgeBaseDraft>(EMPTY_KNOWLEDGE_BASE_DRAFT);
-  const [apiDraft, setApiDraft] = useState<ApiProfileDraft>({ name: "", api_id: "", api_hash: "", device_model: "", system_version: "", app_version: "", lang_code: "", system_lang_code: "", lang_pack: "", description: "", is_default: false });
+  const [knowledgeDraft, setKnowledgeDraft] = useState<KnowledgeBaseDraft>(
+    EMPTY_KNOWLEDGE_BASE_DRAFT,
+  );
+  const [apiDraft, setApiDraft] = useState<ApiProfileDraft>({
+    name: "",
+    api_id: "",
+    api_hash: "",
+    device_model: "",
+    system_version: "",
+    app_version: "",
+    lang_code: "",
+    system_lang_code: "",
+    lang_pack: "",
+    description: "",
+    is_default: false,
+  });
   const [accountTotal, setAccountTotal] = useState(0);
-  const [selectedAccountIds, setSelectedAccountIds] = useState<Set<number>>(new Set());
-  const [selectedProxyIds, setSelectedProxyIds] = useState<Set<number>>(new Set());
+  const [selectedAccountIds, setSelectedAccountIds] = useState<Set<number>>(
+    new Set(),
+  );
+  const [selectedProxyIds, setSelectedProxyIds] = useState<Set<number>>(
+    new Set(),
+  );
   const [accountsLoading, setAccountsLoading] = useState(false);
   const [accountsImporting, setAccountsImporting] = useState(false);
   const [accountsError, setAccountsError] = useState("");
   const [accountsMessage, setAccountsMessage] = useState("");
   const [proxies, setProxies] = useState<ProxyRow[]>([]);
-  const [proxySubscriptions, setProxySubscriptions] = useState<ProxySubscriptionRow[]>([]);
-  const [proxyRuntimeStatus, setProxyRuntimeStatus] = useState<ProxyRuntimeStatus | null>(null);
+  const [proxySubscriptions, setProxySubscriptions] = useState<
+    ProxySubscriptionRow[]
+  >([]);
+  const [proxyRuntimeStatus, setProxyRuntimeStatus] =
+    useState<ProxyRuntimeStatus | null>(null);
   const [tasks, setTasks] = useState<TaskRow[]>([]);
-  const [taskConversations, setTaskConversations] = useState<TaskConversation[]>([]);
+  const [taskConversations, setTaskConversations] = useState<
+    TaskConversation[]
+  >([]);
   const [forwardRecords, setForwardRecords] = useState<ForwardRecord[]>([]);
-  const [tgResources, setTgResources] = useState<Array<{ id: number; link: string; display_link: string; title: string; kind: string }>>([]);
+  const [tgResources, setTgResources] = useState<
+    Array<{
+      id: number;
+      link: string;
+      display_link: string;
+      title: string;
+      kind: string;
+    }>
+  >([]);
   const [logs, setLogs] = useState<LogRow[]>([]);
   const [riskTemplates, setRiskTemplates] = useState<RiskRow[]>([]);
   const [knowledgeBases, setKnowledgeBases] = useState<KnowledgeBase[]>([]);
@@ -442,36 +1059,96 @@ export function App() {
   const [taskSaving, setTaskSaving] = useState(false);
   const [taskStarting, setTaskStarting] = useState(false);
   const [taskStatusChanging, setTaskStatusChanging] = useState(false);
-  const [activeUserCollectTaskDialogOpen, setActiveUserCollectTaskDialogOpen] = useState(false);
-  const [activeUserCollectTaskSaving, setActiveUserCollectTaskSaving] = useState(false);
-  const [activeUserCollectTaskStarting, setActiveUserCollectTaskStarting] = useState(false);
-  const [activeUserCollectTaskStatusChanging, setActiveUserCollectTaskStatusChanging] = useState(false);
-  const [editingActiveUserCollectTask, setEditingActiveUserCollectTask] = useState<TaskRow | null>(null);
+  const [activeUserCollectTaskDialogOpen, setActiveUserCollectTaskDialogOpen] =
+    useState(false);
+  const [activeUserCollectTaskSaving, setActiveUserCollectTaskSaving] =
+    useState(false);
+  const [activeUserCollectTaskStarting, setActiveUserCollectTaskStarting] =
+    useState(false);
+  const [
+    activeUserCollectTaskStatusChanging,
+    setActiveUserCollectTaskStatusChanging,
+  ] = useState(false);
+  const [editingActiveUserCollectTask, setEditingActiveUserCollectTask] =
+    useState<TaskRow | null>(null);
   const [groupMessageTaskSaving, setGroupMessageTaskSaving] = useState(false);
-  const [groupMessageTaskStarting, setGroupMessageTaskStarting] = useState(false);
-  const [groupMessageTaskStatusChanging, setGroupMessageTaskStatusChanging] = useState(false);
-  const [editingGroupMessageTask, setEditingGroupMessageTask] = useState<TaskRow | null>(null);
-  const [groupMessageRecords, setGroupMessageRecords] = useState<GroupMessageRecord[]>([]);
+  const [groupMessageTaskStarting, setGroupMessageTaskStarting] =
+    useState(false);
+  const [groupMessageTaskStatusChanging, setGroupMessageTaskStatusChanging] =
+    useState(false);
+  const [editingGroupMessageTask, setEditingGroupMessageTask] =
+    useState<TaskRow | null>(null);
+  const [assetGroupMessageTaskSaving, setAssetGroupMessageTaskSaving] = useState(false);
+  const [assetGroupMessageTaskStarting, setAssetGroupMessageTaskStarting] = useState(false);
+  const [assetGroupMessageTaskStatusChanging, setAssetGroupMessageTaskStatusChanging] = useState(false);
+  const [editingAssetGroupMessageTask, setEditingAssetGroupMessageTask] = useState<TaskRow | null>(null);
+  const [groupMessageRecords, setGroupMessageRecords] = useState<
+    GroupMessageRecord[]
+  >([]);
   const [bulkInviteTaskSaving, setBulkInviteTaskSaving] = useState(false);
   const [bulkInviteTaskStarting, setBulkInviteTaskStarting] = useState(false);
-  const [bulkInviteTaskStatusChanging, setBulkInviteTaskStatusChanging] = useState(false);
-  const [editingBulkInviteTask, setEditingBulkInviteTask] = useState<TaskRow | null>(null);
-  const [bulkInviteWarmupDialog, setBulkInviteWarmupDialog] = useState<BulkInviteWarmupDialogState>({ open: false, mode: "warmup", taskName: "", errorMessage: "", invalidProxyAccounts: 0, totalAccounts: 0, reasonCounts: {} });
-  const bulkInviteWarmupResolverRef = useRef<((choice: BulkInviteWarmupChoice) => void) | null>(null);
-  const [accountNurtureTaskSaving, setAccountNurtureTaskSaving] = useState(false);
-  const [accountNurtureTaskStarting, setAccountNurtureTaskStarting] = useState(false);
-  const [accountNurtureTaskStatusChanging, setAccountNurtureTaskStatusChanging] = useState(false);
-  const [editingAccountNurtureTask, setEditingAccountNurtureTask] = useState<TaskRow | null>(null);
-  const [refreshingTaskGroupIndex, setRefreshingTaskGroupIndex] = useState<number | null>(null);
+  const [bulkInviteTaskStatusChanging, setBulkInviteTaskStatusChanging] =
+    useState(false);
+  const [editingBulkInviteTask, setEditingBulkInviteTask] =
+    useState<TaskRow | null>(null);
+  const [bulkJoinGroupsTaskSaving, setBulkJoinGroupsTaskSaving] = useState(false);
+  const [bulkJoinGroupsTaskStarting, setBulkJoinGroupsTaskStarting] = useState(false);
+  const [bulkJoinGroupsTaskStatusChanging, setBulkJoinGroupsTaskStatusChanging] = useState(false);
+  const [editingBulkJoinGroupsTask, setEditingBulkJoinGroupsTask] = useState<TaskRow | null>(null);
+  const [bulkInviteWarmupDialog, setBulkInviteWarmupDialog] =
+    useState<BulkInviteWarmupDialogState>({
+      open: false,
+      mode: "warmup",
+      taskName: "",
+      errorMessage: "",
+      invalidProxyAccounts: 0,
+      totalAccounts: 0,
+      reasonCounts: {},
+    });
+  const bulkInviteWarmupResolverRef = useRef<
+    ((choice: BulkInviteWarmupChoice) => void) | null
+  >(null);
+  const [accountNurtureTaskSaving, setAccountNurtureTaskSaving] =
+    useState(false);
+  const [accountNurtureTaskStarting, setAccountNurtureTaskStarting] =
+    useState(false);
+  const [
+    accountNurtureTaskStatusChanging,
+    setAccountNurtureTaskStatusChanging,
+  ] = useState(false);
+  const [editingAccountNurtureTask, setEditingAccountNurtureTask] =
+    useState<TaskRow | null>(null);
+  const [refreshingTaskGroupIndex, setRefreshingTaskGroupIndex] = useState<
+    number | null
+  >(null);
   const [taskPreviewOpen, setTaskPreviewOpen] = useState(false);
   const [taskPreviewLoading, setTaskPreviewLoading] = useState(false);
   const [taskPreviewItems, setTaskPreviewItems] = useState<string[]>([]);
   const [taskPreviewError, setTaskPreviewError] = useState("");
-  const [sessionImportDraft, setSessionImportDraft] = useState({ directory: "", group_id: "", api_profile_id: "", proxy_source: "inherit" as "inherit" | "manual" | "subscription", proxy_id: "" });
+  const [sessionImportDraft, setSessionImportDraft] = useState({
+    directory: "",
+    group_id: "",
+    api_profile_id: "",
+    proxy_source: "inherit" as "inherit" | "manual" | "subscription",
+    proxy_id: "",
+    harden_after_import: false,
+  });
   const [feedback, setFeedback] = useState<FeedbackState | null>(null);
   const [error, setError] = useState("");
   const pendingUpdateRef = useRef<AppUpdate | null>(null);
-  const [updateNotice, setUpdateNotice] = useState<UpdateNotice>({ status: "hidden" });
+  const [updateNotice, setUpdateNotice] = useState<UpdateNotice>({
+    status: "hidden",
+  });
+
+  useEffect(() => {
+    const appName = t("app.name");
+    document.title = appName;
+    if (window.__TAURI_INTERNALS__) {
+      void import("@tauri-apps/api/window")
+        .then(({ getCurrentWindow }) => getCurrentWindow().setTitle(appName))
+        .catch(() => undefined);
+    }
+  }, [t]);
 
   useEffect(() => {
     if (!feedback) return;
@@ -491,18 +1168,41 @@ export function App() {
   function closeBulkInviteWarmupDialog(choice: BulkInviteWarmupChoice) {
     const resolver = bulkInviteWarmupResolverRef.current;
     bulkInviteWarmupResolverRef.current = null;
-    setBulkInviteWarmupDialog({ open: false, mode: "warmup", taskName: "", errorMessage: "", invalidProxyAccounts: 0, totalAccounts: 0, reasonCounts: {} });
+    setBulkInviteWarmupDialog({
+      open: false,
+      mode: "warmup",
+      taskName: "",
+      errorMessage: "",
+      invalidProxyAccounts: 0,
+      totalAccounts: 0,
+      reasonCounts: {},
+    });
     resolver?.(choice);
   }
 
   function askBulkInviteWarmup(taskName: string, errorMessage = "") {
     return new Promise<BulkInviteWarmupChoice>((resolve) => {
       bulkInviteWarmupResolverRef.current = resolve;
-      setBulkInviteWarmupDialog({ open: true, mode: "warmup", taskName, errorMessage, invalidProxyAccounts: 0, totalAccounts: 0, reasonCounts: {} });
+      setBulkInviteWarmupDialog({
+        open: true,
+        mode: "warmup",
+        taskName,
+        errorMessage,
+        invalidProxyAccounts: 0,
+        totalAccounts: 0,
+        reasonCounts: {},
+      });
     });
   }
 
-  function askBulkInviteProxyPreflight(taskName: string, result: { total_accounts?: number; invalid_proxy_accounts?: number; reason_counts?: Record<string, number> }) {
+  function askBulkInviteProxyPreflight(
+    taskName: string,
+    result: {
+      total_accounts?: number;
+      invalid_proxy_accounts?: number;
+      reason_counts?: Record<string, number>;
+    },
+  ) {
     return new Promise<BulkInviteWarmupChoice>((resolve) => {
       bulkInviteWarmupResolverRef.current = resolve;
       setBulkInviteWarmupDialog({
@@ -517,52 +1217,108 @@ export function App() {
     });
   }
 
-  async function startBulkInviteTaskWithProxyWarmupPrompt(taskId: number, taskName = "批量邀请群/频道任务") {
-    const preflightResult = await requestJson<{ ok?: boolean; message?: string; total_accounts?: number; invalid_proxy_accounts?: number; has_invalid_proxy_accounts?: boolean; reason_counts?: Record<string, number> }>(`/api/tasks/${taskId}/proxy-preflight`, {
+  async function startBulkInviteTaskWithProxyWarmupPrompt(
+    taskId: number,
+    taskName = t("appFeedback.bulkInviteTaskName"),
+  ) {
+    const preflightResult = await requestJson<{
+      ok?: boolean;
+      message?: string;
+      total_accounts?: number;
+      invalid_proxy_accounts?: number;
+      has_invalid_proxy_accounts?: boolean;
+      reason_counts?: Record<string, number>;
+    }>(`/api/tasks/${taskId}/proxy-preflight`, {
       method: "GET",
     });
     if (preflightResult?.ok && preflightResult.has_invalid_proxy_accounts) {
-      const preflightChoice = await askBulkInviteProxyPreflight(taskName, preflightResult);
+      const preflightChoice = await askBulkInviteProxyPreflight(
+        taskName,
+        preflightResult,
+      );
       if (preflightChoice === "cancel") {
-        setFeedback({ tone: "error", text: "已取消启动批量邀请任务" });
+        setFeedback({
+          tone: "error",
+          text: t("appFeedback.bulkInviteStartCancelled"),
+        });
         return { ok: false, cancelled: true };
       }
     } else if (preflightResult && !preflightResult.ok) {
-      setFeedback({ tone: "error", text: preflightResult.message || "执行账号代理配置检查失败" });
+      setFeedback({
+        tone: "error",
+        text: preflightResult.message || t("appFeedback.proxyPreflightFailed"),
+      });
       return { ok: false };
     }
 
     let choice = await askBulkInviteWarmup(taskName);
     if (choice === "cancel") {
-      setFeedback({ tone: "error", text: "已取消启动批量邀请任务" });
+      setFeedback({
+        tone: "error",
+        text: t("appFeedback.bulkInviteStartCancelled"),
+      });
       return { ok: false, cancelled: true };
     }
     while (choice === "warmup") {
-      setFeedback({ tone: "success", text: "正在预热本任务绑定的代理节点，请稍候。", sticky: true });
-      const warmupResult = await requestJson<{ ok?: boolean; message?: string; tested?: number; skipped?: number }>(`/api/tasks/${taskId}/proxy-warmup`, {
+      setFeedback({
+        tone: "success",
+        text: t("appFeedback.proxyWarmupStarting"),
+        sticky: true,
+      });
+      const warmupResult = await requestJson<{
+        ok?: boolean;
+        message?: string;
+        tested?: number;
+        skipped?: number;
+      }>(`/api/tasks/${taskId}/proxy-warmup`, {
         method: "POST",
       });
       if (warmupResult?.ok) {
-        setFeedback({ tone: "success", text: `代理预热完成：测速 ${warmupResult.tested || 0} 个，跳过 ${warmupResult.skipped || 0} 个。正在启动任务...`, sticky: true });
+        setFeedback({
+          tone: "success",
+          text: t("appFeedback.proxyWarmupDone", {
+            tested: warmupResult.tested || 0,
+            skipped: warmupResult.skipped || 0,
+          }),
+          sticky: true,
+        });
         break;
       }
-      choice = await askBulkInviteWarmup(taskName, warmupResult?.message || "代理预热失败");
+      choice = await askBulkInviteWarmup(
+        taskName,
+        warmupResult?.message || t("appFeedback.proxyWarmupFailed"),
+      );
       if (choice === "cancel") {
-        setFeedback({ tone: "error", text: warmupResult?.message || "代理预热失败，已取消启动" });
+        setFeedback({
+          tone: "error",
+          text:
+            warmupResult?.message ||
+            t("appFeedback.proxyWarmupFailedCancelled"),
+        });
         return { ok: false, cancelled: true };
       }
     }
-    const startResult = await requestJson<{ ok?: boolean; license_blocked?: boolean; message?: string }>(`/api/tasks/${taskId}/status`, {
+    const startResult = await requestJson<{
+      ok?: boolean;
+      license_blocked?: boolean;
+      message?: string;
+    }>(`/api/tasks/${taskId}/status`, {
       method: "POST",
       body: JSON.stringify({ status: "running" }),
     });
     if (startResult?.license_blocked) {
-      setFeedback({ tone: "error", text: startResult.message || "当前套餐运行任务已达上限，升级 PRO 版可并行运行更多任务。" });
+      setFeedback({
+        tone: "error",
+        text: startResult.message || t("appFeedback.licenseRunningLimit"),
+      });
       await refreshTasks();
       return { ok: false, license_blocked: true };
     }
     if (!startResult?.ok) {
-      setFeedback({ tone: "error", text: startResult?.message || "批量邀请群/频道任务启动失败" });
+      setFeedback({
+        tone: "error",
+        text: startResult?.message || t("appFeedback.bulkInviteStartFailed"),
+      });
       await refreshTasks();
       return { ok: false };
     }
@@ -596,15 +1352,30 @@ export function App() {
       await stopUpdateTargets();
       let downloaded = 0;
       let contentLength = 0;
-      setUpdateNotice({ status: "downloading", version: update.version, progress: 0 });
+      setUpdateNotice({
+        status: "downloading",
+        version: update.version,
+        progress: 0,
+      });
       await update.downloadAndInstall((event) => {
         if (event.event === "Started") {
           contentLength = Number(event.data?.contentLength || 0);
-          setUpdateNotice({ status: "downloading", version: update.version, progress: 0 });
+          setUpdateNotice({
+            status: "downloading",
+            version: update.version,
+            progress: 0,
+          });
         } else if (event.event === "Progress") {
           downloaded += Number(event.data?.chunkLength || 0);
-          const progress = contentLength > 0 ? Math.min(99, Math.round((downloaded / contentLength) * 100)) : undefined;
-          setUpdateNotice({ status: "downloading", version: update.version, progress });
+          const progress =
+            contentLength > 0
+              ? Math.min(99, Math.round((downloaded / contentLength) * 100))
+              : undefined;
+          setUpdateNotice({
+            status: "downloading",
+            version: update.version,
+            progress,
+          });
         } else if (event.event === "Finished") {
           setUpdateNotice({ status: "installing", version: update.version });
         }
@@ -614,24 +1385,42 @@ export function App() {
       await relaunch();
     } catch (exc) {
       setUpdateNotice({ status: "available", version: update.version });
-      showFeedback("error", exc instanceof Error ? exc.message : "更新失败，请稍后重试");
+      showFeedback(
+        "error",
+        exc instanceof Error ? exc.message : t("appFeedback.updateFailed"),
+      );
     }
   }
 
-  function proxyStatusFeedbackText(result: { ok?: boolean; running?: boolean; message?: string; last_error?: string }, fallback: string) {
+  function proxyStatusFeedbackText(
+    result: {
+      ok?: boolean;
+      running?: boolean;
+      message?: string;
+      last_error?: string;
+    },
+    fallback: string,
+  ) {
     if (result.ok) return result.message || fallback;
-    return "代理核心异常，请查看日志";
+    return t("appFeedback.proxyRuntimeError");
   }
 
   useEffect(() => {
     let cancelled = false;
     async function loadStatus() {
       try {
-        const [healthResponse, summaryResponse, runtimeResponse] = await Promise.all([fetch(`${API_BASE}/health`), fetch(`${API_BASE}/api/summary`), fetch(`${API_BASE}/api/proxy-runtime/status`)]);
-        if (!healthResponse.ok || !summaryResponse.ok || !runtimeResponse.ok) throw new Error("Backend returned an error response");
+        const [healthResponse, summaryResponse, runtimeResponse] =
+          await Promise.all([
+            fetch(`${API_BASE}/health`),
+            fetch(`${API_BASE}/api/summary`),
+            fetch(`${API_BASE}/api/proxy-runtime/status`),
+          ]);
+        if (!healthResponse.ok || !summaryResponse.ok || !runtimeResponse.ok)
+          throw new Error("Backend returned an error response");
         const nextHealth = (await healthResponse.json()) as Health;
         const nextSummary = (await summaryResponse.json()) as Summary;
-        const nextRuntime = (await runtimeResponse.json()) as ProxyRuntimeStatus;
+        const nextRuntime =
+          (await runtimeResponse.json()) as ProxyRuntimeStatus;
         if (!cancelled) {
           setHealth(nextHealth);
           setSummary(nextSummary);
@@ -644,7 +1433,9 @@ export function App() {
           setHealth(null);
           setSummary(null);
           setProxyRuntimeStatus(null);
-          setError(exc instanceof Error ? exc.message : "Unable to reach backend");
+          setError(
+            exc instanceof Error ? exc.message : "Unable to reach backend",
+          );
         }
       }
     }
@@ -659,12 +1450,28 @@ export function App() {
   useEffect(() => {
     if (activePage !== "accounts") return;
     let cancelled = false;
-    loadAccounts({ setAccounts, setAccountTotal, setAccountsError, setAccountsLoading, cancelled: () => cancelled });
-    loadJson<{ items: AccountGroup[] }>("/api/account-groups").then((data) => !cancelled && setAccountGroups(data.items)).catch(() => !cancelled && setAccountGroups([]));
-    loadJson<{ items: ApiProfile[] }>("/api/api-profiles").then((data) => !cancelled && setApiProfiles(data.items)).catch(() => !cancelled && setApiProfiles([]));
-    loadJson<{ items: ProxyRow[] }>("/api/proxies").then((data) => !cancelled && setProxies(data.items)).catch(() => !cancelled && setProxies([]));
-    loadJson<{ items: ProxySubscriptionRow[] }>("/api/proxy-subscriptions").then((data) => !cancelled && setProxySubscriptions(data.items)).catch(() => !cancelled && setProxySubscriptions([]));
-    loadJson<{ items: RiskRow[] }>("/api/risk/templates").then((data) => !cancelled && setRiskTemplates(data.items)).catch(() => !cancelled && setRiskTemplates([]));
+    loadAccounts({
+      setAccounts,
+      setAccountTotal,
+      setAccountsError,
+      setAccountsLoading,
+      cancelled: () => cancelled,
+    });
+    loadJson<{ items: AccountGroup[] }>("/api/account-groups")
+      .then((data) => !cancelled && setAccountGroups(data.items))
+      .catch(() => !cancelled && setAccountGroups([]));
+    loadJson<{ items: ApiProfile[] }>("/api/api-profiles")
+      .then((data) => !cancelled && setApiProfiles(data.items))
+      .catch(() => !cancelled && setApiProfiles([]));
+    loadJson<{ items: ProxyRow[] }>("/api/proxies")
+      .then((data) => !cancelled && setProxies(data.items))
+      .catch(() => !cancelled && setProxies([]));
+    loadJson<{ items: ProxySubscriptionRow[] }>("/api/proxy-subscriptions")
+      .then((data) => !cancelled && setProxySubscriptions(data.items))
+      .catch(() => !cancelled && setProxySubscriptions([]));
+    loadJson<{ items: RiskRow[] }>("/api/risk/templates")
+      .then((data) => !cancelled && setRiskTemplates(data.items))
+      .catch(() => !cancelled && setRiskTemplates([]));
     return () => {
       cancelled = true;
     };
@@ -683,17 +1490,60 @@ export function App() {
 
   useEffect(() => {
     let cancelled = false;
-    if (activePage === "tasks") loadJson<{ items: TaskRow[] }>("/api/tasks").then((data) => !cancelled && setTasks(data.items)).catch(() => !cancelled && setTasks([]));
-    if (activePage === "tasks") loadJson<{ items: TaskConversation[] }>("/api/tasks/conversations").then((data) => !cancelled && setTaskConversations(data.items)).catch(() => !cancelled && setTaskConversations([]));
-    if (activePage === "tasks") loadJson<{ items: ForwardRecord[] }>("/api/tasks/forward-records").then((data) => !cancelled && setForwardRecords(data.items)).catch(() => !cancelled && setForwardRecords([]));
-    if (activePage === "proxies") loadJson<{ items: ProxyRow[] }>("/api/proxies").then((data) => !cancelled && setProxies(data.items)).catch(() => !cancelled && setProxies([]));
-    if (activePage === "proxies") loadJson<{ items: ProxySubscriptionRow[] }>("/api/proxy-subscriptions").then((data) => !cancelled && setProxySubscriptions(data.items)).catch(() => !cancelled && setProxySubscriptions([]));
-    if (activePage === "proxies") loadJson<ProxyRuntimeStatus>("/api/proxy-runtime/status").then((data) => !cancelled && setProxyRuntimeStatus(data)).catch(() => !cancelled && setProxyRuntimeStatus(null));
-    if (activePage === "knowledge") loadJson<{ items: KnowledgeBase[] }>("/api/knowledge-bases").then((data) => !cancelled && setKnowledgeBases(data.items)).catch(() => !cancelled && setKnowledgeBases([]));
-    if (activePage === "logs") loadJson<{ items: LogRow[] }>("/api/logs").then((data) => !cancelled && setLogs(data.items)).catch(() => !cancelled && setLogs([]));
-    if (activePage === "settings") loadJson<Settings>("/api/settings").then((data) => { if (!cancelled) { setSettings(data); setSettingsDraft(data); } }).catch(() => { if (!cancelled) { setSettings(null); setSettingsDraft(null); } });
-    if (activePage === "settings") loadJson<{ items: ApiProfile[] }>("/api/api-profiles").then((data) => !cancelled && setApiProfiles(data.items)).catch(() => !cancelled && setApiProfiles([]));
-    if (activePage === "settings") loadJson<{ items: RiskRow[] }>("/api/risk/templates").then((data) => !cancelled && setRiskTemplates(data.items)).catch(() => !cancelled && setRiskTemplates([]));
+    if (activePage === "tasks")
+      loadJson<{ items: TaskRow[] }>("/api/tasks")
+        .then((data) => !cancelled && setTasks(data.items))
+        .catch(() => !cancelled && setTasks([]));
+    if (activePage === "tasks")
+      loadJson<{ items: TaskConversation[] }>("/api/tasks/conversations")
+        .then((data) => !cancelled && setTaskConversations(data.items))
+        .catch(() => !cancelled && setTaskConversations([]));
+    if (activePage === "tasks")
+      loadJson<{ items: ForwardRecord[] }>("/api/tasks/forward-records")
+        .then((data) => !cancelled && setForwardRecords(data.items))
+        .catch(() => !cancelled && setForwardRecords([]));
+    if (activePage === "proxies")
+      loadJson<{ items: ProxyRow[] }>("/api/proxies")
+        .then((data) => !cancelled && setProxies(data.items))
+        .catch(() => !cancelled && setProxies([]));
+    if (activePage === "proxies")
+      loadJson<{ items: ProxySubscriptionRow[] }>("/api/proxy-subscriptions")
+        .then((data) => !cancelled && setProxySubscriptions(data.items))
+        .catch(() => !cancelled && setProxySubscriptions([]));
+    if (activePage === "proxies")
+      loadJson<ProxyRuntimeStatus>("/api/proxy-runtime/status")
+        .then((data) => !cancelled && setProxyRuntimeStatus(data))
+        .catch(() => !cancelled && setProxyRuntimeStatus(null));
+    if (activePage === "knowledge")
+      loadJson<{ items: KnowledgeBase[] }>("/api/knowledge-bases")
+        .then((data) => !cancelled && setKnowledgeBases(data.items))
+        .catch(() => !cancelled && setKnowledgeBases([]));
+    if (activePage === "logs")
+      loadJson<{ items: LogRow[] }>("/api/logs")
+        .then((data) => !cancelled && setLogs(data.items))
+        .catch(() => !cancelled && setLogs([]));
+    if (activePage === "settings")
+      loadJson<Settings>("/api/settings")
+        .then((data) => {
+          if (!cancelled) {
+            setSettings(data);
+            setSettingsDraft(data);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setSettings(null);
+            setSettingsDraft(null);
+          }
+        });
+    if (activePage === "settings")
+      loadJson<{ items: ApiProfile[] }>("/api/api-profiles")
+        .then((data) => !cancelled && setApiProfiles(data.items))
+        .catch(() => !cancelled && setApiProfiles([]));
+    if (activePage === "settings")
+      loadJson<{ items: RiskRow[] }>("/api/risk/templates")
+        .then((data) => !cancelled && setRiskTemplates(data.items))
+        .catch(() => !cancelled && setRiskTemplates([]));
     return () => {
       cancelled = true;
     };
@@ -747,18 +1597,39 @@ export function App() {
     setAccountsError("");
     setAccountsMessage("");
     try {
-      const response = await fetch(`${API_BASE}/api/accounts/import-legacy`, { method: "POST" });
+      const response = await fetch(`${API_BASE}/api/accounts/import-legacy`, {
+        method: "POST",
+      });
       if (!response.ok) throw new Error("Import request failed");
       const result = (await response.json()) as LegacyImportResponse;
       if (!result.ok) throw new Error(result.message || "Legacy import failed");
-      setAccountsMessage(`导入完成：新增 ${result.imported}，更新 ${result.updated}，跳过 ${result.skipped}`);
-      setFeedback({ tone: "success", text: "旧版账号副本导入完成" });
-      await loadAccounts({ setAccounts, setAccountTotal, setAccountsError, setAccountsLoading, cancelled: () => false });
-      const groups = await loadJson<{ items: AccountGroup[] }>("/api/account-groups");
+      setAccountsMessage(
+        t("accounts.legacyImportDone", {
+          imported: result.imported,
+          updated: result.updated,
+          skipped: result.skipped,
+        }),
+      );
+      setFeedback({ tone: "success", text: t("accounts.legacyImportCopyDone") });
+      await loadAccounts({
+        setAccounts,
+        setAccountTotal,
+        setAccountsError,
+        setAccountsLoading,
+        cancelled: () => false,
+      });
+      const groups = await loadJson<{ items: AccountGroup[] }>(
+        "/api/account-groups",
+      );
       setAccountGroups(groups.items);
     } catch (exc) {
-      setAccountsError(exc instanceof Error ? exc.message : "Legacy import failed");
-      setFeedback({ tone: "error", text: exc instanceof Error ? exc.message : "导入失败" });
+      setAccountsError(
+        exc instanceof Error ? exc.message : "Legacy import failed",
+      );
+      setFeedback({
+        tone: "error",
+        text: exc instanceof Error ? exc.message : t("accounts.legacyImportFailed"),
+      });
     } finally {
       setAccountsImporting(false);
     }
@@ -767,24 +1638,32 @@ export function App() {
   async function refreshTasks() {
     const data = await loadJson<{ items: TaskRow[] }>("/api/tasks");
     setTasks(data.items);
-    const conversations = await loadJson<{ items: TaskConversation[] }>("/api/tasks/conversations");
+    const conversations = await loadJson<{ items: TaskConversation[] }>(
+      "/api/tasks/conversations",
+    );
     setTaskConversations(conversations.items);
-    const forwards = await loadJson<{ items: ForwardRecord[] }>("/api/tasks/forward-records");
+    const forwards = await loadJson<{ items: ForwardRecord[] }>(
+      "/api/tasks/forward-records",
+    );
     setForwardRecords(forwards.items);
-    if (editingGroupMessageTask?.id) await loadGroupMessageRecords(editingGroupMessageTask.id);
+    if (editingGroupMessageTask?.id)
+      await loadGroupMessageRecords(editingGroupMessageTask.id);
   }
 
   async function loadGroupMessageRecords(taskId: number) {
-    const data = await loadJson<{ items: GroupMessageRecord[] }>(`/api/tasks/${taskId}/group-message-records`);
+    const data = await loadJson<{ items: GroupMessageRecord[] }>(
+      `/api/tasks/${taskId}/group-message-records`,
+    );
     setGroupMessageRecords(data.items);
   }
 
   async function ensureTaskDependenciesLoaded() {
-    const [accountsResponse, groupsResponse, knowledgeResponse] = await Promise.all([
-      loadJson<AccountsResponse>("/api/accounts"),
-      loadJson<{ items: AccountGroup[] }>("/api/account-groups"),
-      loadJson<{ items: KnowledgeBase[] }>("/api/knowledge-bases"),
-    ]);
+    const [accountsResponse, groupsResponse, knowledgeResponse] =
+      await Promise.all([
+        loadJson<AccountsResponse>("/api/accounts"),
+        loadJson<{ items: AccountGroup[] }>("/api/account-groups"),
+        loadJson<{ items: KnowledgeBase[] }>("/api/knowledge-bases"),
+      ]);
     setAccounts(accountsResponse.items);
     setAccountTotal(accountsResponse.total);
     setAccountGroups(groupsResponse.items);
@@ -792,113 +1671,235 @@ export function App() {
   }
 
   async function openNewGroupMessageTask() {
-    await ensureTaskDependenciesLoaded();
     setEditingGroupMessageTask(null);
     setGroupMessageRecords([]);
     setGroupMessageTaskDialogOpen(true);
+    await ensureTaskDependenciesLoaded();
+  }
+
+  async function openNewAssetGroupMessageTask() {
+    setEditingAssetGroupMessageTask(null);
+    setAssetGroupMessageTaskDialogOpen(true);
+    await ensureTaskDependenciesLoaded();
   }
 
   async function openNewActiveUserCollectTask() {
-    await ensureTaskDependenciesLoaded();
     setEditingActiveUserCollectTask(null);
     setActiveUserCollectTaskDialogOpen(true);
+    await ensureTaskDependenciesLoaded();
   }
 
   async function openNewBulkInviteTask() {
-    await ensureTaskDependenciesLoaded();
     setEditingBulkInviteTask(null);
     setBulkInviteTaskDialogOpen(true);
+    await ensureTaskDependenciesLoaded();
+  }
+
+  async function openNewBulkJoinGroupsTask() {
+    setEditingBulkJoinGroupsTask(null);
+    setBulkJoinGroupsTaskDialogOpen(true);
+    await ensureTaskDependenciesLoaded();
   }
 
   async function openGroupMessageTaskEditor(task: TaskRow) {
-    await ensureTaskDependenciesLoaded();
     setEditingGroupMessageTask(task);
-    await loadGroupMessageRecords(task.id);
     setGroupMessageTaskDialogOpen(true);
+    await Promise.all([
+      ensureTaskDependenciesLoaded(),
+      loadGroupMessageRecords(task.id),
+    ]);
+  }
+
+  async function openAssetGroupMessageTaskEditor(task: TaskRow) {
+    setEditingAssetGroupMessageTask(task);
+    setAssetGroupMessageTaskDialogOpen(true);
+    try {
+      const [detail] = await Promise.all([
+        loadJson<Record<string, unknown>>(`/api/tasks/asset-group-message/${task.id}`),
+        ensureTaskDependenciesLoaded(),
+      ]);
+      setEditingAssetGroupMessageTask({ ...task, ...(detail as Record<string, unknown>) } as TaskRow);
+    } catch {
+      setEditingAssetGroupMessageTask(task);
+    }
   }
 
   async function openActiveUserCollectTaskEditor(task: TaskRow) {
-    await ensureTaskDependenciesLoaded();
     setEditingActiveUserCollectTask(task);
     setActiveUserCollectTaskDialogOpen(true);
+    await ensureTaskDependenciesLoaded();
   }
 
   async function openBulkInviteTaskEditor(task: TaskRow) {
-    await ensureTaskDependenciesLoaded();
+    setEditingBulkInviteTask(task);
+    setBulkInviteTaskDialogOpen(true);
     try {
-      const detail = await loadJson<{ ok?: boolean; item?: TaskRow; message?: string }>(`/api/tasks/bulk-invite/${task.id}`);
+      const [detail] = await Promise.all([
+        loadJson<{
+          ok?: boolean;
+          item?: TaskRow;
+          message?: string;
+        }>(`/api/tasks/bulk-invite/${task.id}`),
+        ensureTaskDependenciesLoaded(),
+      ]);
       setEditingBulkInviteTask(detail.item || task);
     } catch {
       setEditingBulkInviteTask(task);
     }
-    setBulkInviteTaskDialogOpen(true);
+  }
+
+  async function openBulkJoinGroupsTaskEditor(task: TaskRow) {
+    setEditingBulkJoinGroupsTask(task);
+    setBulkJoinGroupsTaskDialogOpen(true);
+    try {
+      const [detail] = await Promise.all([
+        loadJson<{ ok?: boolean; targets?: Array<Record<string, unknown>>; message?: string }>(`/api/tasks/bulk-join-groups/${task.id}`),
+        ensureTaskDependenciesLoaded(),
+      ]);
+      setEditingBulkJoinGroupsTask({ ...task, ...(detail as Record<string, unknown>) } as TaskRow);
+    } catch {
+      setEditingBulkJoinGroupsTask(task);
+    }
   }
 
   async function openNewAccountNurtureTask() {
+    setEditingAccountNurtureTask(null);
+    setAccountNurtureTaskDialogOpen(true);
     await ensureTaskDependenciesLoaded();
     // 加载群组资源
     try {
-      const resources = await loadJson<{ items: Array<{ id: number; link: string; display_link: string; title: string; kind: string }> }>("/api/tg-resources");
+      const resources = await loadJson<{
+        items: Array<{
+          id: number;
+          link: string;
+          display_link: string;
+          title: string;
+          kind: string;
+        }>;
+      }>("/api/tg-resources");
       setTgResources(resources.items || []);
     } catch {
       setTgResources([]);
     }
-    setEditingAccountNurtureTask(null);
-    setAccountNurtureTaskDialogOpen(true);
   }
 
   async function openAccountNurtureTaskEditor(task: TaskRow) {
+    setEditingAccountNurtureTask(task);
+    setAccountNurtureTaskDialogOpen(true);
     await ensureTaskDependenciesLoaded();
     // 加载群组资源
     try {
-      const resources = await loadJson<{ items: Array<{ id: number; link: string; display_link: string; title: string; kind: string }> }>("/api/tg-resources");
+      const resources = await loadJson<{
+        items: Array<{
+          id: number;
+          link: string;
+          display_link: string;
+          title: string;
+          kind: string;
+        }>;
+      }>("/api/tg-resources");
       setTgResources(resources.items || []);
     } catch {
       setTgResources([]);
     }
-    setEditingAccountNurtureTask(task);
-    setAccountNurtureTaskDialogOpen(true);
   }
 
-  async function saveActiveUserCollectTask(draft: ActiveUserCollectTaskPayload, nextStatus: "draft" | "running") {
+  async function saveActiveUserCollectTask(
+    draft: ActiveUserCollectTaskPayload,
+    nextStatus: "draft" | "running",
+  ) {
     if (activeUserCollectTaskSaving) return { ok: false };
     setActiveUserCollectTaskSaving(true);
     setActiveUserCollectTaskStarting(nextStatus === "running");
-    setFeedback({ tone: "success", text: nextStatus === "running" ? "联系人采集任务正在保存并启动，请勿重复点击。" : "联系人采集任务正在保存。", sticky: true });
+    setFeedback({
+      tone: "success",
+      text:
+        nextStatus === "running"
+          ? t("appFeedback.activeCollectSavingStarting")
+          : t("appFeedback.activeCollectSaving"),
+      sticky: true,
+    });
     try {
       const isEditing = Boolean(editingActiveUserCollectTask?.id || draft.id);
       const taskId = editingActiveUserCollectTask?.id || draft.id || null;
-      const payload = { ...draft, status: isEditing ? (editingActiveUserCollectTask?.status || draft.status || "draft") : (nextStatus === "running" ? "draft" : nextStatus) };
+      const payload = {
+        ...draft,
+        status: isEditing
+          ? editingActiveUserCollectTask?.status || draft.status || "draft"
+          : nextStatus === "running"
+            ? "draft"
+            : nextStatus,
+      };
       let savedTaskId = taskId;
       if (taskId) {
-        const updated = await requestJson<{ ok?: boolean; license_blocked?: boolean; message?: string }>(`/api/tasks/${taskId}`, { method: "PUT", body: JSON.stringify(payload) });
+        const updated = await requestJson<{
+          ok?: boolean;
+          license_blocked?: boolean;
+          message?: string;
+        }>(`/api/tasks/${taskId}`, {
+          method: "PUT",
+          body: JSON.stringify(payload),
+        });
         if (updated?.license_blocked) {
-          setFeedback({ tone: "error", text: updated.message || "当前套餐限制了任务规模，升级后可继续使用。" });
+          setFeedback({
+            tone: "error",
+            text: updated.message || t("appFeedback.licenseTaskScaleLimit"),
+          });
           return { ok: false };
         }
       } else {
-        const created = await requestJson<{ ok?: boolean; id?: number; license_blocked?: boolean; message?: string }>("/api/tasks", { method: "POST", body: JSON.stringify(payload) });
+        const created = await requestJson<{
+          ok?: boolean;
+          id?: number;
+          license_blocked?: boolean;
+          message?: string;
+        }>("/api/tasks", { method: "POST", body: JSON.stringify(payload) });
         if (created?.license_blocked) {
-          setFeedback({ tone: "error", text: created.message || "当前套餐任务数量已达上限，升级 PRO 版可创建更多任务。" });
+          setFeedback({
+            tone: "error",
+            text: created.message || t("appFeedback.licenseTaskCountLimit"),
+          });
           return { ok: false };
         }
         savedTaskId = created.id ?? null;
       }
       if (nextStatus === "running" && savedTaskId) {
-        const startResult = await requestJson<{ ok?: boolean; license_blocked?: boolean; message?: string }>(`/api/tasks/${savedTaskId}/status`, { method: "POST", body: JSON.stringify({ status: "running" }) });
+        const startResult = await requestJson<{
+          ok?: boolean;
+          license_blocked?: boolean;
+          message?: string;
+        }>(`/api/tasks/${savedTaskId}/status`, {
+          method: "POST",
+          body: JSON.stringify({ status: "running" }),
+        });
         if (startResult?.license_blocked) {
-          setFeedback({ tone: "error", text: startResult.message || "当前套餐运行任务已达上限，升级 PRO 版可并行运行更多任务。" });
+          setFeedback({
+            tone: "error",
+            text: startResult.message || t("appFeedback.licenseRunningLimit"),
+          });
           await refreshTasks();
           return { ok: false };
         }
       }
       setActiveUserCollectTaskDialogOpen(false);
       setEditingActiveUserCollectTask(null);
-      setFeedback({ tone: "success", text: nextStatus === "running" ? "联系人采集任务启动请求已提交，可在任务面板查看进度。" : "联系人采集任务已保存" });
+      setFeedback({
+        tone: "success",
+        text:
+          nextStatus === "running"
+            ? t("appFeedback.activeCollectStarted")
+            : t("appFeedback.activeCollectSaved"),
+      });
       await refreshTasks();
       return { ok: true, id: savedTaskId || undefined };
     } catch (exc) {
-      setFeedback({ tone: "error", text: exc instanceof Error ? exc.message : "联系人采集任务保存失败" });
+      setFeedback({
+        tone: "error",
+        text:
+          exc instanceof Error
+            ? exc.message
+            : t("appFeedback.activeCollectSaveFailed"),
+      });
       return { ok: false };
     } finally {
       setActiveUserCollectTaskSaving(false);
@@ -906,79 +1907,136 @@ export function App() {
     }
   }
 
-  async function saveBulkInviteTask(draft: BulkInviteTaskPayload, nextStatus: "draft" | "running") {
+  async function saveBulkInviteTask(
+    draft: BulkInviteTaskPayload,
+    nextStatus: "draft" | "running",
+    options: { keepOpen?: boolean } = {},
+  ) {
     if (bulkInviteTaskSaving) return { ok: false };
     setBulkInviteTaskSaving(true);
     setBulkInviteTaskStarting(nextStatus === "running");
-    setFeedback({ tone: "success", text: nextStatus === "running" ? "批量邀请群/频道任务正在保存并启动，请勿重复点击。" : "批量邀请群/频道任务正在保存。", sticky: true });
-    
+    setFeedback({
+      tone: "success",
+      text:
+        nextStatus === "running"
+          ? t("appFeedback.bulkInviteSavingStarting")
+          : t("appFeedback.bulkInviteSaving"),
+      sticky: true,
+    });
+
     try {
       const isEditing = Boolean(editingBulkInviteTask?.id || draft.id);
       const taskId = editingBulkInviteTask?.id || draft.id || null;
-      
+
       // 编辑详情可能只回填前 10000 条联系人，截断回填时保留后端真实联系人池。
-      const preserveExistingContacts = Boolean(draft.preserve_existing_contacts);
-      const contacts = preserveExistingContacts ? [] : draft.contact_list.map(identity => ({
-        source: "manual",
-        target_identity: identity,
-        telegram_user_id: identity,
-        username: "",
-        display_name: "",
-        access_hash: "",
-      }));
-      
-      const payload = { 
-        ...draft, 
+      const preserveExistingContacts = Boolean(
+        draft.preserve_existing_contacts,
+      );
+      const contacts = preserveExistingContacts
+        ? []
+        : draft.contact_list.map((identity) => ({
+            source: "manual",
+            target_identity: identity,
+            telegram_user_id: identity,
+            username: "",
+            display_name: "",
+            access_hash: "",
+          }));
+
+      const payload = {
+        ...draft,
         contacts,
         preserve_existing_contacts: preserveExistingContacts,
-        status: nextStatus === "running" ? "draft" : nextStatus 
+        status: nextStatus === "running" ? "draft" : nextStatus,
       };
-      
+
       let savedTaskId: number | undefined = taskId || undefined;
-      
+
       if (taskId) {
         // 更新现有任务
-        const updated = await requestJson<{ ok?: boolean; message?: string }>(`/api/tasks/bulk-invite/${taskId}`, { 
-          method: "PUT", 
-          body: JSON.stringify(payload) 
-        });
+        const updated = await requestJson<{ ok?: boolean; message?: string }>(
+          `/api/tasks/bulk-invite/${taskId}`,
+          {
+            method: "PUT",
+            body: JSON.stringify(payload),
+          },
+        );
         if (!updated?.ok) {
-          setFeedback({ tone: "error", text: updated?.message || "批量邀请群/频道任务更新失败" });
+          setFeedback({
+            tone: "error",
+            text: updated?.message || t("appFeedback.bulkInviteUpdateFailed"),
+          });
           return { ok: false };
         }
       } else {
         // 创建新任务
-        const created = await requestJson<{ ok?: boolean; id?: number; message?: string }>("/api/tasks/bulk-invite", { 
-          method: "POST", 
-          body: JSON.stringify(payload) 
+        const created = await requestJson<{
+          ok?: boolean;
+          id?: number;
+          message?: string;
+        }>("/api/tasks/bulk-invite", {
+          method: "POST",
+          body: JSON.stringify(payload),
         });
         if (!created?.ok) {
-          setFeedback({ tone: "error", text: created?.message || "批量邀请群/频道任务创建失败" });
+          setFeedback({
+            tone: "error",
+            text: created?.message || t("appFeedback.bulkInviteCreateFailed"),
+          });
           return { ok: false };
         }
         savedTaskId = created.id;
       }
-       
+
       // 如果需要启动任务
       if (nextStatus === "running" && savedTaskId) {
-        const startResult = await startBulkInviteTaskWithProxyWarmupPrompt(savedTaskId, draft.name || "批量邀请群/频道任务");
+        const startResult = await startBulkInviteTaskWithProxyWarmupPrompt(
+          savedTaskId,
+          draft.name || t("appFeedback.bulkInviteTaskName"),
+        );
         if (!startResult.ok) {
           return { ok: false };
         }
       }
-      
-      setBulkInviteTaskDialogOpen(false);
-      setEditingBulkInviteTask(null);
-      setFeedback({ tone: "success", text: nextStatus === "running" ? "批量邀请群/频道任务已创建并启动" : "批量邀请群/频道任务草稿已保存" });
-      
+
+      if (options.keepOpen && savedTaskId) {
+        try {
+          const detail = await loadJson<{
+            ok?: boolean;
+            item?: TaskRow;
+          }>(`/api/tasks/bulk-invite/${savedTaskId}`);
+          if (detail.item) setEditingBulkInviteTask(detail.item);
+        } catch {
+          // The caller still receives the new task id and can continue the import flow.
+        }
+      } else {
+        setBulkInviteTaskDialogOpen(false);
+        setEditingBulkInviteTask(null);
+      }
+      setFeedback({
+        tone: "success",
+        text:
+          nextStatus === "running"
+            ? t("appFeedback.bulkInviteStarted")
+            : t("appFeedback.bulkInviteDraftSaved"),
+      });
+
       // 刷新任务列表
       if (activePage === "tasks") {
-        loadJson<{ items: TaskRow[] }>("/api/tasks").then((data) => setTasks(data.items)).catch(() => setTasks([]));
+        loadJson<{ items: TaskRow[] }>("/api/tasks")
+          .then((data) => setTasks(data.items))
+          .catch(() => setTasks([]));
       }
-      
+
       return { ok: true, id: savedTaskId };
     } catch (exc) {
-      setFeedback({ tone: "error", text: exc instanceof Error ? exc.message : "批量邀请群/频道任务保存失败" });
+      setFeedback({
+        tone: "error",
+        text:
+          exc instanceof Error
+            ? exc.message
+            : t("appFeedback.bulkInviteSaveFailed"),
+      });
       return { ok: false };
     } finally {
       setBulkInviteTaskSaving(false);
@@ -986,68 +2044,220 @@ export function App() {
     }
   }
 
-  async function saveAccountNurtureTask(payload: AccountNurtureTaskPayload, nextStatus: "draft" | "running") {
+  async function saveBulkJoinGroupsTask(
+    draft: BulkJoinGroupsTaskPayload,
+    nextStatus: "draft" | "running",
+  ) {
+    if (bulkJoinGroupsTaskSaving) return { ok: false };
+    setBulkJoinGroupsTaskSaving(true);
+    setBulkJoinGroupsTaskStarting(nextStatus === "running");
+    try {
+      const taskId = editingBulkJoinGroupsTask?.id || draft.id || null;
+      const payload = { ...draft, status: "draft" };
+      let savedTaskId = taskId || undefined;
+      const result = taskId
+        ? await requestJson<{ ok?: boolean; message?: unknown }>(`/api/tasks/bulk-join-groups/${taskId}`, { method: "PUT", body: JSON.stringify(payload) })
+        : await requestJson<{ ok?: boolean; id?: number; message?: unknown }>("/api/tasks/bulk-join-groups", { method: "POST", body: JSON.stringify(payload) });
+      if (!result?.ok) {
+        setFeedback({ tone: "error", text: formatApiFeedbackText(result?.message, "批量加群任务保存失败") });
+        return { ok: false };
+      }
+      if (!taskId && "id" in result && typeof result.id === "number") savedTaskId = result.id;
+      if (nextStatus === "running" && savedTaskId) {
+        const startResult = await requestJson<{ ok?: boolean; message?: unknown }>(`/api/tasks/${savedTaskId}/status`, { method: "POST", body: JSON.stringify({ status: "running" }) });
+        if (!startResult?.ok) {
+          setFeedback({ tone: "error", text: formatApiFeedbackText(startResult?.message, "批量加群任务启动失败") });
+          return { ok: false };
+        }
+      }
+      setBulkJoinGroupsTaskDialogOpen(false);
+      setEditingBulkJoinGroupsTask(null);
+      setFeedback({ tone: "success", text: nextStatus === "running" ? "批量加群任务已启动" : "批量加群任务已保存" });
+      await refreshTasks();
+      return { ok: true, id: savedTaskId };
+    } catch (exc) {
+      setFeedback({ tone: "error", text: formatApiFeedbackText(exc, "批量加群任务保存失败") });
+      return { ok: false };
+    } finally {
+      setBulkJoinGroupsTaskSaving(false);
+      setBulkJoinGroupsTaskStarting(false);
+    }
+  }
+
+  async function saveAssetGroupMessageTask(
+    draft: AssetGroupMessageTaskPayload,
+    nextStatus: "draft" | "running",
+  ) {
+    if (assetGroupMessageTaskSaving) return { ok: false };
+    setAssetGroupMessageTaskSaving(true);
+    setAssetGroupMessageTaskStarting(nextStatus === "running");
+    try {
+      const taskId = editingAssetGroupMessageTask?.id || draft.id || null;
+      const payload = { ...draft, status: "draft" };
+      let savedTaskId = taskId || undefined;
+      const result = taskId
+        ? await requestJson<{ ok?: boolean; message?: unknown }>(`/api/tasks/asset-group-message/${taskId}`, { method: "PUT", body: JSON.stringify(payload) })
+        : await requestJson<{ ok?: boolean; id?: number; message?: unknown }>("/api/tasks/asset-group-message", { method: "POST", body: JSON.stringify(payload) });
+      if (!result?.ok) {
+        setFeedback({ tone: "error", text: formatApiFeedbackText(result?.message, "批量群组信息任务保存失败") });
+        return { ok: false };
+      }
+      if (!taskId && "id" in result && typeof result.id === "number") savedTaskId = result.id;
+      if (nextStatus === "running" && savedTaskId) {
+        const startResult = await requestJson<{ ok?: boolean; message?: unknown }>(`/api/tasks/${savedTaskId}/status`, { method: "POST", body: JSON.stringify({ status: "running" }) });
+        if (!startResult?.ok) {
+          setFeedback({ tone: "error", text: formatApiFeedbackText(startResult?.message, "批量群组信息任务启动失败") });
+          return { ok: false };
+        }
+      }
+      setAssetGroupMessageTaskDialogOpen(false);
+      setEditingAssetGroupMessageTask(null);
+      setFeedback({ tone: "success", text: nextStatus === "running" ? "批量群组信息任务已启动" : "批量群组信息任务已保存" });
+      await refreshTasks();
+      return { ok: true, id: savedTaskId };
+    } catch (exc) {
+      setFeedback({ tone: "error", text: formatApiFeedbackText(exc, "批量群组信息任务保存失败") });
+      return { ok: false };
+    } finally {
+      setAssetGroupMessageTaskSaving(false);
+      setAssetGroupMessageTaskStarting(false);
+    }
+  }
+
+  async function saveAccountNurtureTask(
+    payload: AccountNurtureTaskPayload,
+    nextStatus: "draft" | "running",
+  ) {
     if (accountNurtureTaskSaving) return { ok: false };
     setAccountNurtureTaskSaving(true);
     setAccountNurtureTaskStarting(nextStatus === "running");
-    setFeedback({ tone: "success", text: nextStatus === "running" ? "账号养号任务正在保存并启动，请勿重复点击。" : "账号养号任务正在保存。", sticky: true });
+    setFeedback({
+      tone: "success",
+      text:
+        nextStatus === "running"
+          ? t("appFeedback.accountNurtureSavingStarting")
+          : t("appFeedback.accountNurtureSaving"),
+      sticky: true,
+    });
     try {
       const isEditing = Boolean(editingAccountNurtureTask?.id || payload.id);
       const taskId = editingAccountNurtureTask?.id || payload.id || null;
-      const finalPayload = { ...payload, status: isEditing ? (editingAccountNurtureTask?.status || payload.status || "draft") : (nextStatus === "running" ? "draft" : nextStatus) };
+      const finalPayload = {
+        ...payload,
+        status: isEditing
+          ? editingAccountNurtureTask?.status || payload.status || "draft"
+          : nextStatus === "running"
+            ? "draft"
+            : nextStatus,
+      };
       let savedTaskId = taskId;
-      
+
       if (taskId) {
-        const updated = await requestJson<{ ok?: boolean; license_blocked?: boolean; message?: string }>(`/api/tasks/nurture/${taskId}`, { method: "PUT", body: JSON.stringify(finalPayload) });
+        const updated = await requestJson<{
+          ok?: boolean;
+          license_blocked?: boolean;
+          message?: string;
+        }>(`/api/tasks/nurture/${taskId}`, {
+          method: "PUT",
+          body: JSON.stringify(finalPayload),
+        });
         if (updated?.license_blocked) {
-          setFeedback({ tone: "error", text: updated.message || "当前套餐限制了任务规模，升级后可继续使用。" });
+          setFeedback({
+            tone: "error",
+            text: updated.message || t("appFeedback.licenseTaskScaleLimit"),
+          });
           return { ok: false };
         }
         if (!updated?.ok) {
-          setFeedback({ tone: "error", text: updated?.message || "账号养号任务更新失败" });
+          setFeedback({
+            tone: "error",
+            text:
+              updated?.message || t("appFeedback.accountNurtureUpdateFailed"),
+          });
           return { ok: false };
         }
       } else {
-        const created = await requestJson<{ ok?: boolean; id?: number; license_blocked?: boolean; message?: string }>("/api/tasks/nurture", { method: "POST", body: JSON.stringify(finalPayload) });
+        const created = await requestJson<{
+          ok?: boolean;
+          id?: number;
+          license_blocked?: boolean;
+          message?: string;
+        }>("/api/tasks/nurture", {
+          method: "POST",
+          body: JSON.stringify(finalPayload),
+        });
         if (created?.license_blocked) {
-          setFeedback({ tone: "error", text: created.message || "当前套餐限制了任务规模，升级后可继续使用。" });
+          setFeedback({
+            tone: "error",
+            text: created.message || t("appFeedback.licenseTaskScaleLimit"),
+          });
           return { ok: false };
         }
         if (!created?.ok || !created.id) {
-          setFeedback({ tone: "error", text: created?.message || "账号养号任务创建失败" });
+          setFeedback({
+            tone: "error",
+            text:
+              created?.message || t("appFeedback.accountNurtureCreateFailed"),
+          });
           return { ok: false };
         }
         savedTaskId = created.id;
       }
-      
+
       if (nextStatus === "running" && savedTaskId) {
-        const startResult = await requestJson<{ ok?: boolean; license_blocked?: boolean; message?: string }>(`/api/tasks/${savedTaskId}/status`, {
+        const startResult = await requestJson<{
+          ok?: boolean;
+          license_blocked?: boolean;
+          message?: string;
+        }>(`/api/tasks/${savedTaskId}/status`, {
           method: "POST",
           body: JSON.stringify({ status: "running" }),
         });
         if (startResult?.license_blocked) {
-          setFeedback({ tone: "error", text: startResult.message || "当前套餐运行任务已达上限，升级 PRO 版可并行运行更多任务。" });
+          setFeedback({
+            tone: "error",
+            text: startResult.message || t("appFeedback.licenseRunningLimit"),
+          });
           await refreshTasks();
           return { ok: false };
         }
         if (!startResult?.ok) {
-          setFeedback({ tone: "error", text: startResult?.message || "账号养号任务启动失败" });
+          setFeedback({
+            tone: "error",
+            text:
+              startResult?.message ||
+              t("appFeedback.accountNurtureStartFailed"),
+          });
           await refreshTasks();
           return { ok: false };
         }
       }
-      
+
       setAccountNurtureTaskDialogOpen(false);
       setEditingAccountNurtureTask(null);
-      setFeedback({ tone: "success", text: nextStatus === "running" ? "账号养号任务已创建并启动" : "账号养号任务草稿已保存" });
-      
+      setFeedback({
+        tone: "success",
+        text:
+          nextStatus === "running"
+            ? t("appFeedback.accountNurtureStarted")
+            : t("appFeedback.accountNurtureDraftSaved"),
+      });
+
       if (activePage === "tasks") {
-        loadJson<{ items: TaskRow[] }>("/api/tasks").then((data) => setTasks(data.items)).catch(() => setTasks([]));
+        loadJson<{ items: TaskRow[] }>("/api/tasks")
+          .then((data) => setTasks(data.items))
+          .catch(() => setTasks([]));
       }
-      
+
       return { ok: true, id: savedTaskId };
     } catch (exc) {
-      setFeedback({ tone: "error", text: exc instanceof Error ? exc.message : "账号养号任务保存失败" });
+      setFeedback({
+        tone: "error",
+        text:
+          exc instanceof Error
+            ? exc.message
+            : t("appFeedback.accountNurtureSaveFailed"),
+      });
       return { ok: false };
     } finally {
       setAccountNurtureTaskSaving(false);
@@ -1055,34 +2265,79 @@ export function App() {
     }
   }
 
-  async function saveGroupMessageTask(draft: GroupMessageTaskPayload, nextStatus: "draft" | "running") {
+  async function saveGroupMessageTask(
+    draft: GroupMessageTaskPayload,
+    nextStatus: "draft" | "running",
+  ) {
     if (groupMessageTaskSaving) return;
     setGroupMessageTaskSaving(true);
     setGroupMessageTaskStarting(nextStatus === "running");
-    setFeedback({ tone: "success", text: nextStatus === "running" ? "群发任务正在保存并启动，请勿重复点击。" : "群发任务正在保存。", sticky: true });
+    setFeedback({
+      tone: "success",
+      text:
+        nextStatus === "running"
+          ? t("appFeedback.groupMessageSavingStarting")
+          : t("appFeedback.groupMessageSaving"),
+      sticky: true,
+    });
     try {
       const isEditing = Boolean(editingGroupMessageTask?.id || draft.id);
       const taskId = editingGroupMessageTask?.id || draft.id || null;
-      const payload = { ...draft, status: isEditing ? (editingGroupMessageTask?.status || draft.status || "draft") : (nextStatus === "running" ? "draft" : nextStatus) };
+      const payload = {
+        ...draft,
+        status: isEditing
+          ? editingGroupMessageTask?.status || draft.status || "draft"
+          : nextStatus === "running"
+            ? "draft"
+            : nextStatus,
+      };
       let savedTaskId = taskId;
       if (taskId) {
-        const updated = await requestJson<{ ok?: boolean; license_blocked?: boolean; message?: string }>(`/api/tasks/${taskId}`, { method: "PUT", body: JSON.stringify(payload) });
+        const updated = await requestJson<{
+          ok?: boolean;
+          license_blocked?: boolean;
+          message?: string;
+        }>(`/api/tasks/${taskId}`, {
+          method: "PUT",
+          body: JSON.stringify(payload),
+        });
         if (updated?.license_blocked) {
-          setFeedback({ tone: "error", text: updated.message || "当前套餐限制了任务规模，升级后可继续使用。" });
+          setFeedback({
+            tone: "error",
+            text: updated.message || t("appFeedback.licenseTaskScaleLimit"),
+          });
           return;
         }
       } else {
-        const created = await requestJson<{ ok?: boolean; id?: number; license_blocked?: boolean; message?: string }>("/api/tasks", { method: "POST", body: JSON.stringify(payload) });
+        const created = await requestJson<{
+          ok?: boolean;
+          id?: number;
+          license_blocked?: boolean;
+          message?: string;
+        }>("/api/tasks", { method: "POST", body: JSON.stringify(payload) });
         if (created?.license_blocked) {
-          setFeedback({ tone: "error", text: created.message || "当前套餐任务数量已达上限，升级 PRO 版可创建更多任务。" });
+          setFeedback({
+            tone: "error",
+            text: created.message || t("appFeedback.licenseTaskCountLimit"),
+          });
           return;
         }
         savedTaskId = created.id ?? null;
       }
       if (nextStatus === "running" && savedTaskId) {
-        const startResult = await requestJson<{ ok?: boolean; license_blocked?: boolean; message?: string }>(`/api/tasks/${savedTaskId}/status`, { method: "POST", body: JSON.stringify({ status: "running" }) });
+        const startResult = await requestJson<{
+          ok?: boolean;
+          license_blocked?: boolean;
+          message?: string;
+        }>(`/api/tasks/${savedTaskId}/status`, {
+          method: "POST",
+          body: JSON.stringify({ status: "running" }),
+        });
         if (startResult?.license_blocked) {
-          setFeedback({ tone: "error", text: startResult.message || "当前套餐运行任务已达上限，升级 PRO 版可并行运行更多任务。" });
+          setFeedback({
+            tone: "error",
+            text: startResult.message || t("appFeedback.licenseRunningLimit"),
+          });
           await refreshTasks();
           return;
         }
@@ -1090,48 +2345,133 @@ export function App() {
       setGroupMessageTaskDialogOpen(false);
       setEditingGroupMessageTask(null);
       setGroupMessageRecords([]);
-      setFeedback({ tone: "success", text: nextStatus === "running" ? "群发任务启动请求已提交，可在任务面板和发送记录中查看进度。" : "群发任务已保存" });
+      setFeedback({
+        tone: "success",
+        text:
+          nextStatus === "running"
+            ? t("appFeedback.groupMessageStarted")
+            : t("appFeedback.groupMessageSaved"),
+      });
       await refreshTasks();
     } catch (exc) {
-      setFeedback({ tone: "error", text: exc instanceof Error ? exc.message : "群发任务保存失败" });
+      setFeedback({
+        tone: "error",
+        text:
+          exc instanceof Error
+            ? exc.message
+            : t("appFeedback.groupMessageSaveFailed"),
+      });
     } finally {
       setGroupMessageTaskSaving(false);
       setGroupMessageTaskStarting(false);
     }
   }
 
-  async function refreshGroupMessageSnapshot(index: number, groupLink: string, accountIds: number[]) {
+  async function refreshGroupMessageSnapshot(
+    index: number,
+    groupLink: string,
+    accountIds: number[],
+  ) {
     try {
-      const result = await requestJson<{ ok: boolean; message?: string; source?: string; item?: { group_link: string; group_name: string; member_count: number; availability?: string; send_permission_status?: string; slow_mode_seconds?: number } }>("/api/tasks/refresh-group-snapshot", { method: "POST", body: JSON.stringify({ group_link: groupLink, account_ids: accountIds }) });
+      const result = await requestJson<{
+        ok: boolean;
+        message?: string;
+        source?: string;
+        item?: {
+          group_link: string;
+          group_name: string;
+          member_count: number;
+          availability?: string;
+          send_permission_status?: string;
+          slow_mode_seconds?: number;
+        };
+      }>("/api/tasks/refresh-group-snapshot", {
+        method: "POST",
+        body: JSON.stringify({
+          group_link: groupLink,
+          account_ids: accountIds,
+        }),
+      });
       if (!result.ok || !result.item) {
-        setFeedback({ tone: "error", text: result.message || "群信息刷新失败" });
+        setFeedback({
+          tone: "error",
+          text: result.message || t("appFeedback.groupRefreshFailed"),
+        });
         return null;
       }
-      const groupStatus = result.item.availability || availabilityFromSendPermission(result.item.send_permission_status);
-      setFeedback({ tone: "success", text: `群信息已刷新：${result.item.group_name} · ${result.item.member_count} 人${formatGroupPermissionSuffix(groupStatus, result.item.slow_mode_seconds)}` });
-      return { group_name: result.item.group_name, member_count: Number(result.item.member_count || 0), group_status: groupStatus };
+      const groupStatus =
+        result.item.availability ||
+        availabilityFromSendPermission(result.item.send_permission_status);
+      setFeedback({
+        tone: "success",
+        text: t("appFeedback.groupRefreshDone", {
+          name: result.item.group_name,
+          members: result.item.member_count,
+          permission: formatGroupPermissionSuffix(
+            groupStatus,
+            result.item.slow_mode_seconds,
+            t,
+          ),
+          source: "",
+        }),
+      });
+      return {
+        group_name: result.item.group_name,
+        member_count: Number(result.item.member_count || 0),
+        group_status: groupStatus,
+      };
     } catch (exc) {
-      setFeedback({ tone: "error", text: exc instanceof Error ? exc.message : "群信息刷新失败" });
+      setFeedback({
+        tone: "error",
+        text:
+          exc instanceof Error
+            ? exc.message
+            : t("appFeedback.groupRefreshFailed"),
+      });
       return null;
     }
   }
 
   async function retryGroupMessageRecord(recordId: number) {
-    await requestJson(`/api/tasks/group-message-records/${recordId}/retry`, { method: "POST" });
-    if (editingGroupMessageTask?.id) await loadGroupMessageRecords(editingGroupMessageTask.id);
-    setFeedback({ tone: "success", text: "群发记录已重新排队" });
+    await requestJson(`/api/tasks/group-message-records/${recordId}/retry`, {
+      method: "POST",
+    });
+    if (editingGroupMessageTask?.id)
+      await loadGroupMessageRecords(editingGroupMessageTask.id);
+    setFeedback({
+      tone: "success",
+      text: t("appFeedback.groupMessageRecordRetried"),
+    });
   }
 
   async function retryGroupMessageFailedRecords(taskId: number) {
-    await requestJson(`/api/tasks/${taskId}/group-message-records/retry-failed`, { method: "POST" });
+    await requestJson(
+      `/api/tasks/${taskId}/group-message-records/retry-failed`,
+      { method: "POST" },
+    );
     await loadGroupMessageRecords(taskId);
-    setFeedback({ tone: "success", text: "失败群发记录已重新排队" });
+    setFeedback({
+      tone: "success",
+      text: t("appFeedback.groupMessageFailedRecordsRetried"),
+    });
   }
 
-  async function previewGroupMessageAi(prompt: string, sampleGroups: Array<{ group_name: string; group_link: string }>) {
-    const data = await requestJson<{ items: string[]; total: number; message?: string }>("/api/tasks/preview-group-messages", {
+  async function previewGroupMessageAi(
+    prompt: string,
+    sampleGroups: Array<{ group_name: string; group_link: string }>,
+  ) {
+    const data = await requestJson<{
+      items: string[];
+      total: number;
+      message?: string;
+    }>("/api/tasks/preview-group-messages", {
       method: "POST",
-      body: JSON.stringify({ prompt, sample_groups: sampleGroups, count: 3 }),
+      body: JSON.stringify({
+        prompt,
+        sample_groups: sampleGroups,
+        count: 3,
+        language,
+      }),
     });
     if (!data.items.length && data.message) throw new Error(data.message);
     return data.items;
@@ -1140,12 +2480,22 @@ export function App() {
   async function saveTask(nextStatus?: TaskDraft["status"]) {
     if (taskSaving) return;
     if (!taskDraft.name.trim()) {
-      setFeedback({ tone: "error", text: "任务名称为必填项" });
+      setFeedback({
+        tone: "error",
+        text: t("appFeedback.monitorTaskNameRequired"),
+      });
       return;
     }
     setTaskSaving(true);
     setTaskStarting(nextStatus === "running");
-    setFeedback({ tone: "success", text: nextStatus === "running" ? "任务正在保存并启动，账号连接和监听准备可能需要一点时间，请勿重复点击。" : "任务正在保存，请稍候。", sticky: true });
+    setFeedback({
+      tone: "success",
+      text:
+        nextStatus === "running"
+          ? t("appFeedback.monitorSavingStarting")
+          : t("appFeedback.monitorSaving"),
+      sticky: true,
+    });
     try {
       const isEditing = Boolean(editingTaskId);
       const cleanedGroups = taskDraft.task_groups
@@ -1153,41 +2503,93 @@ export function App() {
           group_link: String(item.group_link || "").trim(),
           group_name: String(item.group_name || "").trim(),
           member_count: Math.max(0, Number(item.member_count || 0)),
-          account_ids: Array.isArray(item.account_ids) ? item.account_ids.map(Number).filter((id) => Number.isInteger(id) && id > 0) : [],
+          account_ids: Array.isArray(item.account_ids)
+            ? item.account_ids
+                .map(Number)
+                .filter((id) => Number.isInteger(id) && id > 0)
+            : [],
         }))
         .filter((item) => item.group_link)
-        .filter((item, index, source) => source.findIndex((candidate) => normalizeTaskGroupLink(candidate.group_link) === normalizeTaskGroupLink(item.group_link)) === index)
-        .map((item) => ({ ...item, group_name: item.group_name || normalizeTaskGroupLink(item.group_link) || "未命名群" }));
-      const selectedAccountIds = sortTaskAccountIds(accounts, taskDraft.account_ids.length > 0 ? taskDraft.account_ids : cleanedGroups.flatMap((item) => item.account_ids || []));
-      const balancedGroups = rebalanceTaskGroups(cleanedGroups, selectedAccountIds, accounts);
-      const strictValidation = nextStatus === "running" || (isEditing && taskDraft.status === "running");
+        .filter(
+          (item, index, source) =>
+            source.findIndex(
+              (candidate) =>
+                normalizeTaskGroupLink(candidate.group_link) ===
+                normalizeTaskGroupLink(item.group_link),
+            ) === index,
+        )
+        .map((item) => ({
+          ...item,
+          group_name:
+            item.group_name ||
+            normalizeTaskGroupLink(item.group_link) ||
+            t("appFeedback.unnamedGroup"),
+        }));
+      const selectedAccountIds = sortTaskAccountIds(
+        accounts,
+        taskDraft.account_ids.length > 0
+          ? taskDraft.account_ids
+          : cleanedGroups.flatMap((item) => item.account_ids || []),
+      );
+      const balancedGroups = rebalanceTaskGroups(
+        cleanedGroups,
+        selectedAccountIds,
+        accounts,
+      );
+      const strictValidation =
+        nextStatus === "running" ||
+        (isEditing && taskDraft.status === "running");
       if (strictValidation) {
         if (balancedGroups.length === 0) {
-          setFeedback({ tone: "error", text: "请至少添加 1 个目标任务群" });
+          setFeedback({
+            tone: "error",
+            text: t("appFeedback.monitorNeedGroup"),
+          });
           return;
         }
         if (selectedAccountIds.length === 0) {
-          setFeedback({ tone: "error", text: "请至少添加 1 个任务账号" });
+          setFeedback({
+            tone: "error",
+            text: t("appFeedback.monitorNeedAccount"),
+          });
           return;
         }
         if (balancedGroups.some((item) => !item.account_ids.length)) {
-          setFeedback({ tone: "error", text: "目标任务群未完成账号分配" });
+          setFeedback({
+            tone: "error",
+            text: t("appFeedback.monitorGroupsUnassigned"),
+          });
           return;
         }
         if (balancedGroups.some((item) => !item.group_link.trim())) {
-          setFeedback({ tone: "error", text: "存在无效的群链接，请检查后重试" });
+          setFeedback({
+            tone: "error",
+            text: t("appFeedback.monitorInvalidGroupLink"),
+          });
           return;
         }
         if (splitTaskKeywords(taskDraft.keywords).length === 0) {
-          setFeedback({ tone: "error", text: "请先填写关键词" });
+          setFeedback({
+            tone: "error",
+            text: t("appFeedback.monitorNeedKeywords"),
+          });
           return;
         }
         if (!taskDraft.first_reply_templates.trim()) {
-          setFeedback({ tone: "error", text: taskDraft.behavior_mode === "forward" ? "请先填写转发目标" : "请先填写首句模板或 AI 提示词" });
+          setFeedback({
+            tone: "error",
+            text:
+              taskDraft.behavior_mode === "forward"
+                ? t("appFeedback.monitorNeedForwardTarget")
+                : t("appFeedback.monitorNeedReplyOrPrompt"),
+          });
           return;
         }
         if (taskDraft.ai_intent_enabled && !taskDraft.ai_intent_prompt.trim()) {
-          setFeedback({ tone: "error", text: "已开启 AI 意向判断，请填写判断提示词" });
+          setFeedback({
+            tone: "error",
+            text: t("appFeedback.monitorNeedIntentPrompt"),
+          });
           return;
         }
       }
@@ -1197,27 +2599,63 @@ export function App() {
         task_groups: balancedGroups,
         group_links: balancedGroups.map((item) => item.group_link),
         account_ids: selectedAccountIds,
-        status: isEditing ? taskDraft.status : (nextStatus === "running" ? "draft" : nextStatus ?? taskDraft.status),
+        status: isEditing
+          ? taskDraft.status
+          : nextStatus === "running"
+            ? "draft"
+            : (nextStatus ?? taskDraft.status),
       };
       let savedTaskId = editingTaskId;
       if (editingTaskId) {
-        const updated = await requestJson<{ ok?: boolean; license_blocked?: boolean; message?: string }>(`/api/tasks/${editingTaskId}`, { method: "PUT", body: JSON.stringify(payload) });
+        const updated = await requestJson<{
+          ok?: boolean;
+          license_blocked?: boolean;
+          message?: string;
+        }>(`/api/tasks/${editingTaskId}`, {
+          method: "PUT",
+          body: JSON.stringify(payload),
+        });
         if (updated?.license_blocked) {
-          setFeedback({ tone: "error", text: updated.message || "当前套餐限制了任务规模，升级后可继续使用。" });
+          setFeedback({
+            tone: "error",
+            text: updated.message || t("appFeedback.licenseTaskScaleLimit"),
+          });
           return;
         }
       } else {
-        const created = await requestJson<{ ok?: boolean; id?: number; license_blocked?: boolean; message?: string }>("/api/tasks", { method: "POST", body: JSON.stringify(payload) });
+        const created = await requestJson<{
+          ok?: boolean;
+          id?: number;
+          license_blocked?: boolean;
+          message?: string;
+        }>("/api/tasks", { method: "POST", body: JSON.stringify(payload) });
         if (created?.license_blocked) {
-          setFeedback({ tone: "error", text: created.message || "当前套餐任务数量已达上限，升级 PRO 版可创建更多任务。" });
+          setFeedback({
+            tone: "error",
+            text: created.message || t("appFeedback.licenseTaskCountLimit"),
+          });
           return;
         }
         savedTaskId = created.id ?? null;
       }
-      if (nextStatus === "running" && savedTaskId && (!isEditing || taskDraft.status !== "running")) {
-        const startResult = await requestJson<{ ok?: boolean; license_blocked?: boolean; message?: string }>(`/api/tasks/${savedTaskId}/status`, { method: "POST", body: JSON.stringify({ status: "running" }) });
+      if (
+        nextStatus === "running" &&
+        savedTaskId &&
+        (!isEditing || taskDraft.status !== "running")
+      ) {
+        const startResult = await requestJson<{
+          ok?: boolean;
+          license_blocked?: boolean;
+          message?: string;
+        }>(`/api/tasks/${savedTaskId}/status`, {
+          method: "POST",
+          body: JSON.stringify({ status: "running" }),
+        });
         if (startResult?.license_blocked) {
-          setFeedback({ tone: "error", text: startResult.message || "当前套餐运行任务已达上限，升级 PRO 版可并行运行更多任务。" });
+          setFeedback({
+            tone: "error",
+            text: startResult.message || t("appFeedback.licenseRunningLimit"),
+          });
           await refreshTasks();
           return;
         }
@@ -1225,10 +2663,22 @@ export function App() {
       setTaskDraft(EMPTY_TASK_DRAFT);
       setEditingTaskId(null);
       setTaskDialogOpen(false);
-      setFeedback({ tone: "success", text: nextStatus === "running" ? "任务启动请求已提交，后台正在准备账号和监听链路，可在日志中查看进度。" : "任务已保存" });
+      setFeedback({
+        tone: "success",
+        text:
+          nextStatus === "running"
+            ? t("appFeedback.monitorStarted")
+            : t("appFeedback.monitorSaved"),
+      });
       await refreshTasks();
     } catch (exc) {
-      setFeedback({ tone: "error", text: exc instanceof Error ? exc.message : "任务保存失败" });
+      setFeedback({
+        tone: "error",
+        text:
+          exc instanceof Error
+            ? exc.message
+            : t("appFeedback.monitorSaveFailed"),
+      });
     } finally {
       setTaskSaving(false);
       setTaskStarting(false);
@@ -1242,21 +2692,30 @@ export function App() {
     setTaskPreviewError("");
     setTaskPreviewItems([]);
     try {
-      const data = await requestJson<{ items: string[]; total: number; message?: string }>("/api/tasks/preview-first-replies", {
+      const data = await requestJson<{
+        items: string[];
+        total: number;
+        message?: string;
+      }>("/api/tasks/preview-first-replies", {
         method: "POST",
         body: JSON.stringify({
           keywords: taskDraft.keywords,
           prompt: taskDraft.first_reply_templates,
           count: 5,
+          language,
         }),
       });
       if (!data.items.length) {
-        setTaskPreviewError(data.message || "生成失败，请先检查 AI 配置。\n如果还未填写 AI API Key，请先到设置里补充。".replace("\n", " "));
+        setTaskPreviewError(
+          data.message || t("appFeedback.aiPreviewFailedWithHint"),
+        );
       } else {
         setTaskPreviewItems(data.items);
       }
     } catch (exc) {
-      setTaskPreviewError(exc instanceof Error ? exc.message : "生成失败，请检查 AI 配置");
+      setTaskPreviewError(
+        exc instanceof Error ? exc.message : t("appFeedback.aiPreviewFailed"),
+      );
     } finally {
       setTaskPreviewLoading(false);
     }
@@ -1270,32 +2729,91 @@ export function App() {
     }, 0);
   }
 
-  async function refreshTaskGroupSnapshot(index: number, groupLink: string, accountIds: number[]) {
+  async function refreshTaskGroupSnapshot(
+    index: number,
+    groupLink: string,
+    accountIds: number[],
+  ) {
     setRefreshingTaskGroupIndex(index);
     try {
-      const result = await requestJson<{ ok: boolean; message?: string; source?: string; item?: { group_link: string; group_name: string; member_count: number; availability?: string; send_permission_status?: string; slow_mode_seconds?: number } }>("/api/tasks/refresh-group-snapshot", {
+      const result = await requestJson<{
+        ok: boolean;
+        message?: string;
+        source?: string;
+        item?: {
+          group_link: string;
+          group_name: string;
+          member_count: number;
+          availability?: string;
+          send_permission_status?: string;
+          slow_mode_seconds?: number;
+        };
+      }>("/api/tasks/refresh-group-snapshot", {
         method: "POST",
-        body: JSON.stringify({ group_link: groupLink, account_ids: accountIds }),
+        body: JSON.stringify({
+          group_link: groupLink,
+          account_ids: accountIds,
+        }),
       });
       if (!result.ok || !result.item) {
-        setFeedback({ tone: "error", text: result.message || "群信息刷新失败" });
+        setFeedback({
+          tone: "error",
+          text: result.message || t("appFeedback.groupRefreshFailed"),
+        });
         return;
       }
       setTaskDraft((current) => {
-        const nextGroups = current.task_groups.map((item, itemIndex) => itemIndex === index ? { ...item, group_name: result.item?.group_name || item.group_name, member_count: Number(result.item?.member_count || 0) } : item);
-        return { ...current, task_groups: nextGroups, group_links: nextGroups.map((item) => item.group_link), account_ids: Array.from(new Set(nextGroups.flatMap((item) => item.account_ids || []))) };
+        const nextGroups = current.task_groups.map((item, itemIndex) =>
+          itemIndex === index
+            ? {
+                ...item,
+                group_name: result.item?.group_name || item.group_name,
+                member_count: Number(result.item?.member_count || 0),
+              }
+            : item,
+        );
+        return {
+          ...current,
+          task_groups: nextGroups,
+          group_links: nextGroups.map((item) => item.group_link),
+          account_ids: Array.from(
+            new Set(nextGroups.flatMap((item) => item.account_ids || [])),
+          ),
+        };
       });
-      const groupStatus = result.item.availability || availabilityFromSendPermission(result.item.send_permission_status);
-      setFeedback({ tone: "success", text: `群信息已刷新：${result.item.group_name} · ${result.item.member_count} 人${formatGroupPermissionSuffix(groupStatus, result.item.slow_mode_seconds)}${result.source === "public_preview" ? "（网页预览）" : ""}` });
+      const groupStatus =
+        result.item.availability ||
+        availabilityFromSendPermission(result.item.send_permission_status);
+      setFeedback({
+        tone: "success",
+        text: t("appFeedback.groupRefreshDone", {
+          name: result.item.group_name,
+          members: result.item.member_count,
+          permission: formatGroupPermissionSuffix(
+            groupStatus,
+            result.item.slow_mode_seconds,
+            t,
+          ),
+          source:
+            result.source === "public_preview"
+              ? t("appFeedback.groupRefreshPublicPreview")
+              : "",
+        }),
+      });
     } catch (exc) {
-      setFeedback({ tone: "error", text: exc instanceof Error ? exc.message : "群信息刷新失败" });
+      setFeedback({
+        tone: "error",
+        text:
+          exc instanceof Error
+            ? exc.message
+            : t("appFeedback.groupRefreshFailed"),
+      });
     } finally {
       setRefreshingTaskGroupIndex(null);
     }
   }
 
   async function openTaskEditor(task: TaskRow) {
-    await ensureTaskDependenciesLoaded();
     setEditingTaskId(task.id);
     setTaskDraft({
       name: task.name,
@@ -1305,7 +2823,10 @@ export function App() {
       monitor_collect_group_links: Boolean(task.monitor_collect_group_links),
       skip_join_monitor: Boolean(task.skip_join_monitor),
       poll_interval_seconds: Number(task.poll_interval_seconds || 5),
-      auto_collect_customers: task.auto_collect_customers !== undefined ? Boolean(task.auto_collect_customers) : true,
+      auto_collect_customers:
+        task.auto_collect_customers !== undefined
+          ? Boolean(task.auto_collect_customers)
+          : true,
       keywords: task.keywords,
       first_reply_templates: task.first_reply_templates || "",
       forward_as_original: Boolean(task.forward_as_original),
@@ -1313,9 +2834,12 @@ export function App() {
       enable_group_profile: Boolean(task.enable_group_profile),
       ai_followup_enabled: Boolean(task.ai_followup_enabled),
       ai_knowledge_base_source: task.ai_knowledge_base_source || "default",
-      ai_knowledge_base_id: task.ai_knowledge_base_id ? Number(task.ai_knowledge_base_id) : null,
+      ai_knowledge_base_id: task.ai_knowledge_base_id
+        ? Number(task.ai_knowledge_base_id)
+        : null,
       ai_knowledge_base: task.ai_knowledge_base || "",
-      ai_followup_auto_handoff_keywords: task.ai_followup_auto_handoff_keywords || "",
+      ai_followup_auto_handoff_keywords:
+        task.ai_followup_auto_handoff_keywords || "",
       ai_followup_safety_mode: task.ai_followup_safety_mode || "balanced",
       ai_intent_enabled: Boolean(task.ai_intent_enabled),
       ai_intent_prompt: task.ai_intent_prompt || "",
@@ -1327,62 +2851,146 @@ export function App() {
       status: task.status,
     });
     setTaskDialogOpen(true);
+    await ensureTaskDependenciesLoaded();
   }
 
   async function deleteTaskRow(id: number) {
     await requestJson(`/api/tasks/${id}`, { method: "DELETE" });
-    setFeedback({ tone: "success", text: "任务已删除" });
+    setFeedback({ tone: "success", text: t("appFeedback.taskDeleted") });
     await refreshTasks();
   }
 
   async function changeTaskStatus(id: number, status: string) {
     const task = tasks.find((item) => item.id === id);
     if (status === "stopped" && task?.category === "bulk_invite") {
-      setFeedback({ tone: "success", text: `任务「${task.name || id}」正在停止，正在取消执行账号并移除临时管理员权限，请勿重复点击。`, sticky: true });
+      setFeedback({
+        tone: "success",
+        text: t("appFeedback.bulkInviteStopping", { name: task.name || id }),
+        sticky: true,
+      });
     }
     if (status === "running" && task?.category === "bulk_invite") {
-      const startResult = await startBulkInviteTaskWithProxyWarmupPrompt(id, task.name || "批量邀请群/频道任务");
+      const startResult = await startBulkInviteTaskWithProxyWarmupPrompt(
+        id,
+        task.name || t("appFeedback.bulkInviteTaskName"),
+      );
       if (startResult.ok) {
-        setFeedback({ tone: "success", text: "批量邀请群/频道任务启动请求已提交，可在任务面板查看进度。" });
+        setFeedback({
+          tone: "success",
+          text: t("appFeedback.bulkInviteStartSubmitted"),
+        });
         await refreshTasks();
       }
       return;
     }
-    const result = await requestJson<{ ok?: boolean; status?: string; license_blocked?: boolean; message?: string }>(`/api/tasks/${id}/status`, { method: "POST", body: JSON.stringify({ status }) });
+    const result = await requestJson<{
+      ok?: boolean;
+      status?: string;
+      license_blocked?: boolean;
+      message?: unknown;
+    }>(`/api/tasks/${id}/status`, {
+      method: "POST",
+      body: JSON.stringify({ status }),
+    });
     if (result?.license_blocked) {
-      setFeedback({ tone: "error", text: result.message || "当前套餐运行任务已达上限，升级 PRO 版可并行运行更多任务。" });
+      setFeedback({
+        tone: "error",
+        text: formatApiFeedbackText(result.message, t("appFeedback.licenseRunningLimit")),
+      });
       await refreshTasks();
       return;
     }
     if (!result?.ok) {
-      setFeedback({ tone: "error", text: result?.message || `任务${status === "running" ? "启动" : "状态切换"}失败` });
+      setFeedback({
+        tone: "error",
+        text: formatApiFeedbackText(
+          result?.message,
+          status === "running"
+            ? t("appFeedback.taskStartFailed")
+            : t("appFeedback.taskStatusChangeFailed"),
+        ),
+      });
       await refreshTasks();
       return;
     }
-    setFeedback({ tone: "success", text: result?.message || `任务状态已切换为 ${result?.status || status}` });
+    setFeedback({
+      tone: "success",
+      text: formatApiFeedbackText(
+        result?.message,
+        t("appFeedback.taskStatusChanged", {
+          status: result?.status || status,
+        }),
+      ),
+    });
     await refreshTasks();
   }
 
   async function addAccountGroup() {
     if (!groupDraft.name.trim()) {
-      setFeedback({ tone: "error", text: "分组名称为必填项" });
+      setFeedback({ tone: "error", text: t("appFeedback.groupNameRequired") });
       return;
     }
     try {
       if (editingGroupId) {
-        await requestJson(`/api/account-groups/${editingGroupId}`, { method: "PUT", body: JSON.stringify({ ...groupDraft, api_profile_id: groupDraft.api_profile_id ? Number(groupDraft.api_profile_id) : null, default_proxy_id: groupDraft.default_proxy_source === "inherit" ? null : groupDraft.default_proxy_id ? Number(groupDraft.default_proxy_id) : null }) });
+        await requestJson(`/api/account-groups/${editingGroupId}`, {
+          method: "PUT",
+          body: JSON.stringify({
+            ...groupDraft,
+            api_profile_id: groupDraft.api_profile_id
+              ? Number(groupDraft.api_profile_id)
+              : null,
+            default_proxy_id:
+              groupDraft.default_proxy_source === "inherit"
+                ? null
+                : groupDraft.default_proxy_id
+                  ? Number(groupDraft.default_proxy_id)
+                  : null,
+          }),
+        });
       } else {
-        await requestJson("/api/account-groups", { method: "POST", body: JSON.stringify({ ...groupDraft, api_profile_id: groupDraft.api_profile_id ? Number(groupDraft.api_profile_id) : null, default_proxy_id: groupDraft.default_proxy_source === "inherit" ? null : groupDraft.default_proxy_id ? Number(groupDraft.default_proxy_id) : null }) });
+        await requestJson("/api/account-groups", {
+          method: "POST",
+          body: JSON.stringify({
+            ...groupDraft,
+            api_profile_id: groupDraft.api_profile_id
+              ? Number(groupDraft.api_profile_id)
+              : null,
+            default_proxy_id:
+              groupDraft.default_proxy_source === "inherit"
+                ? null
+                : groupDraft.default_proxy_id
+                  ? Number(groupDraft.default_proxy_id)
+                  : null,
+          }),
+        });
       }
-      const groups = await loadJson<{ items: AccountGroup[] }>("/api/account-groups");
+      const groups = await loadJson<{ items: AccountGroup[] }>(
+        "/api/account-groups",
+      );
       setAccountGroups(groups.items);
-      setGroupDraft({ name: "", description: "", api_profile_id: "", default_proxy_source: "inherit", default_proxy_id: "", risk_policy: "trusted" });
+      setGroupDraft({
+        name: "",
+        description: "",
+        api_profile_id: "",
+        default_proxy_source: "inherit",
+        default_proxy_id: "",
+        risk_policy: "trusted",
+      });
       setEditingGroupId(null);
       setGroupDialogOpen(false);
-      setFeedback({ tone: "success", text: "分组已保存" });
-      await loadAccounts({ setAccounts, setAccountTotal, setAccountsError, setAccountsLoading, cancelled: () => false });
+      setFeedback({ tone: "success", text: t("appFeedback.groupSaved") });
+      await loadAccounts({
+        setAccounts,
+        setAccountTotal,
+        setAccountsError,
+        setAccountsLoading,
+        cancelled: () => false,
+      });
     } catch (exc) {
-      setFeedback({ tone: "error", text: exc instanceof Error ? exc.message : "分组保存失败" });
+      setFeedback({
+        tone: "error",
+        text: exc instanceof Error ? exc.message : t("appFeedback.groupSaveFailed"),
+      });
     }
   }
 
@@ -1390,63 +2998,193 @@ export function App() {
     await requestJson(`/api/account-groups/${id}`, { method: "DELETE" });
     setDeletingGroupId(null);
     setGroupDeleteDialogOpen(false);
-    const groups = await loadJson<{ items: AccountGroup[] }>("/api/account-groups");
+    const groups = await loadJson<{ items: AccountGroup[] }>(
+      "/api/account-groups",
+    );
     setAccountGroups(groups.items);
-    await loadAccounts({ setAccounts, setAccountTotal, setAccountsError, setAccountsLoading, cancelled: () => false });
+    await loadAccounts({
+      setAccounts,
+      setAccountTotal,
+      setAccountsError,
+      setAccountsLoading,
+      cancelled: () => false,
+    });
   }
 
   async function addAccount() {
     if (!accountDraft.phone.trim()) {
-      setFeedback({ tone: "error", text: "手机号为必填项" });
+      setFeedback({ tone: "error", text: t("appFeedback.phoneRequired") });
       return;
     }
     try {
       const payload = {
         ...accountDraft,
         group_id: accountDraft.group_id ? Number(accountDraft.group_id) : null,
-        api_profile_id: accountDraft.api_profile_id ? Number(accountDraft.api_profile_id) : null,
+        api_profile_id: accountDraft.api_profile_id
+          ? Number(accountDraft.api_profile_id)
+          : null,
         api_source: "",
-        proxy_id: accountDraft.proxy_source === "inherit" ? null : accountDraft.proxy_id ? Number(accountDraft.proxy_id) : null,
+        proxy_id:
+          accountDraft.proxy_source === "inherit"
+            ? null
+            : accountDraft.proxy_id
+              ? Number(accountDraft.proxy_id)
+              : null,
       };
       if (editingAccountId) {
-        const updated = await requestJson<{ ok?: boolean; license_blocked?: boolean; message?: string }>(`/api/accounts/${editingAccountId}`, { method: "PUT", body: JSON.stringify(payload) });
+        const updated = await requestJson<{
+          ok?: boolean;
+          license_blocked?: boolean;
+          message?: string;
+        }>(`/api/accounts/${editingAccountId}`, {
+          method: "PUT",
+          body: JSON.stringify(payload),
+        });
         if (updated?.license_blocked) {
-          setFeedback({ tone: "error", text: updated.message || "当前套餐限制了账号规模，升级后可继续使用。" });
+          setFeedback({
+            tone: "error",
+            text: updated.message || t("appFeedback.accountScaleLimit"),
+          });
           return;
         }
       } else {
-        const created = await requestJson<{ ok?: boolean; license_blocked?: boolean; message?: string }>("/api/accounts", { method: "POST", body: JSON.stringify(payload) });
+        const created = await requestJson<{
+          ok?: boolean;
+          license_blocked?: boolean;
+          message?: string;
+        }>("/api/accounts", { method: "POST", body: JSON.stringify(payload) });
         if (created?.license_blocked) {
-          setFeedback({ tone: "error", text: created.message || "当前套餐账号数量已达上限，升级 PRO 版可管理更多账号。" });
+          setFeedback({
+            tone: "error",
+            text: created.message || t("appFeedback.accountCountLimit"),
+          });
           return;
         }
       }
-      await loadAccounts({ setAccounts, setAccountTotal, setAccountsError, setAccountsLoading, cancelled: () => false });
-      const groups = await loadJson<{ items: AccountGroup[] }>("/api/account-groups");
+      await loadAccounts({
+        setAccounts,
+        setAccountTotal,
+        setAccountsError,
+        setAccountsLoading,
+        cancelled: () => false,
+      });
+      const groups = await loadJson<{ items: AccountGroup[] }>(
+        "/api/account-groups",
+      );
       setAccountGroups(groups.items);
       setAccountDraft(EMPTY_ACCOUNT_DRAFT);
       setEditingAccountId(null);
       setAccountDialogOpen(false);
-      setFeedback({ tone: "success", text: "账号已保存" });
+      setFeedback({ tone: "success", text: t("appFeedback.accountSaved") });
     } catch (exc) {
-      setFeedback({ tone: "error", text: exc instanceof Error ? exc.message : "账号保存失败" });
+      setFeedback({
+        tone: "error",
+        text:
+          exc instanceof Error
+            ? exc.message
+            : t("appFeedback.accountSaveFailed"),
+      });
     }
   }
 
   async function startLoginAccount() {
     if (!loginAccountDraft.phone.trim()) {
-      setFeedback({ tone: "error", text: "手机号为必填项" });
+      setFeedback({ tone: "error", text: t("appFeedback.phoneRequired") });
       return;
     }
-    setLoginAccountDraft((current) => ({ ...current, loading: true, message: "正在发送验证码..." }));
+    setLoginAccountDraft((current) => ({
+      ...current,
+      loading: true,
+      message: t("appFeedback.sendingCode"),
+    }));
     try {
-      const result = await requestJson<{ ok: boolean; login_id?: string; message?: string }>("/api/accounts/login/start", { method: "POST", body: JSON.stringify({ phone: loginAccountDraft.phone, api_profile_id: loginAccountDraft.api_profile_id ? Number(loginAccountDraft.api_profile_id) : null, proxy_id: loginAccountDraft.proxy_source === "inherit" ? null : loginAccountDraft.proxy_id ? Number(loginAccountDraft.proxy_id) : null }) });
-      if (!result.ok || !result.login_id) throw new Error(result.message || "验证码发送失败");
-      setLoginAccountDraft((current) => ({ ...current, login_id: result.login_id || "", code: "", password: "", password_required: false, authorized: false, loading: false, message: result.message || "验证码已发送" }));
-      setFeedback({ tone: "success", text: result.message || "验证码已发送" });
+      const result = await requestJson<{
+        ok: boolean;
+        login_id?: string;
+        message?: string;
+        timeout?: number;
+      }>("/api/accounts/login/start", {
+        method: "POST",
+        body: JSON.stringify({
+          phone: loginAccountDraft.phone,
+          api_profile_id: loginAccountDraft.api_profile_id
+            ? Number(loginAccountDraft.api_profile_id)
+            : null,
+          proxy_id:
+            loginAccountDraft.proxy_source === "inherit"
+              ? null
+              : loginAccountDraft.proxy_id
+                ? Number(loginAccountDraft.proxy_id)
+                : null,
+        }),
+      });
+      if (!result.ok || !result.login_id)
+        throw new Error(result.message || t("appFeedback.sendCodeFailed"));
+      setLoginAccountDraft((current) => ({
+        ...current,
+        login_id: result.login_id || "",
+        code: "",
+        password: "",
+        password_required: false,
+        authorized: false,
+        resend_cooldown_seconds: Math.max(30, Number(result.timeout || 0)),
+        loading: false,
+        message: result.message || t("appFeedback.codeSent"),
+      }));
+      setFeedback({
+        tone: "success",
+        text: result.message || t("appFeedback.codeSent"),
+      });
     } catch (exc) {
-      const text = exc instanceof Error ? exc.message : "验证码发送失败";
-      setLoginAccountDraft((current) => ({ ...current, loading: false, message: text }));
+      const text =
+        exc instanceof Error ? exc.message : t("appFeedback.sendCodeFailed");
+      setLoginAccountDraft((current) => ({
+        ...current,
+        loading: false,
+        message: text,
+      }));
+      setFeedback({ tone: "error", text });
+    }
+  }
+
+  async function resendLoginAccountCode() {
+    if (!loginAccountDraft.login_id) return;
+    if (loginAccountDraft.resend_cooldown_seconds > 0) return;
+    setLoginAccountDraft((current) => ({
+      ...current,
+      loading: true,
+      message: t("appFeedback.resendingCode"),
+    }));
+    try {
+      const result = await requestJson<{
+        ok: boolean;
+        message?: string;
+        timeout?: number;
+      }>(`/api/accounts/login/${loginAccountDraft.login_id}/resend-code`, {
+        method: "POST",
+      });
+      if (!result.ok)
+        throw new Error(result.message || t("appFeedback.resendCodeFailed"));
+      const cooldown = Math.max(45, Number(result.timeout || 0));
+      setLoginAccountDraft((current) => ({
+        ...current,
+        code: "",
+        resend_cooldown_seconds: cooldown,
+        loading: false,
+        message: result.message || t("appFeedback.codeResent"),
+      }));
+      setFeedback({
+        tone: "success",
+        text: result.message || t("appFeedback.codeResent"),
+      });
+    } catch (exc) {
+      const text =
+        exc instanceof Error ? exc.message : t("appFeedback.resendCodeFailed");
+      setLoginAccountDraft((current) => ({
+        ...current,
+        loading: false,
+        message: text,
+      }));
       setFeedback({ tone: "error", text });
     }
   }
@@ -1454,18 +3192,53 @@ export function App() {
   async function confirmLoginAccountCode() {
     if (!loginAccountDraft.login_id) return;
     if (!loginAccountDraft.code.trim()) {
-      setFeedback({ tone: "error", text: "验证码为必填项" });
+      setFeedback({ tone: "error", text: t("appFeedback.codeRequired") });
       return;
     }
-    setLoginAccountDraft((current) => ({ ...current, loading: true, message: "正在登录..." }));
+    setLoginAccountDraft((current) => ({
+      ...current,
+      loading: true,
+      message: t("appFeedback.loggingIn"),
+    }));
     try {
-      const result = await requestJson<{ ok: boolean; authorized?: boolean; password_required?: boolean; display_name?: string; session_path?: string; message?: string }>(`/api/accounts/login/${loginAccountDraft.login_id}/code`, { method: "POST", body: JSON.stringify({ code: loginAccountDraft.code }) });
-      if (!result.ok) throw new Error(result.message || "验证码登录失败");
-      setLoginAccountDraft((current) => ({ ...current, display_name: result.display_name || current.display_name, session_path: result.session_path || current.session_path, authorized: Boolean(result.authorized), password_required: Boolean(result.password_required), loading: false, message: result.message || (result.password_required ? "请输入二级密码" : "登录成功") }));
-      setFeedback({ tone: "success", text: result.message || "登录成功" });
+      const result = await requestJson<{
+        ok: boolean;
+        authorized?: boolean;
+        password_required?: boolean;
+        display_name?: string;
+        session_path?: string;
+        message?: string;
+      }>(`/api/accounts/login/${loginAccountDraft.login_id}/code`, {
+        method: "POST",
+        body: JSON.stringify({ code: loginAccountDraft.code }),
+      });
+      if (!result.ok)
+        throw new Error(result.message || t("appFeedback.codeLoginFailed"));
+      setLoginAccountDraft((current) => ({
+        ...current,
+        display_name: result.display_name || current.display_name,
+        session_path: result.session_path || current.session_path,
+        authorized: Boolean(result.authorized),
+        password_required: Boolean(result.password_required),
+        loading: false,
+        message:
+          result.message ||
+          (result.password_required
+            ? t("appFeedback.twoFactorRequired")
+            : t("appFeedback.loginSuccess")),
+      }));
+      setFeedback({
+        tone: "success",
+        text: result.message || t("appFeedback.loginSuccess"),
+      });
     } catch (exc) {
-      const text = exc instanceof Error ? exc.message : "验证码登录失败";
-      setLoginAccountDraft((current) => ({ ...current, loading: false, message: text }));
+      const text =
+        exc instanceof Error ? exc.message : t("appFeedback.codeLoginFailed");
+      setLoginAccountDraft((current) => ({
+        ...current,
+        loading: false,
+        message: text,
+      }));
       setFeedback({ tone: "error", text });
     }
   }
@@ -1473,47 +3246,112 @@ export function App() {
   async function confirmLoginAccountPassword() {
     if (!loginAccountDraft.login_id) return;
     if (!loginAccountDraft.password.trim()) {
-      setFeedback({ tone: "error", text: "二级密码为必填项" });
+      setFeedback({ tone: "error", text: t("appFeedback.passwordRequired") });
       return;
     }
-    setLoginAccountDraft((current) => ({ ...current, loading: true, message: "正在验证二级密码..." }));
+    setLoginAccountDraft((current) => ({
+      ...current,
+      loading: true,
+      message: t("appFeedback.verifyingPassword"),
+    }));
     try {
-      const result = await requestJson<{ ok: boolean; authorized?: boolean; display_name?: string; session_path?: string; message?: string }>(`/api/accounts/login/${loginAccountDraft.login_id}/password`, { method: "POST", body: JSON.stringify({ password: loginAccountDraft.password }) });
-      if (!result.ok) throw new Error(result.message || "二级密码登录失败");
-      setLoginAccountDraft((current) => ({ ...current, display_name: result.display_name || current.display_name, session_path: result.session_path || current.session_path, authorized: Boolean(result.authorized), password_required: false, loading: false, message: result.message || "登录成功" }));
-      setFeedback({ tone: "success", text: result.message || "登录成功" });
+      const result = await requestJson<{
+        ok: boolean;
+        authorized?: boolean;
+        display_name?: string;
+        session_path?: string;
+        message?: string;
+      }>(`/api/accounts/login/${loginAccountDraft.login_id}/password`, {
+        method: "POST",
+        body: JSON.stringify({ password: loginAccountDraft.password }),
+      });
+      if (!result.ok)
+        throw new Error(result.message || t("appFeedback.passwordLoginFailed"));
+      setLoginAccountDraft((current) => ({
+        ...current,
+        display_name: result.display_name || current.display_name,
+        session_path: result.session_path || current.session_path,
+        authorized: Boolean(result.authorized),
+        password_required: false,
+        loading: false,
+        message: result.message || t("appFeedback.loginSuccess"),
+      }));
+      setFeedback({
+        tone: "success",
+        text: result.message || t("appFeedback.loginSuccess"),
+      });
     } catch (exc) {
-      const text = exc instanceof Error ? exc.message : "二级密码登录失败";
-      setLoginAccountDraft((current) => ({ ...current, loading: false, message: text }));
+      const text =
+        exc instanceof Error
+          ? exc.message
+          : t("appFeedback.passwordLoginFailed");
+      setLoginAccountDraft((current) => ({
+        ...current,
+        loading: false,
+        message: text,
+      }));
       setFeedback({ tone: "error", text });
     }
   }
 
   async function saveLoginAccount() {
     if (!loginAccountDraft.login_id || !loginAccountDraft.authorized) {
-      setFeedback({ tone: "error", text: "请先完成登录" });
+      setFeedback({ tone: "error", text: t("appFeedback.loginFirst") });
       return;
     }
-    setLoginAccountDraft((current) => ({ ...current, loading: true, message: "正在保存账号..." }));
+    setLoginAccountDraft((current) => ({
+      ...current,
+      loading: true,
+      message: t("appFeedback.savingAccount"),
+    }));
     try {
       const payload = {
         ...loginAccountDraft,
-        group_id: loginAccountDraft.group_id ? Number(loginAccountDraft.group_id) : null,
-        api_profile_id: loginAccountDraft.api_profile_id ? Number(loginAccountDraft.api_profile_id) : null,
+        group_id: loginAccountDraft.group_id
+          ? Number(loginAccountDraft.group_id)
+          : null,
+        api_profile_id: loginAccountDraft.api_profile_id
+          ? Number(loginAccountDraft.api_profile_id)
+          : null,
         api_source: "",
-        proxy_id: loginAccountDraft.proxy_source === "inherit" ? null : loginAccountDraft.proxy_id ? Number(loginAccountDraft.proxy_id) : null,
+        proxy_id:
+          loginAccountDraft.proxy_source === "inherit"
+            ? null
+            : loginAccountDraft.proxy_id
+              ? Number(loginAccountDraft.proxy_id)
+              : null,
       };
-      const result = await requestJson<{ ok: boolean; message?: string }>(`/api/accounts/login/${loginAccountDraft.login_id}/save`, { method: "POST", body: JSON.stringify(payload) });
-      if (!result.ok) throw new Error(result.message || "账号保存失败");
-      await loadAccounts({ setAccounts, setAccountTotal, setAccountsError, setAccountsLoading, cancelled: () => false });
-      const groups = await loadJson<{ items: AccountGroup[] }>("/api/account-groups");
+      const result = await requestJson<{ ok: boolean; message?: string }>(
+        `/api/accounts/login/${loginAccountDraft.login_id}/save`,
+        { method: "POST", body: JSON.stringify(payload) },
+      );
+      if (!result.ok)
+        throw new Error(result.message || t("appFeedback.accountSaveFailed"));
+      await loadAccounts({
+        setAccounts,
+        setAccountTotal,
+        setAccountsError,
+        setAccountsLoading,
+        cancelled: () => false,
+      });
+      const groups = await loadJson<{ items: AccountGroup[] }>(
+        "/api/account-groups",
+      );
       setAccountGroups(groups.items);
       setLoginAccountDraft(EMPTY_LOGIN_ACCOUNT_DRAFT);
       setLoginAccountDialogOpen(false);
-      setFeedback({ tone: "success", text: result.message || "账号已登录并保存" });
+      setFeedback({
+        tone: "success",
+        text: result.message || t("appFeedback.accountLoggedInSaved"),
+      });
     } catch (exc) {
-      const text = exc instanceof Error ? exc.message : "账号保存失败";
-      setLoginAccountDraft((current) => ({ ...current, loading: false, message: text }));
+      const text =
+        exc instanceof Error ? exc.message : t("appFeedback.accountSaveFailed");
+      setLoginAccountDraft((current) => ({
+        ...current,
+        loading: false,
+        message: text,
+      }));
       setFeedback({ tone: "error", text });
     }
   }
@@ -1524,7 +3362,9 @@ export function App() {
     setLoginAccountDraft(EMPTY_LOGIN_ACCOUNT_DRAFT);
     if (loginId) {
       try {
-        await requestJson(`/api/accounts/login/${loginId}`, { method: "DELETE" });
+        await requestJson(`/api/accounts/login/${loginId}`, {
+          method: "DELETE",
+        });
       } catch {
         // best-effort cleanup only
       }
@@ -1540,59 +3380,141 @@ export function App() {
     });
     setDeletingAccountId(null);
     setAccountDeleteDialogOpen(false);
-    await loadAccounts({ setAccounts, setAccountTotal, setAccountsError, setAccountsLoading, cancelled: () => false });
+    await loadAccounts({
+      setAccounts,
+      setAccountTotal,
+      setAccountsError,
+      setAccountsLoading,
+      cancelled: () => false,
+    });
   }
 
   async function bulkDeleteSelectedAccounts() {
     const accountIds = Array.from(selectedAccountIds);
     if (accountIds.length === 0) return;
-    await requestJson("/api/accounts/bulk-delete", { method: "POST", body: JSON.stringify({ account_ids: accountIds }) });
+    const confirmed = window.confirm(
+      t("appFeedback.bulkDeleteAccountsConfirm", { count: accountIds.length }),
+    );
+    if (!confirmed) return;
+    await requestJson("/api/accounts/bulk-delete", {
+      method: "POST",
+      body: JSON.stringify({ account_ids: accountIds }),
+    });
     setSelectedAccountIds(new Set());
-    setFeedback({ tone: "success", text: "选中账号已删除" });
-    await loadAccounts({ setAccounts, setAccountTotal, setAccountsError, setAccountsLoading, cancelled: () => false });
+    setFeedback({ tone: "success", text: t("appFeedback.selectedAccountsDeleted") });
+    await loadAccounts({
+      setAccounts,
+      setAccountTotal,
+      setAccountsError,
+      setAccountsLoading,
+      cancelled: () => false,
+    });
   }
 
   async function bulkMoveSelectedAccountsToGroup(groupId: number | null) {
     const accountIds = Array.from(selectedAccountIds);
     if (accountIds.length === 0) return;
-    const result = await requestJson<{ ok: boolean; updated: number; group_name?: string }>("/api/accounts/bulk-move-group", {
+    const result = await requestJson<{
+      ok: boolean;
+      updated: number;
+      group_name?: string;
+    }>("/api/accounts/bulk-move-group", {
       method: "POST",
       body: JSON.stringify({ account_ids: accountIds, group_id: groupId }),
     });
     if (result.ok) {
       setSelectedAccountIds(new Set());
-      setFeedback({ tone: "success", text: `已移动 ${result.updated} 个账号到${result.group_name || "未分组"}` });
-      await loadAccounts({ setAccounts, setAccountTotal, setAccountsError, setAccountsLoading, cancelled: () => false });
-      const groups = await loadJson<{ items: AccountGroup[] }>("/api/account-groups");
+      setFeedback({
+        tone: "success",
+        text: t("appFeedback.accountsMovedToGroup", {
+          count: result.updated,
+          group: result.group_name || t("appFeedback.ungrouped"),
+        }),
+      });
+      await loadAccounts({
+        setAccounts,
+        setAccountTotal,
+        setAccountsError,
+        setAccountsLoading,
+        cancelled: () => false,
+      });
+      const groups = await loadJson<{ items: AccountGroup[] }>(
+        "/api/account-groups",
+      );
       setAccountGroups(groups.items);
     } else {
-      setFeedback({ tone: "error", text: "批量变更分组失败" });
+      setFeedback({ tone: "error", text: t("appFeedback.bulkMoveGroupFailed") });
     }
   }
 
-  async function setBulkInviteTaskStatusFromDialog(taskId: number, status: "running" | "stopped") {
+  async function setBulkInviteTaskStatusFromDialog(
+    taskId: number,
+    status: "running" | "stopped",
+  ) {
     if (bulkInviteTaskStatusChanging) return;
     setBulkInviteTaskStatusChanging(true);
     try {
       await changeTaskStatus(taskId, status);
-      setEditingBulkInviteTask((current) => current?.id === taskId ? { ...current, status } : current);
+      setEditingBulkInviteTask((current) =>
+        current?.id === taskId ? { ...current, status } : current,
+      );
     } finally {
       setBulkInviteTaskStatusChanging(false);
     }
   }
 
-  async function setActiveUserCollectTaskStatusFromDialog(taskId: number, status: "running" | "stopped") {
+  async function setBulkJoinGroupsTaskStatusFromDialog(
+    taskId: number,
+    status: "running" | "stopped",
+  ) {
+    if (bulkJoinGroupsTaskStatusChanging) return;
+    setBulkJoinGroupsTaskStatusChanging(true);
+    try {
+      await changeTaskStatus(taskId, status);
+      setEditingBulkJoinGroupsTask((current) =>
+        current?.id === taskId ? { ...current, status } : current,
+      );
+    } finally {
+      setBulkJoinGroupsTaskStatusChanging(false);
+    }
+  }
+
+  async function setAssetGroupMessageTaskStatusFromDialog(
+    taskId: number,
+    status: "running" | "stopped",
+  ) {
+    if (assetGroupMessageTaskStatusChanging) return;
+    setAssetGroupMessageTaskStatusChanging(true);
+    try {
+      await changeTaskStatus(taskId, status);
+      setEditingAssetGroupMessageTask((current) =>
+        current?.id === taskId ? { ...current, status } : current,
+      );
+    } finally {
+      setAssetGroupMessageTaskStatusChanging(false);
+    }
+  }
+
+  async function setActiveUserCollectTaskStatusFromDialog(
+    taskId: number,
+    status: "running" | "stopped",
+  ) {
     if (activeUserCollectTaskStatusChanging) return;
     setActiveUserCollectTaskStatusChanging(true);
     try {
       await changeTaskStatus(taskId, status);
-      setEditingActiveUserCollectTask((current) => current?.id === taskId ? { ...current, status } : current);
+      setEditingActiveUserCollectTask((current) =>
+        current?.id === taskId ? { ...current, status } : current,
+      );
     } finally {
       setActiveUserCollectTaskStatusChanging(false);
     }
   }
 
-  async function setMonitorTaskStatusFromDialog(taskId: number, status: "running" | "stopped") {
+  async function setMonitorTaskStatusFromDialog(
+    taskId: number,
+    status: "running" | "stopped",
+  ) {
     if (taskStatusChanging) return;
     setTaskStatusChanging(true);
     try {
@@ -1603,23 +3525,33 @@ export function App() {
     }
   }
 
-  async function setGroupMessageTaskStatusFromDialog(taskId: number, status: "running" | "stopped") {
+  async function setGroupMessageTaskStatusFromDialog(
+    taskId: number,
+    status: "running" | "stopped",
+  ) {
     if (groupMessageTaskStatusChanging) return;
     setGroupMessageTaskStatusChanging(true);
     try {
       await changeTaskStatus(taskId, status);
-      setEditingGroupMessageTask((current) => current?.id === taskId ? { ...current, status } : current);
+      setEditingGroupMessageTask((current) =>
+        current?.id === taskId ? { ...current, status } : current,
+      );
     } finally {
       setGroupMessageTaskStatusChanging(false);
     }
   }
 
-  async function setAccountNurtureTaskStatusFromDialog(taskId: number, status: "running" | "stopped") {
+  async function setAccountNurtureTaskStatusFromDialog(
+    taskId: number,
+    status: "running" | "stopped",
+  ) {
     if (accountNurtureTaskStatusChanging) return;
     setAccountNurtureTaskStatusChanging(true);
     try {
       await changeTaskStatus(taskId, status);
-      setEditingAccountNurtureTask((current) => current?.id === taskId ? { ...current, status } : current);
+      setEditingAccountNurtureTask((current) =>
+        current?.id === taskId ? { ...current, status } : current,
+      );
     } finally {
       setAccountNurtureTaskStatusChanging(false);
     }
@@ -1628,142 +3560,394 @@ export function App() {
   async function bulkOnlineSelectedAccounts() {
     const accountIds = Array.from(selectedAccountIds);
     if (accountIds.length === 0) return;
-    setAccounts((current) => current.map((account) => selectedAccountIds.has(account.id) && account.status !== "online" ? { ...account, status: "connecting" } : account));
+    setAccounts((current) =>
+      current.map((account) =>
+        selectedAccountIds.has(account.id) && account.status !== "online"
+          ? { ...account, status: "connecting" }
+          : account,
+      ),
+    );
     try {
-      const result = await requestJson<{ ok: boolean; updated: number; failed: number; message: string }>("/api/accounts/bulk-online", {
+      const result = await requestJson<{
+        ok: boolean;
+        updated: number;
+        failed: number;
+        message: string;
+      }>("/api/accounts/bulk-online", {
         method: "POST",
         body: JSON.stringify({ account_ids: accountIds, online: true }),
       });
-      setFeedback({ tone: result.ok ? "success" : "error", text: result.message || `批量上线完成：成功 ${result.updated} / ${accountIds.length}` });
+      setFeedback({
+        tone: result.ok ? "success" : "error",
+        text:
+          result.message ||
+          t("appFeedback.bulkOnlineDone", {
+            updated: result.updated,
+            total: accountIds.length,
+          }),
+      });
     } catch (exc) {
-      setFeedback({ tone: "error", text: exc instanceof Error ? exc.message : "批量上线失败" });
+      setFeedback({
+        tone: "error",
+        text: exc instanceof Error ? exc.message : t("appFeedback.bulkOnlineFailed"),
+      });
     } finally {
-      await loadAccounts({ setAccounts, setAccountTotal, setAccountsError, setAccountsLoading, cancelled: () => false });
+      await loadAccounts({
+        setAccounts,
+        setAccountTotal,
+        setAccountsError,
+        setAccountsLoading,
+        cancelled: () => false,
+      });
     }
   }
 
   async function bulkOfflineSelectedAccounts() {
     const accountIds = Array.from(selectedAccountIds);
     if (accountIds.length === 0) return;
-    setAccounts((current) => current.map((account) => selectedAccountIds.has(account.id) && account.status === "online" ? { ...account, status: "disconnecting" } : account));
+    setAccounts((current) =>
+      current.map((account) =>
+        selectedAccountIds.has(account.id) && account.status === "online"
+          ? { ...account, status: "disconnecting" }
+          : account,
+      ),
+    );
     try {
-      const result = await requestJson<{ ok: boolean; updated: number; failed: number; message: string }>("/api/accounts/bulk-online", {
+      const result = await requestJson<{
+        ok: boolean;
+        updated: number;
+        failed: number;
+        message: string;
+      }>("/api/accounts/bulk-online", {
         method: "POST",
         body: JSON.stringify({ account_ids: accountIds, online: false }),
       });
-      setFeedback({ tone: result.ok ? "success" : "error", text: result.message || `批量下线完成：成功 ${result.updated} / ${accountIds.length}` });
+      setFeedback({
+        tone: result.ok ? "success" : "error",
+        text:
+          result.message ||
+          t("appFeedback.bulkOfflineDone", {
+            updated: result.updated,
+            total: accountIds.length,
+          }),
+      });
     } catch (exc) {
-      setFeedback({ tone: "error", text: exc instanceof Error ? exc.message : "批量下线失败" });
+      setFeedback({
+        tone: "error",
+        text: exc instanceof Error ? exc.message : t("appFeedback.bulkOfflineFailed"),
+      });
     } finally {
-      await loadAccounts({ setAccounts, setAccountTotal, setAccountsError, setAccountsLoading, cancelled: () => false });
+      await loadAccounts({
+        setAccounts,
+        setAccountTotal,
+        setAccountsError,
+        setAccountsLoading,
+        cancelled: () => false,
+      });
     }
   }
 
   async function bulkValidateSelectedAccounts() {
     const accountIds = Array.from(selectedAccountIds);
     if (accountIds.length === 0) return;
-    setAccounts((current) => current.map((account) => selectedAccountIds.has(account.id) ? { ...account, status: "validating" } : account));
-    setFeedback({ tone: "success", text: "批量验证已开始，请查看状态和日志进度" });
+    setAccounts((current) =>
+      current.map((account) =>
+        selectedAccountIds.has(account.id)
+          ? { ...account, status: "validating" }
+          : account,
+      ),
+    );
+    setFeedback({
+      tone: "success",
+      text: t("appFeedback.bulkValidateStarted"),
+    });
     try {
-      const result = await requestJson<{ ok: boolean; updated: number; failed: number; message: string }>("/api/accounts/bulk-validate", {
+      const result = await requestJson<{
+        ok: boolean;
+        updated: number;
+        failed: number;
+        message: string;
+      }>("/api/accounts/bulk-validate", {
         method: "POST",
         body: JSON.stringify({ account_ids: accountIds }),
       });
-      setFeedback({ tone: result.ok ? "success" : "error", text: result.message || `批量验证完成：成功 ${result.updated} / ${accountIds.length}` });
+      setFeedback({
+        tone: result.ok ? "success" : "error",
+        text:
+          result.message ||
+          t("appFeedback.bulkValidateDone", {
+            updated: result.updated,
+            total: accountIds.length,
+          }),
+      });
     } catch (exc) {
-      setFeedback({ tone: "error", text: exc instanceof Error ? exc.message : "批量验证失败" });
+      setFeedback({
+        tone: "error",
+        text: exc instanceof Error ? exc.message : t("appFeedback.bulkValidateFailed"),
+      });
     } finally {
-      await loadAccounts({ setAccounts, setAccountTotal, setAccountsError, setAccountsLoading, cancelled: () => false });
+      await loadAccounts({
+        setAccounts,
+        setAccountTotal,
+        setAccountsError,
+        setAccountsLoading,
+        cancelled: () => false,
+      });
     }
   }
 
-  async function bulkAssignSelectedAccountProxies(sourceType: "manual" | "subscription") {
+  async function bulkAssignSelectedAccountProxies(
+    sourceType: "manual" | "subscription",
+  ) {
     const accountIds = Array.from(selectedAccountIds);
     if (accountIds.length === 0) return;
-    const label = sourceType === "manual" ? "手工代理" : "机场订阅代理";
+    const label = sourceType === "manual" ? t("appFeedback.manualProxyLabel") : t("appFeedback.subscriptionProxyLabel");
     try {
-      const result = await requestJson<{ ok: boolean; updated: number; message: string }>("/api/accounts/bulk-assign-proxy", {
+      const result = await requestJson<{
+        ok: boolean;
+        updated: number;
+        message: string;
+      }>("/api/accounts/bulk-assign-proxy", {
         method: "POST",
-        body: JSON.stringify({ account_ids: accountIds, source_type: sourceType }),
+        body: JSON.stringify({
+          account_ids: accountIds,
+          source_type: sourceType,
+        }),
       });
-      setFeedback({ tone: result.ok ? "success" : "error", text: result.message || `已智能分配${label}` });
-      await loadAccounts({ setAccounts, setAccountTotal, setAccountsError, setAccountsLoading, cancelled: () => false });
+      setFeedback({
+        tone: result.ok ? "success" : "error",
+        text: result.message || t("appFeedback.smartAssignProxyDone", { label }),
+      });
+      await loadAccounts({
+        setAccounts,
+        setAccountTotal,
+        setAccountsError,
+        setAccountsLoading,
+        cancelled: () => false,
+      });
     } catch (exc) {
-      setFeedback({ tone: "error", text: exc instanceof Error ? exc.message : `智能分配${label}失败` });
+      setFeedback({
+        tone: "error",
+        text: exc instanceof Error ? exc.message : t("appFeedback.smartAssignProxyFailed", { label }),
+      });
     }
   }
 
   async function toggleAccountOnline(id: number, online: boolean) {
-    setAccounts((current) => current.map((account) => account.id === id ? { ...account, status: online ? "connecting" : "disconnecting" } : account));
+    setAccounts((current) =>
+      current.map((account) =>
+        account.id === id
+          ? { ...account, status: online ? "connecting" : "disconnecting" }
+          : account,
+      ),
+    );
     try {
-      const result = await requestJson<{ ok: boolean; message?: string; status?: string }>(`/api/accounts/${id}/online`, { method: "POST", body: JSON.stringify({ online }) });
-      setFeedback({ tone: result.ok ? "success" : "error", text: result.message || (online ? "账号已上线" : "账号已下线") });
+      const result = await requestJson<{
+        ok: boolean;
+        message?: string;
+        status?: string;
+      }>(`/api/accounts/${id}/online`, {
+        method: "POST",
+        body: JSON.stringify({ online }),
+      });
+      setFeedback({
+        tone: result.ok ? "success" : "error",
+        text:
+          result.message ||
+          (online
+            ? t("appFeedback.accountOnlineDone")
+            : t("appFeedback.accountOfflineDone")),
+      });
     } catch (exc) {
-      setFeedback({ tone: "error", text: exc instanceof Error ? exc.message : (online ? "账号上线失败" : "账号下线失败") });
+      setFeedback({
+        tone: "error",
+        text:
+          exc instanceof Error
+            ? exc.message
+            : online
+              ? t("appFeedback.accountOnlineFailed")
+              : t("appFeedback.accountOfflineFailed"),
+      });
     } finally {
-      await loadAccounts({ setAccounts, setAccountTotal, setAccountsError, setAccountsLoading, cancelled: () => false });
+      await loadAccounts({
+        setAccounts,
+        setAccountTotal,
+        setAccountsError,
+        setAccountsLoading,
+        cancelled: () => false,
+      });
     }
   }
 
-  async function toggleAccountMessageNotifications(id: number, enabled: boolean) {
+  async function toggleAccountMessageNotifications(
+    id: number,
+    enabled: boolean,
+  ) {
     try {
-      const result = await requestJson<{ ok: boolean; message?: string; enabled?: boolean }>(`/api/accounts/${id}/message-notifications`, { method: "POST", body: JSON.stringify({ enabled }) });
-      setFeedback({ tone: result.ok ? "success" : "error", text: result.message || (enabled ? "账号接收消息已开启" : "账号接收消息已关闭") });
+      const result = await requestJson<{
+        ok: boolean;
+        message?: string;
+        enabled?: boolean;
+      }>(`/api/accounts/${id}/message-notifications`, {
+        method: "POST",
+        body: JSON.stringify({ enabled }),
+      });
+      setFeedback({
+        tone: result.ok ? "success" : "error",
+        text:
+          result.message ||
+          (enabled
+            ? t("appFeedback.accountNotificationsEnabled")
+            : t("appFeedback.accountNotificationsDisabled")),
+      });
     } catch (exc) {
-      const message = exc instanceof Error && exc.message !== "Failed to fetch" ? exc.message : `后端未响应，${enabled ? "开启" : "关闭"}账号接收消息失败`;
+      const message =
+        exc instanceof Error && exc.message !== "Failed to fetch"
+          ? exc.message
+          : t("appFeedback.accountNotificationsFailed", {
+              action: enabled ? t("tasksConsole.enable") : t("tasksConsole.disable"),
+            });
       setFeedback({ tone: "error", text: message });
     } finally {
-      await loadAccounts({ setAccounts, setAccountTotal, setAccountsError, setAccountsLoading, cancelled: () => false });
+      await loadAccounts({
+        setAccounts,
+        setAccountTotal,
+        setAccountsError,
+        setAccountsLoading,
+        cancelled: () => false,
+      });
     }
   }
 
   async function validateAccountRow(id: number) {
-    setAccounts((current) => current.map((account) => account.id === id ? { ...account, status: "validating" } : account));
-    setFeedback({ tone: "success", text: "账号验证已开始，请查看状态和日志进度" });
-    const result = await requestJson<{ ok: boolean; message?: string; status?: string }>(`/api/accounts/${id}/validate`, { method: "POST" });
-    setFeedback({ tone: result.ok ? "success" : "error", text: result.message || "账号验证已完成" });
-    await loadAccounts({ setAccounts, setAccountTotal, setAccountsError, setAccountsLoading, cancelled: () => false });
+    setAccounts((current) =>
+      current.map((account) =>
+        account.id === id ? { ...account, status: "validating" } : account,
+      ),
+    );
+    setFeedback({
+      tone: "success",
+      text: t("appFeedback.accountValidateStarted"),
+    });
+    const result = await requestJson<{
+      ok: boolean;
+      message?: string;
+      status?: string;
+    }>(`/api/accounts/${id}/validate`, { method: "POST" });
+    setFeedback({
+      tone: result.ok ? "success" : "error",
+      text: result.message || t("appFeedback.accountValidateDone"),
+    });
+    await loadAccounts({
+      setAccounts,
+      setAccountTotal,
+      setAccountsError,
+      setAccountsLoading,
+      cancelled: () => false,
+    });
   }
 
   async function importSessionFiles() {
     if (!sessionImportDraft.directory.trim()) {
-      setFeedback({ tone: "error", text: "Session 目录为必填项" });
+      setFeedback({ tone: "error", text: t("appFeedback.sessionDirectoryRequired") });
       return;
     }
     try {
-      await requestJson("/api/accounts/import-sessions", {
+      const result = await requestJson<{
+        ok: boolean;
+        message?: string;
+        hardening?: SessionHardeningSummary | null;
+      }>("/api/accounts/import-sessions", {
         method: "POST",
         body: JSON.stringify({
           directory: sessionImportDraft.directory,
-          group_id: sessionImportDraft.group_id ? Number(sessionImportDraft.group_id) : null,
-          api_profile_id: sessionImportDraft.api_profile_id ? Number(sessionImportDraft.api_profile_id) : null,
+          group_id: sessionImportDraft.group_id
+            ? Number(sessionImportDraft.group_id)
+            : null,
+          api_profile_id: sessionImportDraft.api_profile_id
+            ? Number(sessionImportDraft.api_profile_id)
+            : null,
           api_source: "",
-          proxy_id: sessionImportDraft.proxy_source === "inherit" ? null : sessionImportDraft.proxy_id ? Number(sessionImportDraft.proxy_id) : null,
+          proxy_id:
+            sessionImportDraft.proxy_source === "inherit"
+              ? null
+              : sessionImportDraft.proxy_id
+                ? Number(sessionImportDraft.proxy_id)
+                : null,
+          harden_after_import: sessionImportDraft.harden_after_import,
         }),
       });
       setSessionImportDialogOpen(false);
-      setSessionImportDraft({ directory: "", group_id: "", api_profile_id: "", proxy_source: "inherit", proxy_id: "" });
-      setFeedback({ tone: "success", text: "Session 导入完成" });
-      await loadAccounts({ setAccounts, setAccountTotal, setAccountsError, setAccountsLoading, cancelled: () => false });
-      const groups = await loadJson<{ items: AccountGroup[] }>("/api/account-groups");
+      setSessionImportDraft({
+        directory: "",
+        group_id: "",
+        api_profile_id: "",
+        proxy_source: "inherit",
+        proxy_id: "",
+        harden_after_import: false,
+      });
+      setFeedback({
+        tone: result.hardening?.failed ? "error" : "success",
+        text: result.hardening?.message || t("appFeedback.sessionImportDone"),
+      });
+      await loadAccounts({
+        setAccounts,
+        setAccountTotal,
+        setAccountsError,
+        setAccountsLoading,
+        cancelled: () => false,
+      });
+      const groups = await loadJson<{ items: AccountGroup[] }>(
+        "/api/account-groups",
+      );
       setAccountGroups(groups.items);
     } catch (exc) {
-      setFeedback({ tone: "error", text: exc instanceof Error ? exc.message : "Session 导入失败" });
+      setFeedback({
+        tone: "error",
+        text: exc instanceof Error ? exc.message : t("appFeedback.sessionImportFailed"),
+      });
     }
   }
 
   function openGroupEditor(group: AccountGroup) {
     setEditingGroupId(group.id);
     const proxy = proxies.find((item) => item.id === group.default_proxy_id);
-    setGroupDraft({ name: group.name, description: group.description, api_profile_id: group.api_profile_id ? String(group.api_profile_id) : "", default_proxy_source: !group.default_proxy_id ? "inherit" : proxy?.source_type === "subscription" ? "subscription" : "manual", default_proxy_id: group.default_proxy_id ? String(group.default_proxy_id) : "", risk_policy: group.risk_policy });
+    setGroupDraft({
+      name: group.name,
+      description: group.description,
+      api_profile_id: group.api_profile_id ? String(group.api_profile_id) : "",
+      default_proxy_source: !group.default_proxy_id
+        ? "inherit"
+        : proxy?.source_type === "subscription"
+          ? "subscription"
+          : "manual",
+      default_proxy_id: group.default_proxy_id
+        ? String(group.default_proxy_id)
+        : "",
+      risk_policy: group.risk_policy,
+    });
     setGroupDialogOpen(true);
   }
 
   function openAccountEditor(account: Account) {
     setEditingAccountId(account.id);
     setSelectedGroupId(account.group_id);
-      const proxy = proxies.find((item) => item.id === account.proxy_id);
-      setAccountDraft({ phone: account.phone, display_name: account.display_name, group_id: account.group_id ? String(account.group_id) : "", api_profile_id: account.api_profile_id ? String(account.api_profile_id) : "", proxy_source: !account.proxy_id ? "inherit" : proxy?.source_type === "subscription" ? "subscription" : "manual", proxy_id: account.proxy_id ? String(account.proxy_id) : "", session_path: account.session_path || "" });
+    const proxy = proxies.find((item) => item.id === account.proxy_id);
+    setAccountDraft({
+      phone: account.phone,
+      display_name: account.display_name,
+      group_id: account.group_id ? String(account.group_id) : "",
+      api_profile_id: account.api_profile_id
+        ? String(account.api_profile_id)
+        : "",
+      proxy_source: !account.proxy_id
+        ? "inherit"
+        : proxy?.source_type === "subscription"
+          ? "subscription"
+          : "manual",
+      proxy_id: account.proxy_id ? String(account.proxy_id) : "",
+      session_path: account.session_path || "",
+    });
     setAccountDialogOpen(true);
   }
 
@@ -1783,6 +3967,7 @@ export function App() {
   }
 
   async function clearLogRows() {
+    if (!window.confirm(t("logs.confirmClear"))) return;
     await requestJson("/api/logs", { method: "DELETE" });
     await refreshLogs();
   }
@@ -1793,67 +3978,133 @@ export function App() {
   }
 
   async function refreshProxyRuntimeStatus() {
-    const data = await loadJson<ProxyRuntimeStatus>("/api/proxy-runtime/status");
+    const data = await loadJson<ProxyRuntimeStatus>(
+      "/api/proxy-runtime/status",
+    );
     setProxyRuntimeStatus(data);
   }
 
   async function refreshProxySubscriptions() {
-    const data = await loadJson<{ items: ProxySubscriptionRow[] }>("/api/proxy-subscriptions");
+    const data = await loadJson<{ items: ProxySubscriptionRow[] }>(
+      "/api/proxy-subscriptions",
+    );
     setProxySubscriptions(data.items);
     await refreshProxyRuntimeStatus();
     await refreshProxies();
   }
 
   async function restartProxyRuntimeNow() {
-    const result = await requestJson<ProxyRuntimeStatus>("/api/proxy-runtime/restart", { method: "POST" });
+    const result = await requestJson<ProxyRuntimeStatus>(
+      "/api/proxy-runtime/restart",
+      { method: "POST" },
+    );
     setProxyRuntimeStatus(result);
-    showFeedback(result.ok ? "success" : "error", proxyStatusFeedbackText(result, result.running ? "代理核心已启动" : "代理核心重启完成"));
+    showFeedback(
+      result.ok ? "success" : "error",
+      proxyStatusFeedbackText(
+        result,
+        result.running
+          ? t("appFeedback.proxyRuntimeStarted")
+          : t("appFeedback.proxyRuntimeRestarted"),
+      ),
+    );
     await refreshProxies();
   }
 
   async function stopProxyRuntimeNow() {
-    const result = await requestJson<ProxyRuntimeStatus>("/api/proxy-runtime/stop", { method: "POST" });
+    const result = await requestJson<ProxyRuntimeStatus>(
+      "/api/proxy-runtime/stop",
+      { method: "POST" },
+    );
     setProxyRuntimeStatus(result);
-    showFeedback(result.ok ? "success" : "error", proxyStatusFeedbackText(result, "代理核心已停止"));
+    showFeedback(
+      result.ok ? "success" : "error",
+      proxyStatusFeedbackText(result, t("appFeedback.proxyRuntimeStopped")),
+    );
     await refreshProxies();
   }
 
   async function refreshProxySubscriptionsWithFeedback() {
-    showProgress("正在刷新机场订阅列表...");
+    showProgress(t("appFeedback.subscriptionRefreshListProgress"));
     try {
       await refreshProxySubscriptions();
-      showFeedback("success", "机场订阅列表已刷新");
+      showFeedback("success", t("appFeedback.subscriptionRefreshListDone"));
     } catch (exc) {
-      showFeedback("error", exc instanceof Error ? exc.message : "机场订阅列表刷新失败");
+      showFeedback(
+        "error",
+        exc instanceof Error
+          ? exc.message
+          : t("appFeedback.subscriptionRefreshListFailed"),
+      );
     }
   }
 
   async function refreshProxySubscriptionRow(id: number) {
     const target = proxySubscriptions.find((item) => item.id === id);
-    showProgress(`正在刷新订阅 ${target?.name || id}...`);
+    showProgress(
+      t("appFeedback.subscriptionRefreshing", { name: target?.name || id }),
+    );
     try {
-      const result = await requestJson<{ ok: boolean; message: string }>(`/api/proxy-subscriptions/${id}/refresh`, { method: "POST" });
-      showFeedback(result.ok ? "success" : "error", result.ok ? result.message : "代理核心异常，请查看日志");
+      const result = await requestJson<{ ok: boolean; message: string }>(
+        `/api/proxy-subscriptions/${id}/refresh`,
+        { method: "POST" },
+      );
+      showFeedback(
+        result.ok ? "success" : "error",
+        result.ok ? result.message : t("appFeedback.proxyRuntimeError"),
+      );
       await refreshProxySubscriptions();
     } catch (exc) {
-      showFeedback("error", exc instanceof Error ? exc.message : "订阅刷新失败");
+      showFeedback(
+        "error",
+        exc instanceof Error
+          ? exc.message
+          : t("appFeedback.subscriptionRefreshFailed"),
+      );
     }
   }
 
-  async function speedTestProxySubscriptionNodes(target: ProxySubscriptionRow, nodes: ProxySubscriptionNodePreview[], options?: { prefix?: string; subscriptionIndex?: number; subscriptionTotal?: number; progressOffset?: number; totalNodes?: number }) {
+  async function speedTestProxySubscriptionNodes(
+    target: ProxySubscriptionRow,
+    nodes: ProxySubscriptionNodePreview[],
+    options?: {
+      prefix?: string;
+      subscriptionIndex?: number;
+      subscriptionTotal?: number;
+      progressOffset?: number;
+      totalNodes?: number;
+    },
+  ) {
     let testedCount = 0;
     let successCount = 0;
     for (const node of nodes) {
       const currentNode = (options?.progressOffset ?? 0) + testedCount + 1;
       const totalNodes = options?.totalNodes ?? nodes.length;
-      const prefix = options?.prefix || "正在测速订阅";
-      const subscriptionText = options?.subscriptionTotal ? ` ${options.subscriptionIndex}/${options.subscriptionTotal}` : "";
-      showProgress(`${prefix}${subscriptionText} ${currentNode}/${totalNodes}: ${target.name} / ${node.name}`);
-      const result = await requestJson<{ ok: boolean; message: string; node?: ProxySubscriptionNodePreview | null }>(`/api/proxy-subscriptions/${target.id}/speed-test-node`, {
+      const prefix = options?.prefix || t("appFeedback.speedTestingAllPrefix");
+      const subscriptionText = options?.subscriptionTotal
+        ? ` ${options.subscriptionIndex}/${options.subscriptionTotal}`
+        : "";
+      showProgress(
+        `${prefix}${subscriptionText} ${currentNode}/${totalNodes}: ${target.name} / ${node.name}`,
+      );
+      const result = await requestJson<{
+        ok: boolean;
+        message: string;
+        node?: ProxySubscriptionNodePreview | null;
+      }>(`/api/proxy-subscriptions/${target.id}/speed-test-node`, {
         method: "POST",
-        body: JSON.stringify({ node_key: subscriptionNodeKey(node) }),
+        body: JSON.stringify({
+          node_key: subscriptionNodeKey(node),
+          name: node.name || "",
+          type: node.type || "",
+          server: node.server || "",
+          port: Number(node.port || 0),
+          assigned_port: Number(node.assigned_port || 0),
+          node_index: Number(node._node_index ?? 0),
+        }),
       });
-      if (!result.ok) throw new Error(result.message || "节点测速失败");
+      if (!result.ok)
+        throw new Error(result.message || t("appFeedback.nodeSpeedTestFailed"));
       testedCount += 1;
       if (result.node?.test_status === "ok") successCount += 1;
       await refreshProxySubscriptions();
@@ -1863,43 +4114,71 @@ export function App() {
 
   async function speedTestProxySubscriptionRow(id: number) {
     const target = proxySubscriptions.find((item) => item.id === id);
-    const visibleNodes = ((target?.nodes && target.nodes.length > 0 ? target.nodes : target?.preview_nodes) || []).filter((node) => Boolean(node.server) && Number(node.port || 0) > 0);
+    const visibleNodes = (
+      (target?.nodes && target.nodes.length > 0
+        ? target.nodes
+        : target?.preview_nodes) || []
+    ).filter((node) => Boolean(node.server) && Number(node.port || 0) > 0);
     if (!target || visibleNodes.length === 0) {
-      showFeedback("error", "请先刷新订阅，当前没有可测速节点");
+      showFeedback("error", t("appFeedback.noSpeedTestNodes"));
       return;
     }
-    showProgress(`正在测速订阅 ${target.name} 0/${visibleNodes.length}...`);
+    showProgress(
+      t("appFeedback.speedTestingSubscription", {
+        name: target.name,
+        total: visibleNodes.length,
+      }),
+    );
     try {
-      const result = await speedTestProxySubscriptionNodes(target, visibleNodes);
-      showFeedback(result.successCount === result.testedCount ? "success" : "error", `测速完成：成功 ${result.successCount} / ${result.testedCount}`);
+      const result = await speedTestProxySubscriptionNodes(
+        target,
+        visibleNodes,
+      );
+      showFeedback(
+        result.successCount === result.testedCount ? "success" : "error",
+        t("appFeedback.speedTestDone", {
+          success: result.successCount,
+          total: result.testedCount,
+        }),
+      );
     } catch (exc) {
-      showFeedback("error", exc instanceof Error ? exc.message : "订阅测速失败");
+      showFeedback(
+        "error",
+        exc instanceof Error
+          ? exc.message
+          : t("appFeedback.subscriptionSpeedTestFailed"),
+      );
       await refreshProxySubscriptions();
     }
   }
-
 
   async function speedTestAllProxySubscriptions() {
     const targets = proxySubscriptions
       .map((item) => ({
         item,
-        nodes: ((item.nodes && item.nodes.length > 0 ? item.nodes : item.preview_nodes) || [])
-          .filter((node) => Boolean(node.server) && Number(node.port || 0) > 0),
+        nodes: (
+          (item.nodes && item.nodes.length > 0
+            ? item.nodes
+            : item.preview_nodes) || []
+        ).filter((node) => Boolean(node.server) && Number(node.port || 0) > 0),
       }))
       .filter(({ nodes }) => nodes.length > 0);
-    const totalNodes = targets.reduce((total, target) => total + target.nodes.length, 0);
+    const totalNodes = targets.reduce(
+      (total, target) => total + target.nodes.length,
+      0,
+    );
     if (targets.length === 0 || totalNodes === 0) {
-      showFeedback("error", "请先刷新订阅，当前没有可测速节点");
+      showFeedback("error", t("appFeedback.noSpeedTestNodes"));
       return;
     }
-    showProgress(`正在全部测速 0/${targets.length} 个订阅...`);
+    showProgress(t("appFeedback.speedTestingAll", { total: targets.length }));
     try {
       let successCount = 0;
       let testedNodeCount = 0;
       for (const [index, { item, nodes }] of targets.entries()) {
         try {
           const result = await speedTestProxySubscriptionNodes(item, nodes, {
-            prefix: "正在全部测速",
+            prefix: t("appFeedback.speedTestingAllPrefix"),
             subscriptionIndex: index + 1,
             subscriptionTotal: targets.length,
             progressOffset: testedNodeCount,
@@ -1911,109 +4190,203 @@ export function App() {
           console.warn(`订阅测速失败: ${item.name}`, nodeError);
         }
       }
-      const summary = `全部测速完成：成功 ${successCount} / ${testedNodeCount || totalNodes}`;
-      showFeedback(successCount === (testedNodeCount || totalNodes) ? "success" : "error", summary);
+      const summary = t("appFeedback.allSpeedTestDone", {
+        success: successCount,
+        total: testedNodeCount || totalNodes,
+      });
+      showFeedback(
+        successCount === (testedNodeCount || totalNodes) ? "success" : "error",
+        summary,
+      );
     } catch (exc) {
-      showFeedback("error", exc instanceof Error ? exc.message : "全部测速失败");
+      showFeedback(
+        "error",
+        exc instanceof Error
+          ? exc.message
+          : t("appFeedback.allSpeedTestFailed"),
+      );
     }
   }
 
-
   async function toggleProxySubscriptionEnabled(id: number, enabled: boolean) {
     const target = proxySubscriptions.find((item) => item.id === id);
-    showProgress(`${enabled ? "正在启用" : "正在停用"}订阅 ${target?.name || id}...`);
+    showProgress(
+      t(
+        enabled
+          ? "appFeedback.enablingSubscription"
+          : "appFeedback.disablingSubscription",
+        { name: target?.name || id },
+      ),
+    );
     try {
-      const result = await requestJson<{ ok: boolean; message: string }>(`/api/proxy-subscriptions/${id}/enabled`, { method: "POST", body: JSON.stringify({ enabled }) });
-      showFeedback(result.ok ? "success" : "error", result.ok ? result.message : "代理核心异常，请查看日志");
+      const result = await requestJson<{ ok: boolean; message: string }>(
+        `/api/proxy-subscriptions/${id}/enabled`,
+        { method: "POST", body: JSON.stringify({ enabled }) },
+      );
+      showFeedback(
+        result.ok ? "success" : "error",
+        result.ok ? result.message : t("appFeedback.proxyRuntimeError"),
+      );
       await refreshProxySubscriptions();
     } catch (exc) {
-      showFeedback("error", exc instanceof Error ? exc.message : "订阅启停失败");
+      showFeedback(
+        "error",
+        exc instanceof Error
+          ? exc.message
+          : t("appFeedback.subscriptionToggleFailed"),
+      );
     }
   }
 
   async function addProxy() {
     if (!proxyDraft.name.trim()) {
-      setFeedback({ tone: "error", text: "代理名称为必填项" });
+      setFeedback({ tone: "error", text: t("appFeedback.proxyNameRequired") });
       return;
     }
     if (!proxyDraft.proxy_host.trim()) {
-      setFeedback({ tone: "error", text: "服务器地址为必填项" });
+      setFeedback({ tone: "error", text: t("appFeedback.proxyHostRequired") });
       return;
     }
     if (!proxyDraft.proxy_port.trim()) {
-      setFeedback({ tone: "error", text: "端口为必填项" });
+      setFeedback({ tone: "error", text: t("appFeedback.proxyPortRequired") });
       return;
     }
     if (proxyDraft.proxy_type === "mtproto" && !proxyDraft.secret.trim()) {
-      setFeedback({ tone: "error", text: "MTProto Secret 为必填项" });
+      setFeedback({
+        tone: "error",
+        text: t("appFeedback.mtprotoSecretRequired"),
+      });
       return;
     }
     if (editingProxyId) {
       const target = proxies.find((proxy) => proxy.id === editingProxyId);
       if (target?.source_type === "subscription") {
-        setFeedback({ tone: "error", text: "订阅同步代理不可手动编辑，请在机场订阅中刷新或调整" });
+        setFeedback({
+          tone: "error",
+          text: t("appFeedback.subscriptionProxyEditBlocked"),
+        });
         return;
       }
     }
     try {
-      const payload = { ...proxyDraft, proxy_port: Number(proxyDraft.proxy_port) };
+      const payload = {
+        ...proxyDraft,
+        proxy_port: Number(proxyDraft.proxy_port),
+      };
       if (editingProxyId) {
-        await requestJson(`/api/proxies/${editingProxyId}`, { method: "PUT", body: JSON.stringify(payload) });
+        await requestJson(`/api/proxies/${editingProxyId}`, {
+          method: "PUT",
+          body: JSON.stringify(payload),
+        });
       } else {
-        await requestJson("/api/proxies", { method: "POST", body: JSON.stringify(payload) });
+        await requestJson("/api/proxies", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
       }
       setProxyDraft(EMPTY_PROXY_DRAFT);
       setEditingProxyId(null);
       setProxyDialogOpen(false);
-      setFeedback({ tone: "success", text: "代理已保存" });
+      setFeedback({ tone: "success", text: t("appFeedback.proxySaved") });
       await refreshProxies();
     } catch (exc) {
-      setFeedback({ tone: "error", text: exc instanceof Error ? exc.message : "代理保存失败" });
+      setFeedback({
+        tone: "error",
+        text:
+          exc instanceof Error ? exc.message : t("appFeedback.proxySaveFailed"),
+      });
     }
   }
 
   function openProxyEditor(proxy: ProxyRow) {
     setEditingProxyId(proxy.id);
-    setProxyDraft({ name: proxy.name, proxy_type: proxy.proxy_type === "mtproto" ? "mtproto" : "socks5", proxy_host: proxy.proxy_host, proxy_port: String(proxy.proxy_port || ""), username: proxy.username || "", password: proxy.password || "", secret: proxy.secret || "" });
+    setProxyDraft({
+      name: proxy.name,
+      proxy_type: proxy.proxy_type === "mtproto" ? "mtproto" : "socks5",
+      proxy_host: proxy.proxy_host,
+      proxy_port: String(proxy.proxy_port || ""),
+      username: proxy.username || "",
+      password: proxy.password || "",
+      secret: proxy.secret || "",
+    });
     setProxyDialogOpen(true);
   }
 
   async function bulkImportProxies() {
     if (!proxyBulkText.trim()) {
-      setFeedback({ tone: "error", text: "请先输入要导入的代理内容" });
+      setFeedback({
+        tone: "error",
+        text: t("appFeedback.proxyImportTextRequired"),
+      });
       return;
     }
     try {
-      await requestJson("/api/proxies/bulk-import", { method: "POST", body: JSON.stringify({ text: proxyBulkText }) });
+      await requestJson("/api/proxies/bulk-import", {
+        method: "POST",
+        body: JSON.stringify({ text: proxyBulkText }),
+      });
       setProxyBulkText("");
       setProxyBulkDialogOpen(false);
-      setFeedback({ tone: "success", text: "代理批量导入完成" });
+      setFeedback({
+        tone: "success",
+        text: t("appFeedback.proxyBulkImportDone"),
+      });
       await refreshProxies();
     } catch (exc) {
-      setFeedback({ tone: "error", text: exc instanceof Error ? exc.message : "代理批量导入失败" });
+      setFeedback({
+        tone: "error",
+        text:
+          exc instanceof Error
+            ? exc.message
+            : t("appFeedback.proxyBulkImportFailed"),
+      });
     }
   }
 
   async function testProxyRow(id: number) {
     const target = proxies.find((proxy) => proxy.id === id);
-    setFeedback({ tone: "success", text: `正在测试代理 ${target?.name || id}...` });
+    setFeedback({
+      tone: "success",
+      text: t("appFeedback.proxyTesting", { name: target?.name || id }),
+    });
     try {
-      const result = await requestJson<{ ok: boolean; message: string }>(`/api/proxies/${id}/test`, { method: "POST" });
-      setFeedback({ tone: result.ok ? "success" : "error", text: `${target?.name || id}: ${result.message}` });
+      const result = await requestJson<{ ok: boolean; message: string }>(
+        `/api/proxies/${id}/test`,
+        { method: "POST" },
+      );
+      setFeedback({
+        tone: result.ok ? "success" : "error",
+        text: `${target?.name || id}: ${result.message}`,
+      });
       await refreshProxies();
     } catch (exc) {
-      setFeedback({ tone: "error", text: exc instanceof Error ? exc.message : "代理测试失败" });
+      setFeedback({
+        tone: "error",
+        text:
+          exc instanceof Error ? exc.message : t("appFeedback.proxyTestFailed"),
+      });
     }
   }
 
   async function toggleProxyEnabled(id: number, enabled: boolean) {
     const target = proxies.find((proxy) => proxy.id === id);
     if (target?.source_type === "subscription") {
-      setFeedback({ tone: "error", text: "订阅同步代理不可单独启停，请在机场订阅中统一操作" });
+      setFeedback({
+        tone: "error",
+        text: t("appFeedback.subscriptionProxyToggleBlocked"),
+      });
       return;
     }
-    await requestJson(`/api/proxies/${id}/enabled`, { method: "POST", body: JSON.stringify({ enabled }) });
-    setFeedback({ tone: "success", text: enabled ? "代理已启用" : "代理已停用" });
+    await requestJson(`/api/proxies/${id}/enabled`, {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    });
+    setFeedback({
+      tone: "success",
+      text: enabled
+        ? t("appFeedback.proxyEnabled")
+        : t("appFeedback.proxyDisabled"),
+    });
     await refreshProxies();
   }
 
@@ -2023,22 +4396,41 @@ export function App() {
     let successCount = 0;
     for (const [index, proxyId] of proxyIds.entries()) {
       const target = proxies.find((proxy) => proxy.id === proxyId);
-      setFeedback({ tone: "success", text: `正在测试代理 ${index + 1}/${proxyIds.length}: ${target?.name || proxyId}` });
+      setFeedback({
+        tone: "success",
+        text: t("appFeedback.proxyBatchTesting", {
+          index: index + 1,
+          total: proxyIds.length,
+          name: target?.name || proxyId,
+        }),
+      });
       try {
-        const result = await requestJson<{ ok: boolean; message: string }>(`/api/proxies/${proxyId}/test`, { method: "POST" });
+        const result = await requestJson<{ ok: boolean; message: string }>(
+          `/api/proxies/${proxyId}/test`,
+          { method: "POST" },
+        );
         if (result.ok) successCount += 1;
       } catch {
         // Keep going so the user gets a full batch result.
       }
     }
-    setFeedback({ tone: successCount === proxyIds.length ? "success" : "error", text: `代理测试完成：成功 ${successCount} / ${proxyIds.length}` });
+    setFeedback({
+      tone: successCount === proxyIds.length ? "success" : "error",
+      text: t("appFeedback.proxyBatchTestDone", {
+        success: successCount,
+        total: proxyIds.length,
+      }),
+    });
     await refreshProxies();
   }
 
   async function deleteProxyRow(id: number) {
     const target = proxies.find((proxy) => proxy.id === id);
     if (target?.source_type === "subscription") {
-      setFeedback({ tone: "error", text: "订阅同步代理不可直接删除，请停用或删除对应机场订阅" });
+      setFeedback({
+        tone: "error",
+        text: t("appFeedback.subscriptionProxyDeleteBlocked"),
+      });
       return;
     }
     await requestJson(`/api/proxies/${id}`, { method: "DELETE" });
@@ -2055,16 +4447,26 @@ export function App() {
   async function bulkDeleteSelectedProxies() {
     const proxyIds = Array.from(selectedProxyIds);
     if (proxyIds.length === 0) return;
-    const subscriptionBacked = proxyIds.some((proxyId) => proxies.find((proxy) => proxy.id === proxyId)?.source_type === "subscription");
+    const subscriptionBacked = proxyIds.some(
+      (proxyId) =>
+        proxies.find((proxy) => proxy.id === proxyId)?.source_type ===
+        "subscription",
+    );
     if (subscriptionBacked) {
-      setFeedback({ tone: "error", text: "批量删除中包含订阅同步代理，请先取消选择这些节点" });
+      setFeedback({
+        tone: "error",
+        text: t("appFeedback.subscriptionProxyBulkDeleteBlocked"),
+      });
       return;
     }
     for (const proxyId of proxyIds) {
       await requestJson(`/api/proxies/${proxyId}`, { method: "DELETE" });
     }
     setSelectedProxyIds(new Set());
-    setFeedback({ tone: "success", text: `已删除 ${proxyIds.length} 个代理` });
+    setFeedback({
+      tone: "success",
+      text: t("appFeedback.proxiesDeleted", { count: proxyIds.length }),
+    });
     await refreshProxies();
   }
 
@@ -2075,23 +4477,38 @@ export function App() {
 
   async function saveProxySubscription() {
     if (!proxySubscriptionDraft.subscription_url.trim()) {
-      setFeedback({ tone: "error", text: "订阅 URL 为必填项" });
+      setFeedback({
+        tone: "error",
+        text: t("appFeedback.subscriptionUrlRequired"),
+      });
       return;
     }
     try {
       const payload = { ...proxySubscriptionDraft };
       if (editingProxySubscriptionId) {
-        await requestJson(`/api/proxy-subscriptions/${editingProxySubscriptionId}`, { method: "PUT", body: JSON.stringify(payload) });
+        await requestJson(
+          `/api/proxy-subscriptions/${editingProxySubscriptionId}`,
+          { method: "PUT", body: JSON.stringify(payload) },
+        );
       } else {
-        await requestJson("/api/proxy-subscriptions", { method: "POST", body: JSON.stringify(payload) });
+        await requestJson("/api/proxy-subscriptions", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
       }
       setProxySubscriptionDraft(EMPTY_PROXY_SUBSCRIPTION_DRAFT);
       setEditingProxySubscriptionId(null);
       setProxySubscriptionDialogOpen(false);
-      setFeedback({ tone: "success", text: "机场订阅已保存" });
+      setFeedback({
+        tone: "success",
+        text: t("appFeedback.subscriptionSaved"),
+      });
       await refreshProxySubscriptions();
     } catch (exc) {
-      setFeedback({ tone: "error", text: exc instanceof Error ? exc.message : "机场订阅保存失败" });
+      setFeedback({
+        tone: "error",
+        text: exc instanceof Error ? exc.message : t("appFeedback.subscriptionSaveFailed"),
+      });
     }
   }
 
@@ -2107,7 +4524,7 @@ export function App() {
   async function deleteProxySubscription(id: number) {
     await requestJson(`/api/proxy-subscriptions/${id}`, { method: "DELETE" });
     setDeletingProxySubscriptionId(null);
-    setFeedback({ tone: "success", text: "机场订阅已删除" });
+    setFeedback({ tone: "success", text: t("appFeedback.subscriptionDeleted") });
     await refreshProxySubscriptions();
   }
 
@@ -2117,20 +4534,41 @@ export function App() {
 
   async function saveSettingsDraft() {
     if (!settingsDraft) return;
-    const data = await requestJson<Settings>("/api/settings", { method: "PUT", body: JSON.stringify(settingsDraft) });
+    const data = await requestJson<Settings>("/api/settings", {
+      method: "PUT",
+      body: JSON.stringify(settingsDraft),
+    });
     setSettings(data);
     setSettingsDraft(data);
-    setFeedback({ tone: "success", text: "设置已保存" });
+    setLanguage(settingsLanguageDraft);
+    setFeedback({ tone: "success", text: t("settings.saved") });
   }
 
   async function testAiSettingsDraft() {
     if (!settingsDraft || aiTesting) return;
     setAiTesting(true);
     try {
-      const result = await requestJson<{ ok: boolean; message?: string; sample?: string }>("/api/settings/test-ai", { method: "POST", body: JSON.stringify(settingsDraft) });
-      setFeedback({ tone: result.ok ? "success" : "error", text: result.message || (result.ok ? "AI 配置测试成功" : "AI 配置测试失败") });
+      const result = await requestJson<{
+        ok: boolean;
+        message?: string;
+        sample?: string;
+      }>("/api/settings/test-ai", {
+        method: "POST",
+        body: JSON.stringify(settingsDraft),
+      });
+      setFeedback({
+        tone: result.ok ? "success" : "error",
+        text:
+          result.message ||
+          (result.ok
+            ? t("settings.aiTestSuccess")
+            : t("settings.aiTestFailed")),
+      });
     } catch (exc) {
-      setFeedback({ tone: "error", text: exc instanceof Error ? exc.message : "AI 配置测试失败" });
+      setFeedback({
+        tone: "error",
+        text: exc instanceof Error ? exc.message : t("settings.aiTestFailed"),
+      });
     } finally {
       setAiTesting(false);
     }
@@ -2142,29 +4580,66 @@ export function App() {
   }
 
   async function saveApiProfile() {
-    if (!apiDraft.name.trim() || !apiDraft.api_id.trim() || !apiDraft.api_hash.trim()) {
-      setFeedback({ tone: "error", text: "配置名称、API ID 和 API Hash 为必填项" });
+    if (
+      !apiDraft.name.trim() ||
+      !apiDraft.api_id.trim() ||
+      !apiDraft.api_hash.trim()
+    ) {
+      setFeedback({ tone: "error", text: t("settings.apiRequired") });
       return;
     }
     try {
       if (editingApiProfileId) {
-        await requestJson(`/api/api-profiles/${editingApiProfileId}`, { method: "PUT", body: JSON.stringify(apiDraft) });
+        await requestJson(`/api/api-profiles/${editingApiProfileId}`, {
+          method: "PUT",
+          body: JSON.stringify(apiDraft),
+        });
       } else {
-        await requestJson("/api/api-profiles", { method: "POST", body: JSON.stringify(apiDraft) });
+        await requestJson("/api/api-profiles", {
+          method: "POST",
+          body: JSON.stringify(apiDraft),
+        });
       }
-      setApiDraft({ name: "", api_id: "", api_hash: "", device_model: "", system_version: "", app_version: "", lang_code: "", system_lang_code: "", lang_pack: "", description: "", is_default: false });
+      setApiDraft({
+        name: "",
+        api_id: "",
+        api_hash: "",
+        device_model: "",
+        system_version: "",
+        app_version: "",
+        lang_code: "",
+        system_lang_code: "",
+        lang_pack: "",
+        description: "",
+        is_default: false,
+      });
       setEditingApiProfileId(null);
       setApiDialogOpen(false);
       await refreshApiProfiles();
-      setFeedback({ tone: "success", text: "API 配置已保存" });
+      setFeedback({ tone: "success", text: t("appFeedback.apiProfileSaved") });
     } catch (exc) {
-      setFeedback({ tone: "error", text: exc instanceof Error ? exc.message : "API 配置保存失败" });
+      setFeedback({
+        tone: "error",
+        text: exc instanceof Error ? exc.message : t("appFeedback.apiProfileSaveFailed"),
+      });
     }
   }
 
   function openApiProfileEditor(profile: ApiProfile) {
     setEditingApiProfileId(profile.id);
-    setApiDraft({ name: profile.name, api_id: profile.api_id, api_hash: profile.api_hash, device_model: profile.device_model, system_version: profile.system_version, app_version: profile.app_version, lang_code: profile.lang_code, system_lang_code: profile.system_lang_code, lang_pack: profile.lang_pack, description: profile.description, is_default: Boolean(profile.is_default) });
+    setApiDraft({
+      name: profile.name,
+      api_id: profile.api_id,
+      api_hash: profile.api_hash,
+      device_model: profile.device_model,
+      system_version: profile.system_version,
+      app_version: profile.app_version,
+      lang_code: profile.lang_code,
+      system_lang_code: profile.system_lang_code,
+      lang_pack: profile.lang_pack,
+      description: profile.description,
+      is_default: Boolean(profile.is_default),
+    });
     setApiDialogOpen(true);
   }
 
@@ -2175,7 +4650,10 @@ export function App() {
     await refreshApiProfiles();
   }
 
-  async function toggleApiProfileDefault(profile: ApiProfile, isDefault: boolean) {
+  async function toggleApiProfileDefault(
+    profile: ApiProfile,
+    isDefault: boolean,
+  ) {
     try {
       const payload: ApiProfileDraft = {
         name: profile.name,
@@ -2190,11 +4668,23 @@ export function App() {
         description: profile.description,
         is_default: isDefault,
       };
-      await requestJson(`/api/api-profiles/${profile.id}`, { method: "PUT", body: JSON.stringify(payload) });
+      await requestJson(`/api/api-profiles/${profile.id}`, {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      });
       await refreshApiProfiles();
-      setFeedback({ tone: "success", text: isDefault ? "已设为默认 API 配置" : "已取消默认 API 配置" });
+      setFeedback({
+        tone: "success",
+        text: isDefault
+          ? t("settings.apiDefaultSet")
+          : t("settings.apiDefaultUnset"),
+      });
     } catch (exc) {
-      setFeedback({ tone: "error", text: exc instanceof Error ? exc.message : "默认 API 配置更新失败" });
+      setFeedback({
+        tone: "error",
+        text:
+          exc instanceof Error ? exc.message : t("settings.apiDefaultFailed"),
+      });
     }
   }
 
@@ -2210,11 +4700,12 @@ export function App() {
 
   async function saveRiskTemplate() {
     if (!riskDraft.name.trim()) {
-      setFeedback({ tone: "error", text: "模板名称为必填项" });
+      setFeedback({ tone: "error", text: t("appFeedback.riskTemplateNameRequired") });
       return;
     }
     try {
-      const toLimit = (value: string) => Math.max(0, Math.trunc(Number(value) || 0));
+      const toLimit = (value: string) =>
+        Math.max(0, Math.trunc(Number(value) || 0));
       const payload = {
         name: riskDraft.name,
         hour: toLimit(riskDraft.hour),
@@ -2223,39 +4714,68 @@ export function App() {
         join_day: toLimit(riskDraft.join_day),
         gmsg_hour: toLimit(riskDraft.gmsg_hour),
         gmsg_day: toLimit(riskDraft.gmsg_day),
-        cross_group_message_interval_seconds: toLimit(riskDraft.cross_group_message_interval_seconds),
+        cross_group_message_interval_seconds: toLimit(
+          riskDraft.cross_group_message_interval_seconds,
+        ),
         passive_reply_unlimited: riskDraft.passive_reply_unlimited,
         note: riskDraft.note,
         color: riskDraft.color,
       };
       if (editingRiskKey) {
-        await requestJson(`/api/risk/templates/${encodeURIComponent(editingRiskKey)}`, { method: "PUT", body: JSON.stringify(payload) });
+        await requestJson(
+          `/api/risk/templates/${encodeURIComponent(editingRiskKey)}`,
+          { method: "PUT", body: JSON.stringify(payload) },
+        );
       } else {
-        await requestJson("/api/risk/templates", { method: "POST", body: JSON.stringify(payload) });
+        await requestJson("/api/risk/templates", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
       }
       setRiskDraft(EMPTY_RISK_DRAFT);
       setEditingRiskKey(null);
       setRiskDialogOpen(false);
       await refreshRiskTemplates();
-      setFeedback({ tone: "success", text: "风控模板已保存" });
+      setFeedback({ tone: "success", text: t("appFeedback.riskTemplateSaved") });
     } catch (exc) {
-      setFeedback({ tone: "error", text: exc instanceof Error ? exc.message : "风控模板保存失败" });
+      setFeedback({
+        tone: "error",
+        text: exc instanceof Error ? exc.message : t("appFeedback.riskTemplateSaveFailed"),
+      });
     }
   }
 
   function openRiskEditor(item: RiskRow) {
     setEditingRiskKey(item.key);
-    setRiskDraft({ name: item.name, hour: String(item.hour), day: String(item.day), dm_interval_seconds: String(item.dm_interval_seconds || 0), join_day: String(item.join_day), gmsg_hour: String(item.gmsg_hour), gmsg_day: String(item.gmsg_day), cross_group_message_interval_seconds: String(item.cross_group_message_interval_seconds || 0), passive_reply_unlimited: Boolean(item.passive_reply_unlimited), note: item.note, color: item.color });
+    setRiskDraft({
+      name: item.name,
+      hour: String(item.hour),
+      day: String(item.day),
+      dm_interval_seconds: String(item.dm_interval_seconds || 0),
+      join_day: String(item.join_day),
+      gmsg_hour: String(item.gmsg_hour),
+      gmsg_day: String(item.gmsg_day),
+      cross_group_message_interval_seconds: String(
+        item.cross_group_message_interval_seconds || 0,
+      ),
+      passive_reply_unlimited: Boolean(item.passive_reply_unlimited),
+      note: item.note,
+      color: item.color,
+    });
     setRiskDialogOpen(true);
   }
 
   async function copyRiskTemplate(key: string) {
-    await requestJson(`/api/risk/templates/${encodeURIComponent(key)}/copy`, { method: "POST" });
+    await requestJson(`/api/risk/templates/${encodeURIComponent(key)}/copy`, {
+      method: "POST",
+    });
     await refreshRiskTemplates();
   }
 
   async function deleteRiskTemplate(key: string) {
-    await requestJson(`/api/risk/templates/${encodeURIComponent(key)}`, { method: "DELETE" });
+    await requestJson(`/api/risk/templates/${encodeURIComponent(key)}`, {
+      method: "DELETE",
+    });
     setDeletingRiskKey(null);
     setRiskDeleteDialogOpen(false);
     await refreshRiskTemplates();
@@ -2267,34 +4787,49 @@ export function App() {
   }
 
   async function refreshKnowledgeBases() {
-    const data = await loadJson<{ items: KnowledgeBase[] }>("/api/knowledge-bases");
+    const data = await loadJson<{ items: KnowledgeBase[] }>(
+      "/api/knowledge-bases",
+    );
     setKnowledgeBases(data.items);
   }
 
   function openKnowledgeBaseEditor(item: KnowledgeBase) {
     setEditingKnowledgeBaseId(item.id);
-    setKnowledgeDraft({ name: item.name, content: item.content, is_default: Boolean(item.is_default) });
+    setKnowledgeDraft({
+      name: item.name,
+      content: item.content,
+      is_default: Boolean(item.is_default),
+    });
     setKnowledgeDialogOpen(true);
   }
 
   async function saveKnowledgeBase() {
     if (!knowledgeDraft.name.trim()) {
-      setFeedback({ tone: "error", text: "知识库名称为必填项" });
+      setFeedback({ tone: "error", text: t("knowledge.nameRequired") });
       return;
     }
     try {
       if (editingKnowledgeBaseId) {
-        await requestJson(`/api/knowledge-bases/${editingKnowledgeBaseId}`, { method: "PUT", body: JSON.stringify(knowledgeDraft) });
+        await requestJson(`/api/knowledge-bases/${editingKnowledgeBaseId}`, {
+          method: "PUT",
+          body: JSON.stringify(knowledgeDraft),
+        });
       } else {
-        await requestJson("/api/knowledge-bases", { method: "POST", body: JSON.stringify(knowledgeDraft) });
+        await requestJson("/api/knowledge-bases", {
+          method: "POST",
+          body: JSON.stringify(knowledgeDraft),
+        });
       }
       setKnowledgeDraft(EMPTY_KNOWLEDGE_BASE_DRAFT);
       setEditingKnowledgeBaseId(null);
       setKnowledgeDialogOpen(false);
       await refreshKnowledgeBases();
-      setFeedback({ tone: "success", text: "知识库已保存" });
+      setFeedback({ tone: "success", text: t("knowledge.saved") });
     } catch (exc) {
-      setFeedback({ tone: "error", text: exc instanceof Error ? exc.message : "知识库保存失败" });
+      setFeedback({
+        tone: "error",
+        text: exc instanceof Error ? exc.message : t("knowledge.saveFailed"),
+      });
     }
   }
 
@@ -2304,7 +4839,9 @@ export function App() {
   }
 
   async function setDefaultKnowledgeBase(id: number) {
-    await requestJson(`/api/knowledge-bases/${id}/set-default`, { method: "POST" });
+    await requestJson(`/api/knowledge-bases/${id}/set-default`, {
+      method: "POST",
+    });
     await refreshKnowledgeBases();
   }
 
@@ -2320,111 +4857,809 @@ export function App() {
     await refreshKnowledgeBases();
   }
 
-  const activeIndex = PAGES.findIndex((page) => page.key === activePage) + 1;
-  const activeMeta = PAGES.find((page) => page.key === activePage) ?? PAGES[0];
   const online = Boolean(health?.ok);
-  const runningTaskCount = tasks.filter((task) => task.status === "running").length;
-  const pausedTaskCount = tasks.filter((task) => task.status === "paused").length;
-  const taskRuntimeStatus = `任务 ${runningTaskCount} 运行 / ${pausedTaskCount} 暂停 / ${tasks.length} 总数`;
+  const runningTaskCount = tasks.filter(
+    (task) => task.status === "running",
+  ).length;
+  const pausedTaskCount = tasks.filter(
+    (task) => task.status === "paused",
+  ).length;
+  const taskRuntimeStatus = t("status.taskRuntime", {
+    running: runningTaskCount,
+    paused: pausedTaskCount,
+    total: tasks.length,
+  });
 
   return (
     <FluentProvider theme={webLightTheme}>
       <main className="app-shell">
-        <header className="title-bar" data-tauri-drag-region onMouseDown={handleTitleBarMouseDown}>
+        <header
+          className="title-bar"
+          data-tauri-drag-region
+          onMouseDown={handleTitleBarMouseDown}
+        >
           <div className="drag-region" data-tauri-drag-region>
-            <img className="brand-mark" src={starCoreLogo} alt="星核引擎" />
-            <div className="brand-copy" data-tauri-drag-region><div className="brand-title-row" data-tauri-drag-region><strong data-tauri-drag-region>星核引擎</strong><small className="brand-version" data-tauri-drag-region>v{APP_VERSION}</small></div><span data-tauri-drag-region>Telegram AI 自动获客系统</span></div>
-            <nav className="top-nav" aria-label="主导航">
-              {PAGES.map((page) => <Button appearance={page.key === activePage ? "primary" : "subtle"} className="nav-chip" key={page.key} shape="rounded" onClick={() => setActivePage(page.key)}>{page.label}</Button>)}
+            <img
+              className="brand-mark"
+              src={starCoreLogo}
+              alt={t("app.name")}
+            />
+            <div className="brand-copy" data-tauri-drag-region>
+              <div className="brand-title-row" data-tauri-drag-region>
+                <strong data-tauri-drag-region>{t("app.name")}</strong>
+                <small className="brand-version" data-tauri-drag-region>
+                  v{APP_VERSION}
+                </small>
+              </div>
+              <span data-tauri-drag-region>{t("app.subtitle")}</span>
+            </div>
+            <nav className="top-nav" aria-label={t("nav.label")}>
+              {PAGES.map((page) => (
+                <Button
+                  appearance={page.key === activePage ? "primary" : "subtle"}
+                  className="nav-chip"
+                  key={page.key}
+                  shape="rounded"
+                  onClick={() => setActivePage(page.key)}
+                >
+                  {t(page.labelKey)}
+                </Button>
+              ))}
             </nav>
             <div className="window-drag-surface" data-tauri-drag-region />
           </div>
           <div className="title-meta">
-            {updateNotice.status !== "hidden" && <button className="update-notice" disabled={updateNotice.status !== "available"} onClick={() => void installAppUpdate()} type="button">{renderUpdateNoticeText(updateNotice)}</button>}
+            {updateNotice.status !== "hidden" && (
+              <button
+                className="update-notice"
+                disabled={updateNotice.status !== "available"}
+                onClick={() => void installAppUpdate()}
+                type="button"
+              >
+                {renderUpdateNoticeText(updateNotice, t)}
+              </button>
+            )}
           </div>
           <div className="window-controls">
-            <button aria-label="最小化" onClick={() => void minimizeWindow()}>-</button>
-            <button aria-label="最大化" onClick={() => void toggleMaximizeWindow()}>□</button>
-            <button className="close-button" aria-label="关闭" onClick={() => void closeWindow()}>x</button>
+            <button
+              aria-label={t("window.minimize")}
+              onClick={() => void minimizeWindow()}
+            >
+              -
+            </button>
+            <button
+              aria-label={t("window.maximize")}
+              onClick={() => void toggleMaximizeWindow()}
+            >
+              □
+            </button>
+            <button
+              className="close-button"
+              aria-label={t("window.close")}
+              onClick={() => void closeWindow()}
+            >
+              x
+            </button>
           </div>
         </header>
         <section className="content-shell">
-          {activePage === "tasks" && <TasksConsole conversations={taskConversations} forwardRecords={forwardRecords} tasks={tasks} summary={summary} online={online} onAddActiveUserCollect={openNewActiveUserCollectTask} onAddGroupMessage={openNewGroupMessageTask} onAddBulkInvite={openNewBulkInviteTask} onAddAccountNurture={openNewAccountNurtureTask} onAddMonitor={async () => { await ensureTaskDependenciesLoaded(); setEditingTaskId(null); setTaskDraft({ ...EMPTY_TASK_DRAFT, category: "monitor", behavior_mode: "dm" }); setTaskDialogOpen(true); }} onEdit={(task) => task.category === "bulk_invite" ? openBulkInviteTaskEditor(task) : task.category === "group_message" ? openGroupMessageTaskEditor(task) : task.category === "active_user_collect" ? openActiveUserCollectTaskEditor(task) : task.category === "account_nurture" ? openAccountNurtureTaskEditor(task) : openTaskEditor(task)} onDelete={deleteTaskRow} onRefresh={refreshTasks} onSetStatus={changeTaskStatus} onShowFeedback={showFeedback} />}
-          {activePage === "customers" && <CustomersView apiBase={API_BASE} onShowFeedback={showFeedback} />}
-          {activePage === "accounts" && <AccountsView accounts={accounts} apiProfiles={apiProfiles} groups={accountGroups} proxies={proxies} selectedAccountIds={selectedAccountIds} selectedGroupId={selectedGroupId} total={accountTotal} loading={accountsLoading} error={accountsError} message={accountsMessage} onRefreshAccounts={async () => { await loadAccounts({ setAccounts, setAccountTotal, setAccountsError, setAccountsLoading, cancelled: () => false }); }} onSelectAccounts={setSelectedAccountIds} onSelectGroup={setSelectedGroupId} onAddGroup={() => { setEditingGroupId(null); setGroupDraft({ name: "", description: "", api_profile_id: "", default_proxy_source: "inherit", default_proxy_id: "", risk_policy: "trusted" }); setGroupDialogOpen(true); }} onEditGroup={openGroupEditor} onDeleteGroup={confirmDeleteGroup} onAddAccount={() => { setEditingAccountId(null); setAccountDraft({ ...EMPTY_ACCOUNT_DRAFT, group_id: selectedGroupId ? String(selectedGroupId) : "" }); setAccountDialogOpen(true); }} onLoginAddAccount={() => { setLoginAccountDraft({ ...EMPTY_LOGIN_ACCOUNT_DRAFT, group_id: selectedGroupId ? String(selectedGroupId) : "" }); setLoginAccountDialogOpen(true); }} onBulkAssignProxy={bulkAssignSelectedAccountProxies} onBulkDelete={bulkDeleteSelectedAccounts} onBulkMoveToGroup={bulkMoveSelectedAccountsToGroup} onBulkOffline={bulkOfflineSelectedAccounts} onBulkOnline={bulkOnlineSelectedAccounts} onBulkValidate={bulkValidateSelectedAccounts} onEditAccount={openAccountEditor} onDeleteAccount={confirmDeleteAccount} onImportSessions={() => { setSessionImportDraft({ directory: "", group_id: "", api_profile_id: "", proxy_source: "inherit", proxy_id: "" }); setSessionImportDialogOpen(true); }} onToggleOnline={toggleAccountOnline} onToggleMessageNotifications={toggleAccountMessageNotifications} onValidate={validateAccountRow} onShowFeedback={showFeedback} />}
-          {activePage === "groups" && <TgResourcesView accounts={accounts} apiBase={API_BASE} onShowFeedback={showFeedback} />}
-          {activePage === "proxies" && <ProxiesView proxies={proxies} proxySubscriptions={proxySubscriptions} selectedProxyIds={selectedProxyIds} onSelectProxies={setSelectedProxyIds} onAdd={() => { setEditingProxyId(null); setProxyDraft(EMPTY_PROXY_DRAFT); setProxyDialogOpen(true); }} onBulkDelete={bulkDeleteSelectedProxies} onBulkImport={() => setProxyBulkDialogOpen(true)} onBulkTest={bulkTestSelectedProxies} onRefresh={refreshProxies} onRestartProxyRuntime={restartProxyRuntimeNow} onStopProxyRuntime={stopProxyRuntimeNow} onToggleEnabled={toggleProxyEnabled} onTest={testProxyRow} onDelete={confirmDeleteProxy} onEdit={openProxyEditor} onProxySubscriptionAdd={() => { setEditingProxySubscriptionId(null); setProxySubscriptionDraft(EMPTY_PROXY_SUBSCRIPTION_DRAFT); setProxySubscriptionDialogOpen(true); }} onProxySubscriptionDelete={confirmDeleteProxySubscription} onProxySubscriptionRefresh={refreshProxySubscriptionRow} onProxySubscriptionSpeedTest={speedTestProxySubscriptionRow} onProxySubscriptionSpeedTestAll={speedTestAllProxySubscriptions} onProxySubscriptionToggleEnabled={toggleProxySubscriptionEnabled} />}
-          {activePage === "knowledge" && <KnowledgeView items={knowledgeBases} onAdd={() => { setEditingKnowledgeBaseId(null); setKnowledgeDraft(EMPTY_KNOWLEDGE_BASE_DRAFT); setKnowledgeDialogOpen(true); }} onCopy={copyKnowledgeBase} onDelete={confirmDeleteKnowledgeBase} onEdit={openKnowledgeBaseEditor} onSetDefault={setDefaultKnowledgeBase} />}
-          {activePage === "logs" && <LogsView logs={logs} onClear={clearLogRows} onRefresh={refreshLogs} />}
-          {activePage === "settings" && <SettingsViewClean aiTesting={aiTesting} apiBase={API_BASE} apiProfiles={apiProfiles} draft={settingsDraft} riskTemplates={riskTemplates} onAddApi={() => { setEditingApiProfileId(null); setApiDraft({ name: "", api_id: "", api_hash: "", device_model: "", system_version: "", app_version: "", lang_code: "", system_lang_code: "", lang_pack: "", description: "", is_default: false }); setApiDialogOpen(true); }} onAddRisk={() => { setEditingRiskKey(null); setRiskDraft(EMPTY_RISK_DRAFT); setRiskDialogOpen(true); }} onChange={setSettingsDraft} onCopyRisk={copyRiskTemplate} onDeleteApi={confirmDeleteApiProfile} onDeleteRisk={confirmDeleteRiskTemplate} onEditApi={openApiProfileEditor} onEditRisk={openRiskEditor} onSave={saveSettingsDraft} onShowFeedback={showFeedback} onTestAi={testAiSettingsDraft} onLicenseChanged={setLicense} onToggleApiDefault={toggleApiProfileDefault} />}
+          {activePage === "tasks" && (
+            <TasksConsole
+              conversations={taskConversations}
+              forwardRecords={forwardRecords}
+              tasks={tasks}
+              summary={summary}
+              online={online}
+              onAddActiveUserCollect={openNewActiveUserCollectTask}
+              onAddGroupMessage={openNewGroupMessageTask}
+              onAddAssetGroupMessage={openNewAssetGroupMessageTask}
+              onAddBulkInvite={openNewBulkInviteTask}
+              onAddBulkJoinGroups={openNewBulkJoinGroupsTask}
+              onAddAccountNurture={openNewAccountNurtureTask}
+              onAddMonitor={async () => {
+                setEditingTaskId(null);
+                setTaskDraft({
+                  ...EMPTY_TASK_DRAFT,
+                  category: "monitor",
+                  behavior_mode: "dm",
+                });
+                setTaskDialogOpen(true);
+                await ensureTaskDependenciesLoaded();
+              }}
+              onEdit={(task) =>
+                task.category === "bulk_invite"
+                  ? openBulkInviteTaskEditor(task)
+                  : task.category === "bulk_join_groups"
+                    ? openBulkJoinGroupsTaskEditor(task)
+                  : task.category === "asset_group_message"
+                    ? openAssetGroupMessageTaskEditor(task)
+                  : task.category === "group_message"
+                    ? openGroupMessageTaskEditor(task)
+                    : task.category === "active_user_collect"
+                      ? openActiveUserCollectTaskEditor(task)
+                      : task.category === "account_nurture"
+                        ? openAccountNurtureTaskEditor(task)
+                        : openTaskEditor(task)
+              }
+              onDelete={deleteTaskRow}
+              onRefresh={refreshTasks}
+              onSetStatus={changeTaskStatus}
+              onShowFeedback={showFeedback}
+            />
+          )}
+          {activePage === "customers" && (
+            <CustomersView apiBase={API_BASE} onShowFeedback={showFeedback} />
+          )}
+          {activePage === "accounts" && (
+            <AccountsView
+              accounts={accounts}
+              apiProfiles={apiProfiles}
+              groups={accountGroups}
+              proxies={proxies}
+              selectedAccountIds={selectedAccountIds}
+              selectedGroupId={selectedGroupId}
+              total={accountTotal}
+              loading={accountsLoading}
+              error={accountsError}
+              message={accountsMessage}
+              onRefreshAccounts={async () => {
+                await loadAccounts({
+                  setAccounts,
+                  setAccountTotal,
+                  setAccountsError,
+                  setAccountsLoading,
+                  cancelled: () => false,
+                });
+              }}
+              onSelectAccounts={setSelectedAccountIds}
+              onSelectGroup={setSelectedGroupId}
+              onAddGroup={() => {
+                setEditingGroupId(null);
+                setGroupDraft({
+                  name: "",
+                  description: "",
+                  api_profile_id: "",
+                  default_proxy_source: "inherit",
+                  default_proxy_id: "",
+                  risk_policy: "trusted",
+                });
+                setGroupDialogOpen(true);
+              }}
+              onEditGroup={openGroupEditor}
+              onDeleteGroup={confirmDeleteGroup}
+              onAddAccount={() => {
+                setEditingAccountId(null);
+                setAccountDraft({
+                  ...EMPTY_ACCOUNT_DRAFT,
+                  group_id: selectedGroupId ? String(selectedGroupId) : "",
+                });
+                setAccountDialogOpen(true);
+              }}
+              onLoginAddAccount={() => {
+                setLoginAccountDraft({
+                  ...EMPTY_LOGIN_ACCOUNT_DRAFT,
+                  group_id: selectedGroupId ? String(selectedGroupId) : "",
+                });
+                setLoginAccountDialogOpen(true);
+              }}
+              onBulkAssignProxy={bulkAssignSelectedAccountProxies}
+              onBulkDelete={bulkDeleteSelectedAccounts}
+              onBulkMoveToGroup={bulkMoveSelectedAccountsToGroup}
+              onBulkOffline={bulkOfflineSelectedAccounts}
+              onBulkOnline={bulkOnlineSelectedAccounts}
+              onBulkValidate={bulkValidateSelectedAccounts}
+              onEditAccount={openAccountEditor}
+              onDeleteAccount={confirmDeleteAccount}
+              onImportSessions={() => {
+                setSessionImportDraft({
+                  directory: "",
+                  group_id: "",
+                  api_profile_id: "",
+                  proxy_source: "inherit",
+                  proxy_id: "",
+                  harden_after_import: false,
+                });
+                setSessionImportDialogOpen(true);
+              }}
+              onToggleOnline={toggleAccountOnline}
+              onToggleMessageNotifications={toggleAccountMessageNotifications}
+              onValidate={validateAccountRow}
+              onShowFeedback={showFeedback}
+            />
+          )}
+          {activePage === "groups" && (
+            <TgResourcesView
+              accounts={accounts}
+              apiBase={API_BASE}
+              onShowFeedback={showFeedback}
+            />
+          )}
+          {activePage === "proxies" && (
+            <ProxiesView
+              proxies={proxies}
+              proxySubscriptions={proxySubscriptions}
+              selectedProxyIds={selectedProxyIds}
+              onSelectProxies={setSelectedProxyIds}
+              onAdd={() => {
+                setEditingProxyId(null);
+                setProxyDraft(EMPTY_PROXY_DRAFT);
+                setProxyDialogOpen(true);
+              }}
+              onBulkDelete={bulkDeleteSelectedProxies}
+              onBulkImport={() => setProxyBulkDialogOpen(true)}
+              onBulkTest={bulkTestSelectedProxies}
+              onRefresh={refreshProxies}
+              onRestartProxyRuntime={restartProxyRuntimeNow}
+              onStopProxyRuntime={stopProxyRuntimeNow}
+              onToggleEnabled={toggleProxyEnabled}
+              onTest={testProxyRow}
+              onDelete={confirmDeleteProxy}
+              onEdit={openProxyEditor}
+              onProxySubscriptionAdd={() => {
+                setEditingProxySubscriptionId(null);
+                setProxySubscriptionDraft(EMPTY_PROXY_SUBSCRIPTION_DRAFT);
+                setProxySubscriptionDialogOpen(true);
+              }}
+              onProxySubscriptionDelete={confirmDeleteProxySubscription}
+              onProxySubscriptionRefresh={refreshProxySubscriptionRow}
+              onProxySubscriptionSpeedTest={speedTestProxySubscriptionRow}
+              onProxySubscriptionSpeedTestAll={speedTestAllProxySubscriptions}
+              onProxySubscriptionToggleEnabled={toggleProxySubscriptionEnabled}
+            />
+          )}
+          {activePage === "knowledge" && (
+            <KnowledgeView
+              items={knowledgeBases}
+              onAdd={() => {
+                setEditingKnowledgeBaseId(null);
+                setKnowledgeDraft(EMPTY_KNOWLEDGE_BASE_DRAFT);
+                setKnowledgeDialogOpen(true);
+              }}
+              onCopy={copyKnowledgeBase}
+              onDelete={confirmDeleteKnowledgeBase}
+              onEdit={openKnowledgeBaseEditor}
+              onSetDefault={setDefaultKnowledgeBase}
+            />
+          )}
+          {activePage === "logs" && (
+            <LogsView
+              logs={logs}
+              onClear={clearLogRows}
+              onRefresh={refreshLogs}
+            />
+          )}
+          {activePage === "settings" && (
+            <SettingsViewClean
+              aiTesting={aiTesting}
+              apiBase={API_BASE}
+              apiProfiles={apiProfiles}
+              draft={settingsDraft}
+              languageDraft={settingsLanguageDraft}
+              riskTemplates={riskTemplates}
+              onAddApi={() => {
+                setEditingApiProfileId(null);
+                setApiDraft({
+                  name: "",
+                  api_id: "",
+                  api_hash: "",
+                  device_model: "",
+                  system_version: "",
+                  app_version: "",
+                  lang_code: "",
+                  system_lang_code: "",
+                  lang_pack: "",
+                  description: "",
+                  is_default: false,
+                });
+                setApiDialogOpen(true);
+              }}
+              onAddRisk={() => {
+                setEditingRiskKey(null);
+                setRiskDraft(EMPTY_RISK_DRAFT);
+                setRiskDialogOpen(true);
+              }}
+              onChange={setSettingsDraft}
+              onCopyRisk={copyRiskTemplate}
+              onDeleteApi={confirmDeleteApiProfile}
+              onDeleteRisk={confirmDeleteRiskTemplate}
+              onEditApi={openApiProfileEditor}
+              onEditRisk={openRiskEditor}
+              onLanguageChange={setSettingsLanguageDraft}
+              onSave={saveSettingsDraft}
+              onShowFeedback={showFeedback}
+              onTestAi={testAiSettingsDraft}
+              onLicenseChanged={setLicense}
+              onToggleApiDefault={toggleApiProfileDefault}
+            />
+          )}
         </section>
-        <footer className="status-bar"><div className="status-summary"><span className={online ? "status-dot online" : "status-dot offline"} />后端{online ? "在线" : "离线"}<span className="status-separator" />在线账号 {summary?.online_account_count ?? 0} 个<span className="status-separator" />{taskRuntimeStatus}<span className="status-separator" />{renderProxyRuntimeSummary(proxyRuntimeStatus)}<span className="status-separator" /><span className={`status-license-chip status-license-${license?.plan || "free"}`} title={license?.expires_at ? `到期：${license.expires_at}` : ""}>{license?.plan_label || "免费版"}{license?.days_remaining !== null && license?.days_remaining !== undefined && license.plan !== "free" ? ` · ${license.days_remaining}天` : ""}</span></div><div className={feedback?.tone === "error" ? "status-feedback error" : "status-feedback"}>{feedback?.text || "等待操作"}</div></footer>
+        <footer className="status-bar">
+          <div className="status-summary">
+            <span
+              className={online ? "status-dot online" : "status-dot offline"}
+            />
+            {t("status.backend")}{" "}
+            {online ? t("status.online") : t("status.offline")}
+            <span className="status-separator" />
+            {t("status.onlineAccounts", {
+              count: summary?.online_account_count ?? 0,
+            })}
+            <span className="status-separator" />
+            {taskRuntimeStatus}
+            <span className="status-separator" />
+            {renderProxyRuntimeSummary(proxyRuntimeStatus, t)}
+            <span className="status-separator" />
+            <span
+              className={`status-license-chip status-license-${license?.plan || "free"}`}
+              title={
+                license?.expires_at
+                  ? t("status.expiresAt", { date: license.expires_at })
+                  : ""
+              }
+            >
+              {license?.plan_label || t("status.freePlan")}
+              {license?.days_remaining !== null &&
+              license?.days_remaining !== undefined &&
+              license.plan !== "free"
+                ? ` · ${t("status.daysRemaining", { days: license.days_remaining })}`
+                : ""}
+            </span>
+          </div>
+          <div
+            className={
+              feedback?.tone === "error"
+                ? "status-feedback error"
+                : "status-feedback"
+            }
+          >
+            {feedback?.text || t("status.waiting")}
+          </div>
+        </footer>
       </main>
-      <AccountDialogsV2 accountDraft={accountDraft} accountDeleteOpen={accountDeleteDialogOpen} accountEditing={Boolean(editingAccountId)} accountGroups={accountGroups} accountOpen={accountDialogOpen} apiProfiles={apiProfiles} feedback={feedback} groupDeleteOpen={groupDeleteDialogOpen} groupDraft={groupDraft} groupEditing={Boolean(editingGroupId)} groupOpen={groupDialogOpen} onAccountChange={setAccountDraft} onAccountSave={addAccount} onCloseAccount={() => setAccountDialogOpen(false)} onCloseAccountDelete={() => setAccountDeleteDialogOpen(false)} onCloseGroup={() => setGroupDialogOpen(false)} onCloseGroupDelete={() => setGroupDeleteDialogOpen(false)} onConfirmAccountDelete={() => deletingAccountId && deleteAccountRow(deletingAccountId)} onConfirmGroupDelete={() => deletingGroupId && deleteAccountGroupRow(deletingGroupId)} onGroupChange={setGroupDraft} onGroupSave={addAccountGroup} proxies={proxies} proxySubscriptions={proxySubscriptions} riskTemplates={riskTemplates} />
-      <LoginAccountDialog accountGroups={accountGroups} apiProfiles={apiProfiles} onChange={setLoginAccountDraft} onClose={() => void closeLoginAccountDialog()} onConfirmCode={() => void confirmLoginAccountCode()} onConfirmPassword={() => void confirmLoginAccountPassword()} onSave={() => void saveLoginAccount()} onStart={() => void startLoginAccount()} open={loginAccountDialogOpen} proxies={proxies} proxySubscriptions={proxySubscriptions} value={loginAccountDraft} />
-      <TaskDialogShell accounts={accounts} accountGroups={accountGroups} apiBase={API_BASE} draft={taskDraft} editing={Boolean(editingTaskId)} knowledgeBases={knowledgeBases} taskId={editingTaskId} taskConversations={taskConversations} forwardRecords={forwardRecords} onChange={setTaskDraft} onClose={() => { if (!taskSaving && !taskStatusChanging) setTaskDialogOpen(false); }} onClosePreview={closeTaskPreview} onPreviewFirstReplies={previewTaskFirstReplies} previewError={taskPreviewError} previewItems={taskPreviewItems} previewLoading={taskPreviewLoading} previewOpen={taskPreviewOpen} refreshingGroupIndex={refreshingTaskGroupIndex} onRefreshTaskGroupSnapshot={refreshTaskGroupSnapshot} onSave={saveTask} onSetStatus={setMonitorTaskStatusFromDialog} open={taskDialogOpen} saving={taskSaving} starting={taskStarting} statusChanging={taskStatusChanging} />
-      <ActiveUserCollectTaskDialog apiBase={API_BASE} accounts={accounts} accountGroups={accountGroups} editingTask={editingActiveUserCollectTask} saving={activeUserCollectTaskSaving} starting={activeUserCollectTaskStarting} statusChanging={activeUserCollectTaskStatusChanging} open={activeUserCollectTaskDialogOpen} onClose={() => { if (!activeUserCollectTaskSaving && !activeUserCollectTaskStatusChanging) { setActiveUserCollectTaskDialogOpen(false); setEditingActiveUserCollectTask(null); } }} onRefreshTaskGroupSnapshot={refreshGroupMessageSnapshot} onSave={(draft) => saveActiveUserCollectTask(draft, "draft")} onSaveAndStart={(draft) => saveActiveUserCollectTask(draft, "running").then(() => undefined)} onSetStatus={setActiveUserCollectTaskStatusFromDialog} />
-      <GroupMessageTaskDialog apiBase={API_BASE} accounts={accounts} accountGroups={accountGroups} editingTask={editingGroupMessageTask} knowledgeBases={knowledgeBases} records={groupMessageRecords} saving={groupMessageTaskSaving} starting={groupMessageTaskStarting} statusChanging={groupMessageTaskStatusChanging} open={groupMessageTaskDialogOpen} onClose={() => { if (!groupMessageTaskSaving && !groupMessageTaskStatusChanging) { setGroupMessageTaskDialogOpen(false); setEditingGroupMessageTask(null); setGroupMessageRecords([]); } }} onRefreshTaskGroupSnapshot={refreshGroupMessageSnapshot} onRetryFailedRecords={retryGroupMessageFailedRecords} onRetryRecord={retryGroupMessageRecord} onPreviewAi={previewGroupMessageAi} onSave={saveGroupMessageTask} onSetStatus={setGroupMessageTaskStatusFromDialog} />
-      <BulkInviteTaskDialog apiBase={API_BASE} accounts={accounts} accountGroups={accountGroups} editingTask={editingBulkInviteTask} saving={bulkInviteTaskSaving} starting={bulkInviteTaskStarting} statusChanging={bulkInviteTaskStatusChanging} open={bulkInviteTaskDialogOpen} onClose={() => { if (!bulkInviteTaskSaving && !bulkInviteTaskStatusChanging) { setBulkInviteTaskDialogOpen(false); setEditingBulkInviteTask(null); } }} onSave={saveBulkInviteTask} onSetStatus={setBulkInviteTaskStatusFromDialog} />
-      <AccountNurtureTaskDialog apiBase={API_BASE} open={accountNurtureTaskDialogOpen} accounts={accounts} accountGroups={accountGroups} tgResources={tgResources} editingTask={editingAccountNurtureTask} saving={accountNurtureTaskSaving} starting={accountNurtureTaskStarting} statusChanging={accountNurtureTaskStatusChanging} onClose={() => { if (!accountNurtureTaskSaving && !accountNurtureTaskStatusChanging) { setAccountNurtureTaskDialogOpen(false); setEditingAccountNurtureTask(null); } }} onSave={(draft) => saveAccountNurtureTask(draft, "draft")} onSaveAndStart={(draft) => saveAccountNurtureTask(draft, "running").then(() => undefined)} onSetStatus={setAccountNurtureTaskStatusFromDialog} />
-      <SessionImportDialogs accountGroups={accountGroups} apiProfiles={apiProfiles} open={sessionImportDialogOpen} onChange={setSessionImportDraft} onClose={() => setSessionImportDialogOpen(false)} onSave={importSessionFiles} proxies={proxies} proxySubscriptions={proxySubscriptions} value={sessionImportDraft} />
-      <ProxyDialogs bulkOpen={proxyBulkDialogOpen} bulkText={proxyBulkText} deleteOpen={proxyDeleteDialogOpen} draft={proxyDraft} editing={Boolean(editingProxyId)} feedback={feedback} onBulkChange={setProxyBulkText} onBulkSave={bulkImportProxies} onChange={setProxyDraft} onCloseBulk={() => setProxyBulkDialogOpen(false)} onCloseDelete={() => setProxyDeleteDialogOpen(false)} onCloseProxy={() => setProxyDialogOpen(false)} onConfirmDelete={() => deletingProxyId && deleteProxyRow(deletingProxyId)} onSave={addProxy} proxyOpen={proxyDialogOpen} />
-      <ProxySubscriptionDialogs draft={proxySubscriptionDraft} editing={Boolean(editingProxySubscriptionId)} onChange={setProxySubscriptionDraft} onClose={() => { setProxySubscriptionDialogOpen(false); setEditingProxySubscriptionId(null); }} onSave={saveProxySubscription} open={proxySubscriptionDialogOpen} />
-      <Dialog open={bulkInviteWarmupDialog.open} onOpenChange={(_, data) => { if (!data.open) closeBulkInviteWarmupDialog("cancel"); }}>
+      <AccountDialogsV2
+        accountDraft={accountDraft}
+        accountDeleteOpen={accountDeleteDialogOpen}
+        accountEditing={Boolean(editingAccountId)}
+        accountGroups={accountGroups}
+        accountOpen={accountDialogOpen}
+        apiProfiles={apiProfiles}
+        feedback={feedback}
+        groupDeleteOpen={groupDeleteDialogOpen}
+        groupDraft={groupDraft}
+        groupEditing={Boolean(editingGroupId)}
+        groupOpen={groupDialogOpen}
+        onAccountChange={setAccountDraft}
+        onAccountSave={addAccount}
+        onCloseAccount={() => setAccountDialogOpen(false)}
+        onCloseAccountDelete={() => setAccountDeleteDialogOpen(false)}
+        onCloseGroup={() => setGroupDialogOpen(false)}
+        onCloseGroupDelete={() => setGroupDeleteDialogOpen(false)}
+        onConfirmAccountDelete={() =>
+          deletingAccountId && deleteAccountRow(deletingAccountId)
+        }
+        onConfirmGroupDelete={() =>
+          deletingGroupId && deleteAccountGroupRow(deletingGroupId)
+        }
+        onGroupChange={setGroupDraft}
+        onGroupSave={addAccountGroup}
+        proxies={proxies}
+        proxySubscriptions={proxySubscriptions}
+        riskTemplates={riskTemplates}
+      />
+      <LoginAccountDialog
+        accountGroups={accountGroups}
+        apiProfiles={apiProfiles}
+        onChange={setLoginAccountDraft}
+        onClose={() => void closeLoginAccountDialog()}
+        onConfirmCode={() => void confirmLoginAccountCode()}
+        onConfirmPassword={() => void confirmLoginAccountPassword()}
+        onResendCode={() => void resendLoginAccountCode()}
+        onSave={() => void saveLoginAccount()}
+        onStart={() => void startLoginAccount()}
+        open={loginAccountDialogOpen}
+        proxies={proxies}
+        proxySubscriptions={proxySubscriptions}
+        value={loginAccountDraft}
+      />
+      <TaskDialogShell
+        accounts={accounts}
+        accountGroups={accountGroups}
+        apiBase={API_BASE}
+        draft={taskDraft}
+        editing={Boolean(editingTaskId)}
+        knowledgeBases={knowledgeBases}
+        taskId={editingTaskId}
+        taskConversations={taskConversations}
+        forwardRecords={forwardRecords}
+        onChange={setTaskDraft}
+        onClose={() => {
+          if (!taskSaving && !taskStatusChanging) setTaskDialogOpen(false);
+        }}
+        onClosePreview={closeTaskPreview}
+        onPreviewFirstReplies={previewTaskFirstReplies}
+        previewError={taskPreviewError}
+        previewItems={taskPreviewItems}
+        previewLoading={taskPreviewLoading}
+        previewOpen={taskPreviewOpen}
+        refreshingGroupIndex={refreshingTaskGroupIndex}
+        onRefreshTaskGroupSnapshot={refreshTaskGroupSnapshot}
+        onSave={saveTask}
+        onSetStatus={setMonitorTaskStatusFromDialog}
+        open={taskDialogOpen}
+        saving={taskSaving}
+        starting={taskStarting}
+        statusChanging={taskStatusChanging}
+      />
+      <ActiveUserCollectTaskDialog
+        apiBase={API_BASE}
+        accounts={accounts}
+        accountGroups={accountGroups}
+        editingTask={editingActiveUserCollectTask}
+        saving={activeUserCollectTaskSaving}
+        starting={activeUserCollectTaskStarting}
+        statusChanging={activeUserCollectTaskStatusChanging}
+        open={activeUserCollectTaskDialogOpen}
+        onClose={() => {
+          if (
+            !activeUserCollectTaskSaving &&
+            !activeUserCollectTaskStatusChanging
+          ) {
+            setActiveUserCollectTaskDialogOpen(false);
+            setEditingActiveUserCollectTask(null);
+          }
+        }}
+        onRefreshTaskGroupSnapshot={refreshGroupMessageSnapshot}
+        onSave={(draft) => saveActiveUserCollectTask(draft, "draft")}
+        onSaveAndStart={(draft) =>
+          saveActiveUserCollectTask(draft, "running").then(() => undefined)
+        }
+        onSetStatus={setActiveUserCollectTaskStatusFromDialog}
+      />
+      <GroupMessageTaskDialog
+        apiBase={API_BASE}
+        accounts={accounts}
+        accountGroups={accountGroups}
+        editingTask={editingGroupMessageTask}
+        knowledgeBases={knowledgeBases}
+        records={groupMessageRecords}
+        saving={groupMessageTaskSaving}
+        starting={groupMessageTaskStarting}
+        statusChanging={groupMessageTaskStatusChanging}
+        open={groupMessageTaskDialogOpen}
+        onClose={() => {
+          if (!groupMessageTaskSaving && !groupMessageTaskStatusChanging) {
+            setGroupMessageTaskDialogOpen(false);
+            setEditingGroupMessageTask(null);
+            setGroupMessageRecords([]);
+          }
+        }}
+        onRefreshTaskGroupSnapshot={refreshGroupMessageSnapshot}
+        onRetryFailedRecords={retryGroupMessageFailedRecords}
+        onRetryRecord={retryGroupMessageRecord}
+        onPreviewAi={previewGroupMessageAi}
+        onSave={saveGroupMessageTask}
+        onSetStatus={setGroupMessageTaskStatusFromDialog}
+      />
+      <AssetGroupMessageTaskDialog
+        apiBase={API_BASE}
+        accountGroups={accountGroups}
+        editingTask={editingAssetGroupMessageTask as Partial<AssetGroupMessageTaskPayload> | null}
+        knowledgeBases={knowledgeBases}
+        saving={assetGroupMessageTaskSaving}
+        starting={assetGroupMessageTaskStarting}
+        statusChanging={assetGroupMessageTaskStatusChanging}
+        open={assetGroupMessageTaskDialogOpen}
+        onClose={() => {
+          if (!assetGroupMessageTaskSaving && !assetGroupMessageTaskStatusChanging) {
+            setAssetGroupMessageTaskDialogOpen(false);
+            setEditingAssetGroupMessageTask(null);
+          }
+        }}
+        onSave={saveAssetGroupMessageTask}
+        onSetStatus={setAssetGroupMessageTaskStatusFromDialog}
+      />
+      <BulkInviteTaskDialog
+        apiBase={API_BASE}
+        accounts={accounts}
+        accountGroups={accountGroups}
+        editingTask={editingBulkInviteTask}
+        saving={bulkInviteTaskSaving}
+        starting={bulkInviteTaskStarting}
+        statusChanging={bulkInviteTaskStatusChanging}
+        open={bulkInviteTaskDialogOpen}
+        onClose={() => {
+          if (!bulkInviteTaskSaving && !bulkInviteTaskStatusChanging) {
+            setBulkInviteTaskDialogOpen(false);
+            setEditingBulkInviteTask(null);
+          }
+        }}
+        onSave={saveBulkInviteTask}
+        onSetStatus={setBulkInviteTaskStatusFromDialog}
+      />
+      <BulkJoinGroupsTaskDialog
+        apiBase={API_BASE}
+        accounts={accounts}
+        accountGroups={accountGroups}
+        editingTask={editingBulkJoinGroupsTask as Partial<BulkJoinGroupsTaskPayload> | null}
+        saving={bulkJoinGroupsTaskSaving}
+        starting={bulkJoinGroupsTaskStarting}
+        statusChanging={bulkJoinGroupsTaskStatusChanging}
+        open={bulkJoinGroupsTaskDialogOpen}
+        onClose={() => {
+          if (!bulkJoinGroupsTaskSaving && !bulkJoinGroupsTaskStatusChanging) {
+            setBulkJoinGroupsTaskDialogOpen(false);
+            setEditingBulkJoinGroupsTask(null);
+          }
+        }}
+        onSave={saveBulkJoinGroupsTask}
+        onSetStatus={setBulkJoinGroupsTaskStatusFromDialog}
+      />
+      <AccountNurtureTaskDialog
+        apiBase={API_BASE}
+        open={accountNurtureTaskDialogOpen}
+        accounts={accounts}
+        accountGroups={accountGroups}
+        tgResources={tgResources}
+        editingTask={editingAccountNurtureTask}
+        saving={accountNurtureTaskSaving}
+        starting={accountNurtureTaskStarting}
+        statusChanging={accountNurtureTaskStatusChanging}
+        onClose={() => {
+          if (!accountNurtureTaskSaving && !accountNurtureTaskStatusChanging) {
+            setAccountNurtureTaskDialogOpen(false);
+            setEditingAccountNurtureTask(null);
+          }
+        }}
+        onSave={(draft) => saveAccountNurtureTask(draft, "draft")}
+        onSaveAndStart={(draft) =>
+          saveAccountNurtureTask(draft, "running").then(() => undefined)
+        }
+        onSetStatus={setAccountNurtureTaskStatusFromDialog}
+      />
+      <SessionImportDialogs
+        accountGroups={accountGroups}
+        apiProfiles={apiProfiles}
+        open={sessionImportDialogOpen}
+        onChange={setSessionImportDraft}
+        onClose={() => setSessionImportDialogOpen(false)}
+        onSave={importSessionFiles}
+        proxies={proxies}
+        proxySubscriptions={proxySubscriptions}
+        value={sessionImportDraft}
+      />
+      <ProxyDialogs
+        bulkOpen={proxyBulkDialogOpen}
+        bulkText={proxyBulkText}
+        deleteOpen={proxyDeleteDialogOpen}
+        draft={proxyDraft}
+        editing={Boolean(editingProxyId)}
+        feedback={feedback}
+        onBulkChange={setProxyBulkText}
+        onBulkSave={bulkImportProxies}
+        onChange={setProxyDraft}
+        onCloseBulk={() => setProxyBulkDialogOpen(false)}
+        onCloseDelete={() => setProxyDeleteDialogOpen(false)}
+        onCloseProxy={() => setProxyDialogOpen(false)}
+        onConfirmDelete={() =>
+          deletingProxyId && deleteProxyRow(deletingProxyId)
+        }
+        onSave={addProxy}
+        proxyOpen={proxyDialogOpen}
+      />
+      <ProxySubscriptionDialogs
+        draft={proxySubscriptionDraft}
+        editing={Boolean(editingProxySubscriptionId)}
+        onChange={setProxySubscriptionDraft}
+        onClose={() => {
+          setProxySubscriptionDialogOpen(false);
+          setEditingProxySubscriptionId(null);
+        }}
+        onSave={saveProxySubscription}
+        open={proxySubscriptionDialogOpen}
+      />
+      <Dialog
+        open={bulkInviteWarmupDialog.open}
+        onOpenChange={(_, data) => {
+          if (!data.open) closeBulkInviteWarmupDialog("cancel");
+        }}
+      >
         <DialogSurface>
           <DialogBody>
-            <DialogTitle>{bulkInviteWarmupDialog.mode === "proxy_preflight" ? "执行账号代理配置风险" : bulkInviteWarmupDialog.errorMessage ? "代理预热未完成" : "启动前代理测速"}</DialogTitle>
+            <DialogTitle>
+              {bulkInviteWarmupDialog.mode === "proxy_preflight"
+                ? t("appFeedback.proxyPreflightTitle")
+                : bulkInviteWarmupDialog.errorMessage
+                  ? t("appFeedback.proxyWarmupIncompleteTitle")
+                  : t("appFeedback.proxyWarmupTitle")}
+            </DialogTitle>
             <DialogContent>
               {bulkInviteWarmupDialog.mode === "proxy_preflight" ? (
                 <div className="dialog-stack">
-                  <p className="error-text bulk-invite-start-warning">检测到执行账号组中有 {bulkInviteWarmupDialog.invalidProxyAccounts} / {bulkInviteWarmupDialog.totalAccounts} 个账号未绑定有效代理节点。</p>
-                  <p className="error-text bulk-invite-start-warning">这些账号启动后可能直连或上线失败，请先到账号库绑定代理，或使用“智能分配机场订阅代理”。</p>
-                  {Object.keys(bulkInviteWarmupDialog.reasonCounts).length > 0 ? <p>原因汇总：{Object.entries(bulkInviteWarmupDialog.reasonCounts).map(([reason, count]) => `${reason} ${count} 个`).join("；")}</p> : null}
-                  <p>建议取消启动并处理代理配置；如果你确认这些账号允许直连，也可以继续启动。</p>
+                  <p className="error-text bulk-invite-start-warning">
+                    {t("appFeedback.proxyPreflightInvalidAccounts", {
+                      invalid: bulkInviteWarmupDialog.invalidProxyAccounts,
+                      total: bulkInviteWarmupDialog.totalAccounts,
+                    })}
+                  </p>
+                  <p className="error-text bulk-invite-start-warning">
+                    {t("appFeedback.proxyPreflightWarning")}
+                  </p>
+                  {Object.keys(bulkInviteWarmupDialog.reasonCounts).length >
+                  0 ? (
+                    <p>
+                      {t("appFeedback.proxyPreflightReasons", {
+                        reasons: Object.entries(
+                          bulkInviteWarmupDialog.reasonCounts,
+                        )
+                          .map(([reason, count]) =>
+                            t("appFeedback.proxyPreflightReasonItem", {
+                              reason,
+                              count,
+                            }),
+                          )
+                          .join("; "),
+                      })}
+                    </p>
+                  ) : null}
+                  <p>{t("appFeedback.proxyPreflightSuggestion")}</p>
                 </div>
               ) : (
                 <div className="dialog-stack">
-                  <p>{bulkInviteWarmupDialog.errorMessage ? `本次代理预热未完成：${bulkInviteWarmupDialog.errorMessage}` : `任务「${bulkInviteWarmupDialog.taskName || "批量邀请群/频道任务"}」即将启动。是否先对本任务账号当前绑定的机场订阅节点进行 TCP 测速？`}</p>
-                  <p>测速可以提前发现明显不通的节点，减少账号上线失败和任务启动后的无效等待。</p>
-                  <p>范围只包含本任务账号当前绑定的订阅节点，不会扫描全部机场节点。</p>
+                  <p>
+                    {bulkInviteWarmupDialog.errorMessage
+                      ? t("appFeedback.proxyWarmupIncomplete", {
+                          message: bulkInviteWarmupDialog.errorMessage,
+                        })
+                      : t("appFeedback.proxyWarmupPrompt", {
+                          name:
+                            bulkInviteWarmupDialog.taskName ||
+                            t("appFeedback.bulkInviteTaskName"),
+                        })}
+                  </p>
+                  <p>{t("appFeedback.proxyWarmupBenefit")}</p>
+                  <p>{t("appFeedback.proxyWarmupScope")}</p>
                 </div>
               )}
             </DialogContent>
             <DialogActions>
               {bulkInviteWarmupDialog.mode === "proxy_preflight" ? (
                 <>
-                  <Button appearance="primary" onClick={() => closeBulkInviteWarmupDialog("cancel")}>取消启动</Button>
-                  <Button onClick={() => closeBulkInviteWarmupDialog("continue")}>仍然继续</Button>
+                  <Button
+                    appearance="primary"
+                    onClick={() => closeBulkInviteWarmupDialog("cancel")}
+                  >
+                    {t("appFeedback.cancelStart")}
+                  </Button>
+                  <Button
+                    onClick={() => closeBulkInviteWarmupDialog("continue")}
+                  >
+                    {t("appFeedback.continueAnyway")}
+                  </Button>
                 </>
               ) : (
                 <>
-                  <Button onClick={() => closeBulkInviteWarmupDialog("cancel")}>取消启动</Button>
-                  <Button onClick={() => closeBulkInviteWarmupDialog("direct")}>{bulkInviteWarmupDialog.errorMessage ? "仍然启动" : "直接启动"}</Button>
-                  <Button appearance="primary" className="bulk-invite-start-dialog-button" onClick={() => closeBulkInviteWarmupDialog("warmup")}>{bulkInviteWarmupDialog.errorMessage ? "重新测速" : "先测速再启动"}</Button>
+                  <Button onClick={() => closeBulkInviteWarmupDialog("cancel")}>
+                    {t("appFeedback.cancelStart")}
+                  </Button>
+                  <Button onClick={() => closeBulkInviteWarmupDialog("direct")}>
+                    {bulkInviteWarmupDialog.errorMessage
+                      ? t("appFeedback.startAnyway")
+                      : t("appFeedback.startDirectly")}
+                  </Button>
+                  <Button
+                    appearance="primary"
+                    className="bulk-invite-start-dialog-button"
+                    onClick={() => closeBulkInviteWarmupDialog("warmup")}
+                  >
+                    {bulkInviteWarmupDialog.errorMessage
+                      ? t("appFeedback.retest")
+                      : t("appFeedback.testThenStart")}
+                  </Button>
                 </>
               )}
             </DialogActions>
           </DialogBody>
         </DialogSurface>
       </Dialog>
-      <Dialog open={Boolean(deletingProxySubscriptionId)}><DialogSurface><DialogBody><DialogTitle>删除机场订阅</DialogTitle><DialogContent>确认删除这条机场订阅记录吗？当前只会删除本地保存的订阅配置，不会影响已存在的手动代理。</DialogContent><DialogActions><Button onClick={() => setDeletingProxySubscriptionId(null)}>取消</Button><Button appearance="primary" onClick={() => deletingProxySubscriptionId && deleteProxySubscription(deletingProxySubscriptionId)}>删除</Button></DialogActions></DialogBody></DialogSurface></Dialog>
-      <RiskDialogs deleteOpen={riskDeleteDialogOpen} draft={riskDraft} editing={Boolean(editingRiskKey)} onChange={setRiskDraft} onCloseDelete={() => setRiskDeleteDialogOpen(false)} onCloseTemplate={() => setRiskDialogOpen(false)} onConfirmDelete={() => deletingRiskKey && deleteRiskTemplate(deletingRiskKey)} onSave={saveRiskTemplate} templateOpen={riskDialogOpen} />
-      <KnowledgeBaseDialogs deleteOpen={knowledgeDeleteDialogOpen} draft={knowledgeDraft} editing={Boolean(editingKnowledgeBaseId)} onChange={setKnowledgeDraft} onCloseDelete={() => setKnowledgeDeleteDialogOpen(false)} onCloseEditor={() => setKnowledgeDialogOpen(false)} onConfirmDelete={() => deletingKnowledgeBaseId && deleteKnowledgeBase(deletingKnowledgeBaseId)} onSave={saveKnowledgeBase} open={knowledgeDialogOpen} />
-      <ApiProfileDialogs deleteOpen={apiDeleteDialogOpen} draft={apiDraft} editing={Boolean(editingApiProfileId)} onChange={setApiDraft} onCloseDelete={() => setApiDeleteDialogOpen(false)} onCloseProfile={() => setApiDialogOpen(false)} onConfirmDelete={() => deletingApiProfileId && deleteApiProfile(deletingApiProfileId)} onSave={saveApiProfile} profileOpen={apiDialogOpen} />
+      <Dialog open={Boolean(deletingProxySubscriptionId)} onOpenChange={(_, data) => !data.open && setDeletingProxySubscriptionId(null)}>
+        <DialogSurface>
+          <DialogBody>
+            <DialogTitle>{t("appFeedback.deleteSubscriptionTitle")}</DialogTitle>
+            <DialogContent>
+              {t("appFeedback.deleteSubscriptionConfirm")}
+            </DialogContent>
+            <DialogActions>
+              <Button onClick={() => setDeletingProxySubscriptionId(null)}>
+                {t("common.cancel")}
+              </Button>
+              <Button
+                appearance="primary"
+                onClick={() =>
+                  deletingProxySubscriptionId &&
+                  deleteProxySubscription(deletingProxySubscriptionId)
+                }
+              >
+                {t("common.delete")}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+      <RiskDialogs
+        deleteOpen={riskDeleteDialogOpen}
+        draft={riskDraft}
+        editing={Boolean(editingRiskKey)}
+        onChange={setRiskDraft}
+        onCloseDelete={() => setRiskDeleteDialogOpen(false)}
+        onCloseTemplate={() => setRiskDialogOpen(false)}
+        onConfirmDelete={() =>
+          deletingRiskKey && deleteRiskTemplate(deletingRiskKey)
+        }
+        onSave={saveRiskTemplate}
+        templateOpen={riskDialogOpen}
+      />
+      <KnowledgeBaseDialogs
+        deleteOpen={knowledgeDeleteDialogOpen}
+        draft={knowledgeDraft}
+        editing={Boolean(editingKnowledgeBaseId)}
+        onChange={setKnowledgeDraft}
+        onCloseDelete={() => setKnowledgeDeleteDialogOpen(false)}
+        onCloseEditor={() => setKnowledgeDialogOpen(false)}
+        onConfirmDelete={() =>
+          deletingKnowledgeBaseId &&
+          deleteKnowledgeBase(deletingKnowledgeBaseId)
+        }
+        onSave={saveKnowledgeBase}
+        open={knowledgeDialogOpen}
+      />
+      <ApiProfileDialogs
+        deleteOpen={apiDeleteDialogOpen}
+        draft={apiDraft}
+        editing={Boolean(editingApiProfileId)}
+        onChange={setApiDraft}
+        onCloseDelete={() => setApiDeleteDialogOpen(false)}
+        onCloseProfile={() => setApiDialogOpen(false)}
+        onConfirmDelete={() =>
+          deletingApiProfileId && deleteApiProfile(deletingApiProfileId)
+        }
+        onSave={saveApiProfile}
+        profileOpen={apiDialogOpen}
+      />
     </FluentProvider>
   );
 }
 
-async function loadAccounts({ setAccounts, setAccountTotal, setAccountsError, setAccountsLoading, cancelled }: { setAccounts: (accounts: Account[]) => void; setAccountTotal: (total: number) => void; setAccountsError: (error: string) => void; setAccountsLoading: (loading: boolean) => void; cancelled: () => boolean }) {
+async function loadAccounts({
+  setAccounts,
+  setAccountTotal,
+  setAccountsError,
+  setAccountsLoading,
+  cancelled,
+}: {
+  setAccounts: (accounts: Account[]) => void;
+  setAccountTotal: (total: number) => void;
+  setAccountsError: (error: string) => void;
+  setAccountsLoading: (loading: boolean) => void;
+  cancelled: () => boolean;
+}) {
   setAccountsLoading(true);
   setAccountsError("");
   try {
     const response = await fetch(`${API_BASE}/api/accounts`);
     if (!response.ok) throw new Error("Unable to load accounts");
     const data = (await response.json()) as AccountsResponse;
-    if (!cancelled()) { setAccounts(data.items); setAccountTotal(data.total); }
+    if (!cancelled()) {
+      setAccounts(data.items);
+      setAccountTotal(data.total);
+    }
   } catch (exc) {
-    if (!cancelled()) { setAccounts([]); setAccountTotal(0); setAccountsError(exc instanceof Error ? exc.message : "Unable to load accounts"); }
+    if (!cancelled()) {
+      setAccounts([]);
+      setAccountTotal(0);
+      setAccountsError(
+        exc instanceof Error ? exc.message : "Unable to load accounts",
+      );
+    }
   } finally {
     if (!cancelled()) setAccountsLoading(false);
   }
@@ -2436,11 +5671,52 @@ async function loadJson<T>(path: string): Promise<T> {
   return (await response.json()) as T;
 }
 
+function formatApiFeedbackText(value: unknown, fallback: string): string {
+  const text = formatApiMessageValue(value);
+  if (!text || text === "[object Object]") return fallback;
+  return text;
+}
+
+function formatApiMessageValue(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  if (value instanceof Error) {
+    return formatApiMessageValue(value.message);
+  }
+  if (typeof value === "string") {
+    const text = value.trim();
+    return text && text !== "[object Object]" ? text : null;
+  }
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (Array.isArray(value)) {
+    const text = value
+      .map((item) => formatApiMessageValue(item))
+      .filter((item): item is string => Boolean(item))
+      .join("；");
+    return text || null;
+  }
+  if (typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    for (const key of ["message", "detail", "error", "reason", "msg", "errors"]) {
+      const text = formatApiMessageValue(record[key]);
+      if (text) return text;
+    }
+    const text = Object.entries(record)
+      .map(([key, item]) => {
+        const itemText = formatApiMessageValue(item);
+        return itemText ? `${key}: ${itemText}` : "";
+      })
+      .filter(Boolean)
+      .join("；");
+    return text || null;
+  }
+  return null;
+}
+
 function fileToDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result || ""));
-    reader.onerror = () => reject(reader.error || new Error("文件读取失败"));
+    reader.onerror = () => reject(reader.error || new Error("File read failed"));
     reader.readAsDataURL(file);
   });
 }
@@ -2451,23 +5727,24 @@ function revokeObjectUrl(url: string) {
   }
 }
 
-
 function loadImageFromDataUrl(dataUrl: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const image = new Image();
     image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error("头像压缩失败"));
+    image.onerror = () => reject(new Error("Avatar compress failed"));
     image.src = dataUrl;
   });
 }
 
-async function processAvatarFile(file: File): Promise<{ file: File; dataUrl: string }> {
-  if (!file.type.startsWith("image/")) throw new Error("请选择图片文件");
+async function processAvatarFile(
+  file: File,
+): Promise<{ file: File; dataUrl: string }> {
+  if (!file.type.startsWith("image/")) throw new Error("Please select an image file");
   const originalDataUrl = await fileToDataUrl(file);
   const image = await loadImageFromDataUrl(originalDataUrl);
   const sourceWidth = image.naturalWidth || image.width;
   const sourceHeight = image.naturalHeight || image.height;
-  if (!sourceWidth || !sourceHeight) throw new Error("头像压缩失败");
+  if (!sourceWidth || !sourceHeight) throw new Error("Avatar compress failed");
 
   const sourceSize = Math.min(sourceWidth, sourceHeight);
   const sourceX = Math.floor((sourceWidth - sourceSize) / 2);
@@ -2476,18 +5753,41 @@ async function processAvatarFile(file: File): Promise<{ file: File; dataUrl: str
   canvas.width = AVATAR_UPLOAD_SIZE;
   canvas.height = AVATAR_UPLOAD_SIZE;
   const context = canvas.getContext("2d");
-  if (!context) throw new Error("当前环境不支持图片处理");
+  if (!context) throw new Error("Image processing not supported in current environment");
   context.fillStyle = "#ffffff";
   context.fillRect(0, 0, AVATAR_UPLOAD_SIZE, AVATAR_UPLOAD_SIZE);
   context.imageSmoothingEnabled = true;
   context.imageSmoothingQuality = "high";
-  context.drawImage(image, sourceX, sourceY, sourceSize, sourceSize, 0, 0, AVATAR_UPLOAD_SIZE, AVATAR_UPLOAD_SIZE);
+  context.drawImage(
+    image,
+    sourceX,
+    sourceY,
+    sourceSize,
+    sourceSize,
+    0,
+    0,
+    AVATAR_UPLOAD_SIZE,
+    AVATAR_UPLOAD_SIZE,
+  );
 
   const blob = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob((result) => result ? resolve(result) : reject(new Error("头像压缩失败")), "image/jpeg", AVATAR_UPLOAD_QUALITY);
+    canvas.toBlob(
+      (result) =>
+        result ? resolve(result) : reject(new Error("Avatar compress failed")),
+      "image/jpeg",
+      AVATAR_UPLOAD_QUALITY,
+    );
   });
-  const dataUrl = await fileToDataUrl(new File([blob], "profile-avatar.jpg", { type: "image/jpeg" }));
-  return { file: new File([blob], "profile-avatar.jpg", { type: "image/jpeg", lastModified: Date.now() }), dataUrl };
+  const dataUrl = await fileToDataUrl(
+    new File([blob], "profile-avatar.jpg", { type: "image/jpeg" }),
+  );
+  return {
+    file: new File([blob], "profile-avatar.jpg", {
+      type: "image/jpeg",
+      lastModified: Date.now(),
+    }),
+    dataUrl,
+  };
 }
 
 function dataUrlToFile(dataUrl: string, filename: string): File {
@@ -2495,17 +5795,23 @@ function dataUrlToFile(dataUrl: string, filename: string): File {
   const mime = header.match(/data:(.*?);base64/)?.[1] || "image/jpeg";
   const binary = atob(payload);
   const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  for (let index = 0; index < binary.length; index += 1)
+    bytes[index] = binary.charCodeAt(index);
   return new File([bytes], filename, { type: mime, lastModified: Date.now() });
 }
 
 function randomLetters(length: number) {
   const alphabet = "abcdefghijklmnopqrstuvwxyz";
-  return Array.from({ length: Math.max(1, length) }, () => alphabet[Math.floor(Math.random() * alphabet.length)]).join("");
+  return Array.from(
+    { length: Math.max(1, length) },
+    () => alphabet[Math.floor(Math.random() * alphabet.length)],
+  ).join("");
 }
 
 function randomDigits(length: number) {
-  return Array.from({ length: Math.max(1, length) }, () => String(Math.floor(Math.random() * 10))).join("");
+  return Array.from({ length: Math.max(1, length) }, () =>
+    String(Math.floor(Math.random() * 10)),
+  ).join("");
 }
 
 function phoneLastFour(account: Account) {
@@ -2514,49 +5820,103 @@ function phoneLastFour(account: Account) {
 }
 
 function normalizeTelegramUsername(value: string) {
-  let username = value.trim().replace(/^@+/, "").replace(/\s+/g, "_").replace(/[^A-Za-z0-9_]/g, "_").replace(/_+/g, "_").replace(/^_+|_+$/g, "");
+  let username = value
+    .trim()
+    .replace(/^@+/, "")
+    .replace(/\s+/g, "_")
+    .replace(/[^A-Za-z0-9_]/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^_+|_+$/g, "");
   if (!/^[A-Za-z]/.test(username)) username = `u_${username}`;
-  if (username.length < 5) username = `${username}${randomLetters(5 - username.length)}`;
+  if (username.length < 5)
+    username = `${username}${randomLetters(5 - username.length)}`;
   return username.slice(0, 32);
 }
 
 function nameToUsernamePart(value: string) {
   const spaced = value.trim().replace(/\s+/g, "_");
-  const converted = pinyin(spaced, { toneType: "none", type: "array", nonZh: "consecutive" }).join("");
-  return normalizeTelegramUsername(converted || spaced || `user_${randomLetters(4)}`);
+  const converted = pinyin(spaced, {
+    toneType: "none",
+    type: "array",
+    nonZh: "consecutive",
+  }).join("");
+  return normalizeTelegramUsername(
+    converted || spaced || `user_${randomLetters(4)}`,
+  );
 }
 
-function buildBulkUsername(account: Account, profile: AccountProfile | null, rule: BulkUsernameRule, prefixLength: number, sequenceStart: number, randomDigitLength: number, index: number) {
+function buildBulkUsername(
+  account: Account,
+  profile: AccountProfile | null,
+  rule: BulkUsernameRule,
+  prefixLength: number,
+  sequenceStart: number,
+  randomDigitLength: number,
+  index: number,
+) {
   const prefix = randomLetters(prefixLength);
-  if (rule === "random_prefix_sequence") return normalizeTelegramUsername(`${prefix}${sequenceStart + index}`);
-  if (rule === "random_prefix_phone") return normalizeTelegramUsername(`${prefix}${phoneLastFour(account)}`);
-  if (rule === "random_prefix_digits") return normalizeTelegramUsername(`${prefix}${randomDigits(randomDigitLength)}`);
-  const name = profile?.full_name || account.display_name || account.phone || `user${account.id}`;
-  return normalizeTelegramUsername(`${nameToUsernamePart(name)}${phoneLastFour(account)}`);
+  if (rule === "random_prefix_sequence")
+    return normalizeTelegramUsername(`${prefix}${sequenceStart + index}`);
+  if (rule === "random_prefix_phone")
+    return normalizeTelegramUsername(`${prefix}${phoneLastFour(account)}`);
+  if (rule === "random_prefix_digits")
+    return normalizeTelegramUsername(
+      `${prefix}${randomDigits(randomDigitLength)}`,
+    );
+  const name =
+    profile?.full_name ||
+    account.display_name ||
+    account.phone ||
+    `user${account.id}`;
+  return normalizeTelegramUsername(
+    `${nameToUsernamePart(name)}${phoneLastFour(account)}`,
+  );
 }
 
 function emptyBulkProgress(message = ""): BulkProgress {
-  return { running: false, total: 0, done: 0, success: 0, failed: 0, current: "", message, errors: [] };
+  return {
+    running: false,
+    total: 0,
+    done: 0,
+    success: 0,
+    failed: 0,
+    current: "",
+    message,
+    errors: [],
+  };
 }
 
-function accountLabel(account: Account) {
-  return account.display_name || account.phone || `账号 ${account.id}`;
+function accountLabel(
+  account: Account,
+  t: (key: string, params?: Record<string, string | number>) => string,
+) {
+  return (
+    account.display_name ||
+    account.phone ||
+    t("accounts.fallbackAccount", { id: account.id })
+  );
 }
 
 async function requestJson<T>(path: string, init: RequestInit): Promise<T> {
   const headers = new Headers(init.headers);
-  if (init.body && !headers.has("content-type")) headers.set("content-type", "application/json");
+  if (init.body && !headers.has("content-type"))
+    headers.set("content-type", "application/json");
   let response: Response;
   try {
     response = await fetch(`${API_BASE}${path}`, { ...init, headers });
   } catch (exc) {
-    throw new Error(exc instanceof Error ? exc.message : `Request failed ${path}`);
+    throw new Error(
+      exc instanceof Error ? exc.message : `Request failed ${path}`,
+    );
   }
   if (!response.ok) {
     let message = `Request failed ${path}`;
     try {
-      const payload = await response.json() as { message?: string; detail?: string };
-      message = payload.message || payload.detail || message;
+      const payload = (await response.json()) as {
+        message?: unknown;
+        detail?: unknown;
+      };
+      message = formatApiFeedbackText(payload.message ?? payload.detail, message);
     } catch {
       try {
         const text = await response.text();
@@ -2570,48 +5930,294 @@ async function requestJson<T>(path: string, init: RequestInit): Promise<T> {
   return (await response.json()) as T;
 }
 
-function BackendBadge({ online, error, health }: { online: boolean; error: string; health: Health | null }) {
-  return <div className={online ? "backend-badge online" : "backend-badge offline"}><strong>{online ? "Backend Online" : "Backend Offline"}</strong><span>{online ? `${health?.app ?? "API"} · v${health?.version ?? "0.1.0"}` : error || "等待后端启动"}</span></div>;
+function BackendBadge({
+  online,
+  error,
+  health,
+}: {
+  online: boolean;
+  error: string;
+  health: Health | null;
+}) {
+  const { t } = useI18n();
+  return (
+    <div className={online ? "backend-badge online" : "backend-badge offline"}>
+      <strong>
+        {online ? t("backendBadge.online") : t("backendBadge.offline")}
+      </strong>
+      <span>
+        {online
+          ? `${health?.app ?? "API"} · v${health?.version ?? "0.1.0"}`
+          : error || t("backendBadge.waiting")}
+      </span>
+    </div>
+  );
 }
 
 function PlayTaskIcon() {
-  return <svg aria-hidden="true" fill="currentColor" height="22" viewBox="0 0 24 24" width="22"><path d="M8 5.5v13l10-6.5z" /></svg>;
+  return (
+    <svg
+      aria-hidden="true"
+      fill="currentColor"
+      height="22"
+      viewBox="0 0 24 24"
+      width="22"
+    >
+      <path d="M8 5.5v13l10-6.5z" />
+    </svg>
+  );
 }
 
 function StopTaskIcon() {
-  return <svg aria-hidden="true" fill="currentColor" height="18" viewBox="0 0 24 24" width="18"><rect height="12" rx="2" width="12" x="6" y="6" /></svg>;
+  return (
+    <svg
+      aria-hidden="true"
+      fill="currentColor"
+      height="18"
+      viewBox="0 0 24 24"
+      width="18"
+    >
+      <rect height="12" rx="2" width="12" x="6" y="6" />
+    </svg>
+  );
 }
 
 function EditTaskIcon() {
-  return <svg aria-hidden="true" fill="none" height="22" viewBox="0 0 24 24" width="22"><path d="M4 20l4.2-1 9.1-9.1-3.2-3.2L5 15.8 4 20z" fill="currentColor" /><path d="M13.1 5.9l3.2 3.2" stroke="#fff" strokeLinecap="round" strokeWidth="1.2" /></svg>;
+  return (
+    <svg
+      aria-hidden="true"
+      fill="none"
+      height="22"
+      viewBox="0 0 24 24"
+      width="22"
+    >
+      <path d="M4 20l4.2-1 9.1-9.1-3.2-3.2L5 15.8 4 20z" fill="currentColor" />
+      <path
+        d="M13.1 5.9l3.2 3.2"
+        stroke="#fff"
+        strokeLinecap="round"
+        strokeWidth="1.2"
+      />
+    </svg>
+  );
 }
 
 function DeleteTaskIcon() {
-  return <svg aria-hidden="true" fill="none" height="22" viewBox="0 0 24 24" width="22"><path d="M7 8h10" stroke="currentColor" strokeLinecap="round" strokeWidth="2" /><path d="M9 8V6.5h6V8" stroke="currentColor" strokeLinecap="round" strokeWidth="2" /><path d="M8.5 8.5v9a1 1 0 0 0 1 1h5a1 1 0 0 0 1-1v-9" stroke="currentColor" strokeWidth="2" /><path d="M10.5 11v5M13.5 11v5" stroke="currentColor" strokeLinecap="round" strokeWidth="2" /></svg>;
+  return (
+    <svg
+      aria-hidden="true"
+      fill="none"
+      height="22"
+      viewBox="0 0 24 24"
+      width="22"
+    >
+      <path
+        d="M7 8h10"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeWidth="2"
+      />
+      <path
+        d="M9 8V6.5h6V8"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeWidth="2"
+      />
+      <path
+        d="M8.5 8.5v9a1 1 0 0 0 1 1h5a1 1 0 0 0 1-1v-9"
+        stroke="currentColor"
+        strokeWidth="2"
+      />
+      <path
+        d="M10.5 11v5M13.5 11v5"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeWidth="2"
+      />
+    </svg>
+  );
 }
 
 function CopyTaskIcon() {
-  return <svg aria-hidden="true" fill="none" height="18" viewBox="0 0 24 24" width="18"><rect height="12" rx="2" stroke="currentColor" strokeWidth="1.8" width="10" x="8" y="8" /><path d="M6 16H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v1" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" /></svg>;
+  return (
+    <svg
+      aria-hidden="true"
+      fill="none"
+      height="18"
+      viewBox="0 0 24 24"
+      width="18"
+    >
+      <rect
+        height="12"
+        rx="2"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        width="10"
+        x="8"
+        y="8"
+      />
+      <path
+        d="M6 16H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v1"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeWidth="1.8"
+      />
+    </svg>
+  );
 }
 
 function ChatAiIcon() {
-  return <svg aria-hidden="true" fill="none" height="18" viewBox="0 0 24 24" width="18"><rect height="10" rx="3" width="12" x="6" y="8" stroke="currentColor" strokeWidth="1.8" /><path d="M9 8V6.8A3 3 0 0 1 12 4a3 3 0 0 1 3 2.8V8" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" /><circle cx="10" cy="13" fill="currentColor" r="1.1" /><circle cx="14" cy="13" fill="currentColor" r="1.1" /><path d="M10 16c.6.5 1.2.8 2 .8s1.4-.3 2-.8" stroke="currentColor" strokeLinecap="round" strokeWidth="1.6" /></svg>;
+  return (
+    <svg
+      aria-hidden="true"
+      fill="none"
+      height="18"
+      viewBox="0 0 24 24"
+      width="18"
+    >
+      <rect
+        height="10"
+        rx="3"
+        width="12"
+        x="6"
+        y="8"
+        stroke="currentColor"
+        strokeWidth="1.8"
+      />
+      <path
+        d="M9 8V6.8A3 3 0 0 1 12 4a3 3 0 0 1 3 2.8V8"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeWidth="1.8"
+      />
+      <circle cx="10" cy="13" fill="currentColor" r="1.1" />
+      <circle cx="14" cy="13" fill="currentColor" r="1.1" />
+      <path
+        d="M10 16c.6.5 1.2.8 2 .8s1.4-.3 2-.8"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeWidth="1.6"
+      />
+    </svg>
+  );
 }
 
 function ChatManualIcon() {
-  return <svg aria-hidden="true" fill="none" height="18" viewBox="0 0 24 24" width="18"><path d="M12 12a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z" stroke="currentColor" strokeWidth="1.8" /><path d="M5.5 19a6.5 6.5 0 0 1 13 0" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" /><path d="M18.5 9.5a2.5 2.5 0 0 1 0 5" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" /></svg>;
+  return (
+    <svg
+      aria-hidden="true"
+      fill="none"
+      height="18"
+      viewBox="0 0 24 24"
+      width="18"
+    >
+      <path
+        d="M12 12a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"
+        stroke="currentColor"
+        strokeWidth="1.8"
+      />
+      <path
+        d="M5.5 19a6.5 6.5 0 0 1 13 0"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeWidth="1.8"
+      />
+      <path
+        d="M18.5 9.5a2.5 2.5 0 0 1 0 5"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeWidth="1.8"
+      />
+    </svg>
+  );
 }
 
 function ChatSendIcon() {
-  return <svg aria-hidden="true" fill="none" height="18" viewBox="0 0 24 24" width="18"><path d="M20 4 9 15" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" /><path d="m20 4-7 16-3.5-6.5L3 10 20 4Z" stroke="currentColor" strokeLinejoin="round" strokeWidth="1.8" /></svg>;
+  return (
+    <svg
+      aria-hidden="true"
+      fill="none"
+      height="18"
+      viewBox="0 0 24 24"
+      width="18"
+    >
+      <path
+        d="M20 4 9 15"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth="1.8"
+      />
+      <path
+        d="m20 4-7 16-3.5-6.5L3 10 20 4Z"
+        stroke="currentColor"
+        strokeLinejoin="round"
+        strokeWidth="1.8"
+      />
+    </svg>
+  );
 }
 
 function BellOnIcon() {
-  return <svg aria-hidden="true" fill="none" height="16" viewBox="0 0 24 24" width="16"><path d="M12 4a4 4 0 0 1 4 4v2.6c0 .8.2 1.6.7 2.3l1.1 1.6a1 1 0 0 1-.8 1.5H7a1 1 0 0 1-.8-1.5l1.1-1.6c.5-.7.7-1.5.7-2.3V8a4 4 0 0 1 4-4Z" stroke="currentColor" strokeLinejoin="round" strokeWidth="1.8" /><path d="M9.8 18a2.4 2.4 0 0 0 4.4 0" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" /></svg>;
+  return (
+    <svg
+      aria-hidden="true"
+      fill="none"
+      height="16"
+      viewBox="0 0 24 24"
+      width="16"
+    >
+      <path
+        d="M12 4a4 4 0 0 1 4 4v2.6c0 .8.2 1.6.7 2.3l1.1 1.6a1 1 0 0 1-.8 1.5H7a1 1 0 0 1-.8-1.5l1.1-1.6c.5-.7.7-1.5.7-2.3V8a4 4 0 0 1 4-4Z"
+        stroke="currentColor"
+        strokeLinejoin="round"
+        strokeWidth="1.8"
+      />
+      <path
+        d="M9.8 18a2.4 2.4 0 0 0 4.4 0"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeWidth="1.8"
+      />
+    </svg>
+  );
 }
 
 function BellOffIcon() {
-  return <svg aria-hidden="true" fill="none" height="16" viewBox="0 0 24 24" width="16"><path d="M5 5 19 19" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" /><path d="M15.5 16H7a1 1 0 0 1-.8-1.5l1.1-1.6c.5-.7.7-1.5.7-2.3V8a4 4 0 0 1 6.8-2.8" stroke="currentColor" strokeLinejoin="round" strokeWidth="1.8" /><path d="M16 11.5c0 .5.2 1 .5 1.5l1.3 1.9a1 1 0 0 1-.8 1.6h-1.8" stroke="currentColor" strokeLinejoin="round" strokeWidth="1.8" /><path d="M9.8 18a2.4 2.4 0 0 0 4.4 0" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" /></svg>;
+  return (
+    <svg
+      aria-hidden="true"
+      fill="none"
+      height="16"
+      viewBox="0 0 24 24"
+      width="16"
+    >
+      <path
+        d="M5 5 19 19"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeWidth="1.8"
+      />
+      <path
+        d="M15.5 16H7a1 1 0 0 1-.8-1.5l1.1-1.6c.5-.7.7-1.5.7-2.3V8a4 4 0 0 1 6.8-2.8"
+        stroke="currentColor"
+        strokeLinejoin="round"
+        strokeWidth="1.8"
+      />
+      <path
+        d="M16 11.5c0 .5.2 1 .5 1.5l1.3 1.9a1 1 0 0 1-.8 1.6h-1.8"
+        stroke="currentColor"
+        strokeLinejoin="round"
+        strokeWidth="1.8"
+      />
+      <path
+        d="M9.8 18a2.4 2.4 0 0 0 4.4 0"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeWidth="1.8"
+      />
+    </svg>
+  );
 }
 
 function MessageInboxIcon({ enabled }: { enabled: boolean }) {
@@ -2620,65 +6226,260 @@ function MessageInboxIcon({ enabled }: { enabled: boolean }) {
 
 function displayConversationGroup(item: TaskConversation | null) {
   if (!item) return "-";
-  return (item.source_group_name || "").trim() || (item.source_group_link || "").trim() || "-";
+  return (
+    (item.source_group_name || "").trim() ||
+    (item.source_group_link || "").trim() ||
+    "-"
+  );
 }
 
-function displayConversationAccount(item: TaskConversation | null) {
+function displayConversationAccount(
+  item: TaskConversation | null,
+  t: (key: string, params?: Record<string, string | number>) => string,
+) {
   if (!item) return "-";
   const phone = (item.account_phone || "").trim();
-  return phone || (item.account_id ? `账号 ${item.account_id}` : "-");
+  return phone || (item.account_id ? t("accounts.fallbackAccount", { id: item.account_id }) : "-");
 }
 
-function ValidateAccountIcon() {
- return <svg aria-hidden="true" fill="none" height="22" viewBox="0 0 24 24" width="22"><path d="M12 3.5 18.5 6v5.1c0 4.1-2.6 7.1-6.5 9.4-3.9-2.3-6.5-5.3-6.5-9.4V6L12 3.5z" stroke="currentColor" strokeLinejoin="round" strokeWidth="1.8" /><path d="m8.8 12.1 2.1 2.1 4.5-4.8" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" /></svg>;
+function formatChatConsoleText(
+  text: string,
+  t: (key: string, params?: Record<string, string | number>) => string,
+) {
+  const trimmed = text.trim();
+  const mappedText = {
+    人工回复已发送: t("tasksConsole.manualReplySent"),
+    "AI 回复已发送": t("tasksConsole.aiReplySent"),
+    接收消息已开启: t("tasksConsole.notificationsOn"),
+    接收消息已关闭: t("tasksConsole.notificationsOff"),
+    人工完成验证: t("tasksConsole.manualVerificationDone"),
+    "人工完成验证 / Manual verification completed": t("tasksConsole.manualVerificationDone"),
+    "系统确认账号已恢复发言权限 / Send permission restored": t("tasksConsole.permissionRestored"),
+    人工确认已加入: t("tasksConsole.manualJoinConfirmed"),
+    "人工确认已加入 / Manual join confirmed": t("tasksConsole.manualJoinConfirmed"),
+    "我已手动完成验证 / I handled verification manually": t("tasksConsole.manualVerificationDone"),
+    人工发送验证回答: t("tasksConsole.manualVerificationAnswerSent"),
+    "人工发送验证回答 / Manual verification answer sent": t("tasksConsole.manualVerificationAnswerSent"),
+    当前验证类型需人工处理: t("tasksConsole.verificationNeedsManual"),
+    当前验证类型不支持自动处理: t("tasksConsole.verificationUnsupported"),
+    等待人工完成验证: t("tasksConsole.waitingManualVerification"),
+  }[trimmed];
+  if (mappedText) return mappedText;
+
+  return text.replace(/^\[图片[:：]\s*(.+)]$/gm, (_, name: string) =>
+    t("tasksConsole.imageMessage", { name }),
+  );
+}
+
+function formatConversationTitle(
+  title: string,
+  t: (key: string, params?: Record<string, string | number>) => string,
+) {
+  return title.replace(/^群组验证(?=\s*-|$)/, t("tasksConsole.groupVerification"));
 }
 
 function TestProxyIcon() {
- return <svg aria-hidden="true" fill="none" height="22" viewBox="0 0 24 24" width="22"><path d="M4.5 12a7.5 7.5 0 0 1 12.8-5.3" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" /><path d="M17.5 5.5v4h-4" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" /><path d="M19.5 12a7.5 7.5 0 0 1-12.8 5.3" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" /><path d="M6.5 18.5v-4h4" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" /></svg>;
+  return (
+    <svg
+      aria-hidden="true"
+      fill="none"
+      height="22"
+      viewBox="0 0 24 24"
+      width="22"
+    >
+      <path
+        d="M4.5 12a7.5 7.5 0 0 1 12.8-5.3"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeWidth="1.8"
+      />
+      <path
+        d="M17.5 5.5v4h-4"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth="1.8"
+      />
+      <path
+        d="M19.5 12a7.5 7.5 0 0 1-12.8 5.3"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeWidth="1.8"
+      />
+      <path
+        d="M6.5 18.5v-4h4"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth="1.8"
+      />
+    </svg>
+  );
 }
 
 function WifiProxyIcon() {
- return <svg aria-hidden="true" fill="none" height="22" viewBox="0 0 24 24" width="22"><path d="M5 9.5a11 11 0 0 1 14 0" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" /><path d="M8 12.5a6.5 6.5 0 0 1 8 0" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" /><path d="M10.8 15.6a2.3 2.3 0 0 1 2.4 0" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" /><circle cx="12" cy="18" fill="currentColor" r="1.3" /></svg>;
+  return (
+    <svg
+      aria-hidden="true"
+      fill="none"
+      height="22"
+      viewBox="0 0 24 24"
+      width="22"
+    >
+      <path
+        d="M5 9.5a11 11 0 0 1 14 0"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeWidth="1.8"
+      />
+      <path
+        d="M8 12.5a6.5 6.5 0 0 1 8 0"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeWidth="1.8"
+      />
+      <path
+        d="M10.8 15.6a2.3 2.3 0 0 1 2.4 0"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeWidth="1.8"
+      />
+      <circle cx="12" cy="18" fill="currentColor" r="1.3" />
+    </svg>
+  );
 }
 
 function CollapseChevronIcon({ collapsed }: { collapsed: boolean }) {
- return <svg aria-hidden="true" className={collapsed ? "collapse-chevron collapsed" : "collapse-chevron"} fill="none" height="20" viewBox="0 0 20 20" width="20"><path d="m5.5 7.5 4.5 4.5 4.5-4.5" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" /></svg>;
+  return (
+    <svg
+      aria-hidden="true"
+      className={collapsed ? "collapse-chevron collapsed" : "collapse-chevron"}
+      fill="none"
+      height="20"
+      viewBox="0 0 20 20"
+      width="20"
+    >
+      <path
+        d="m5.5 7.5 4.5 4.5 4.5-4.5"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth="1.8"
+      />
+    </svg>
+  );
 }
 
-function TasksConsole({ conversations, forwardRecords, tasks, summary, online, onAddActiveUserCollect, onAddGroupMessage, onAddBulkInvite, onAddAccountNurture, onAddMonitor, onEdit, onDelete, onRefresh, onSetStatus, onShowFeedback }: { conversations: TaskConversation[]; forwardRecords: ForwardRecord[]; tasks: TaskRow[]; summary: Summary | null; online: boolean; onAddActiveUserCollect: () => void; onAddGroupMessage: () => void; onAddBulkInvite: () => void; onAddAccountNurture: () => void; onAddMonitor: () => void; onEdit: (task: TaskRow) => void; onDelete: (id: number) => Promise<void> | void; onRefresh: () => Promise<void>; onSetStatus: (id: number, status: string) => Promise<void>; onShowFeedback: (tone: "success" | "error", text: string) => void }) {
+function TasksConsole({
+  conversations,
+  forwardRecords,
+  tasks,
+  summary,
+  online,
+  onAddActiveUserCollect,
+  onAddGroupMessage,
+  onAddAssetGroupMessage,
+  onAddBulkInvite,
+  onAddBulkJoinGroups,
+  onAddAccountNurture,
+  onAddMonitor,
+  onEdit,
+  onDelete,
+  onRefresh,
+  onSetStatus,
+  onShowFeedback,
+}: {
+  conversations: TaskConversation[];
+  forwardRecords: ForwardRecord[];
+  tasks: TaskRow[];
+  summary: Summary | null;
+  online: boolean;
+  onAddActiveUserCollect: () => Promise<void> | void;
+  onAddGroupMessage: () => Promise<void> | void;
+  onAddAssetGroupMessage: () => Promise<void> | void;
+  onAddBulkInvite: () => Promise<void> | void;
+  onAddBulkJoinGroups: () => Promise<void> | void;
+  onAddAccountNurture: () => Promise<void> | void;
+  onAddMonitor: () => Promise<void> | void;
+  onEdit: (task: TaskRow) => Promise<void> | void;
+  onDelete: (id: number) => Promise<void> | void;
+  onRefresh: () => Promise<void>;
+  onSetStatus: (id: number, status: string) => Promise<void>;
+  onShowFeedback: (tone: "success" | "error", text: string) => void;
+}) {
   void forwardRecords;
+  const { language, t } = useI18n();
   const [leftTab, setLeftTab] = useState<"running" | "draft">("running");
-  const [selectedConversationId, setSelectedConversationId] = useState<number | null>(null);
+  const [selectedConversationId, setSelectedConversationId] = useState<
+    number | null
+  >(null);
   const [messageDraft, setMessageDraft] = useState("");
   const [messages, setMessages] = useState<TaskMessage[]>([]);
   const [conversationFilter, setConversationFilter] = useState("all");
   const [messageSending, setMessageSending] = useState(false);
+  const [imageDraft, setImageDraft] = useState<ChatImageDraft | null>(null);
   const [modeSwitching, setModeSwitching] = useState(false);
-  const [notificationUpdatingId, setNotificationUpdatingId] = useState<number | null>(null);
-  const [taskStatusUpdating, setTaskStatusUpdating] = useState<{ id: number; status: string } | null>(null);
-  const [selectedConversationMessagesVersion, setSelectedConversationMessagesVersion] = useState(0);
-  const [conversationMenu, setConversationMenu] = useState<{ id: number; x: number; y: number } | null>(null);
-  const [deleteConversationConfirmOpen, setDeleteConversationConfirmOpen] = useState(false);
-  const [clearConversationsConfirmOpen, setClearConversationsConfirmOpen] = useState(false);
-  const [conversationToDelete, setConversationToDelete] = useState<number | null>(null);
+  const [notificationUpdatingId, setNotificationUpdatingId] = useState<
+    number | null
+  >(null);
+  const [taskStatusUpdating, setTaskStatusUpdating] = useState<{
+    id: number;
+    status: string;
+  } | null>(null);
+  const [openingTaskDialog, setOpeningTaskDialog] = useState(false);
+  const openingTaskDialogRef = useRef(false);
+  const [
+    selectedConversationMessagesVersion,
+    setSelectedConversationMessagesVersion,
+  ] = useState(0);
+  const [conversationMenu, setConversationMenu] = useState<{
+    id: number;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [deleteConversationConfirmOpen, setDeleteConversationConfirmOpen] =
+    useState(false);
+  const [clearConversationsConfirmOpen, setClearConversationsConfirmOpen] =
+    useState(false);
+  const [conversationToDelete, setConversationToDelete] = useState<
+    number | null
+  >(null);
   const [taskToDelete, setTaskToDelete] = useState<TaskRow | null>(null);
   const messagesRef = useRef<HTMLDivElement | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
 
   const runningTasks = tasks.filter((task) => task.status !== "draft");
   const draftTasks = tasks.filter((task) => task.status === "draft");
   const visibleTasks = leftTab === "running" ? runningTasks : draftTasks;
-  const filteredConversations = conversations.filter((item) => conversationFilter === "all" ? true : item.status === conversationFilter);
-  const selectedConversation = filteredConversations.find((item) => item.id === selectedConversationId) ?? filteredConversations[0] ?? null;
+  const filteredConversations = conversations.filter((item) =>
+    conversationFilter === "all" ? true : item.status === conversationFilter,
+  );
+  const selectedConversation =
+    filteredConversations.find((item) => item.id === selectedConversationId) ??
+    filteredConversations[0] ??
+    null;
   const conversationStatus = selectedConversation?.status || "waiting";
   const isAiMode = conversationStatus === "ai";
   const isCompletedMode = conversationStatus === "completed";
-  const canCompose = Boolean(selectedConversation) && !isAiMode && !isCompletedMode;
-  const canSend = canCompose && Boolean(messageDraft.trim()) && !messageSending && !modeSwitching;
-  const isAiTyping = isAiMode && /输入中|正在输入/.test(selectedConversation?.reason || "");
+  const canCompose =
+    Boolean(selectedConversation) && !isAiMode && !isCompletedMode;
+  const canSend =
+    canCompose &&
+    (Boolean(messageDraft.trim()) || Boolean(imageDraft)) &&
+    !messageSending &&
+    !modeSwitching;
+  const isAiTyping =
+    isAiMode && /输入中|正在输入|typing/i.test(selectedConversation?.reason || "");
+  const labelSeparator = language === "zh-CN" ? "：" : ": ";
 
   useEffect(() => {
-    if (!selectedConversation && filteredConversations.length > 0) setSelectedConversationId(filteredConversations[0].id);
-    if (selectedConversationId && !filteredConversations.some((item) => item.id === selectedConversationId)) setSelectedConversationId(filteredConversations[0]?.id ?? null);
+    if (!selectedConversation && filteredConversations.length > 0)
+      setSelectedConversationId(filteredConversations[0].id);
+    if (
+      selectedConversationId &&
+      !filteredConversations.some((item) => item.id === selectedConversationId)
+    )
+      setSelectedConversationId(filteredConversations[0]?.id ?? null);
   }, [filteredConversations, selectedConversation, selectedConversationId]);
 
   useEffect(() => {
@@ -2707,7 +6508,9 @@ function TasksConsole({ conversations, forwardRecords, tasks, summary, online, o
         return;
       }
       try {
-        const data = await loadJson<{ items: TaskMessage[] }>(`/api/tasks/conversations/${selectedConversation.id}/messages`);
+        const data = await loadJson<{ items: TaskMessage[] }>(
+          `/api/tasks/conversations/${selectedConversation.id}/messages`,
+        );
         if (!cancelled) setMessages(data.items);
       } catch {
         if (!cancelled) setMessages([]);
@@ -2715,6 +6518,7 @@ function TasksConsole({ conversations, forwardRecords, tasks, summary, online, o
     }
     loadMessages();
     setMessageDraft("");
+    setImageDraft(null);
     setMessageSending(false);
     setModeSwitching(false);
     return () => {
@@ -2727,7 +6531,9 @@ function TasksConsole({ conversations, forwardRecords, tasks, summary, online, o
     let cancelled = false;
     const timer = window.setInterval(async () => {
       try {
-        const data = await loadJson<{ items: TaskMessage[] }>(`/api/tasks/conversations/${selectedConversation.id}/messages`);
+        const data = await loadJson<{ items: TaskMessage[] }>(
+          `/api/tasks/conversations/${selectedConversation.id}/messages`,
+        );
         if (!cancelled) setMessages(data.items);
       } catch {
         return;
@@ -2754,38 +6560,134 @@ function TasksConsole({ conversations, forwardRecords, tasks, summary, online, o
     if (!selectedConversation || !canSend) return;
     setMessageSending(true);
     try {
-      // 如果是验证会话，使用验证回答 API
+      // 如果是验证会话，使用验证回答 API；图片也保持在验证流程内
       if (selectedConversation.status === "pending_verification") {
-        await requestJson(`/api/verification/conversations/${selectedConversation.id}/answer`, { method: "POST", body: JSON.stringify({ text: messageDraft.trim() }) });
+        await requestJson(
+          `/api/verification/conversations/${selectedConversation.id}/answer`,
+          {
+            method: "POST",
+            body: JSON.stringify({
+              text: messageDraft.trim(),
+              image_data_url: imageDraft?.dataUrl || "",
+              image_name: imageDraft?.name || "",
+              image_mime: imageDraft?.mime || "",
+            }),
+          },
+        );
       } else {
-        await requestJson(`/api/tasks/conversations/${selectedConversation.id}/messages`, { method: "POST", body: JSON.stringify({ text: messageDraft.trim() }) });
+        await requestJson(
+          `/api/tasks/conversations/${selectedConversation.id}/messages`,
+          {
+            method: "POST",
+            body: JSON.stringify({
+              text: messageDraft.trim(),
+              image_data_url: imageDraft?.dataUrl || "",
+              image_name: imageDraft?.name || "",
+              image_mime: imageDraft?.mime || "",
+            }),
+          },
+        );
       }
       await onRefresh();
-      const data = await loadJson<{ items: TaskMessage[] }>(`/api/tasks/conversations/${selectedConversation.id}/messages`);
+      const data = await loadJson<{ items: TaskMessage[] }>(
+        `/api/tasks/conversations/${selectedConversation.id}/messages`,
+      );
       setMessages(data.items);
       setMessageDraft("");
+      setImageDraft(null);
     } finally {
       setMessageSending(false);
     }
   }
 
-  async function handleVerificationButtonClick(conversationId: number, buttonIndex: number) {
-    try {
-      const result = await requestJson<{ ok: boolean; message: string }>(`/api/verification/conversations/${conversationId}/click-button`, {
-        method: "POST",
-        body: JSON.stringify({ button_index: buttonIndex })
+  function handleMessageKeyDown(event: ReactKeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    if (canSend) void sendMessage();
+  }
+
+  function handleImageChange(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === "string" ? reader.result : "";
+      if (!result) return;
+      setImageDraft({
+        name: file.name,
+        mime: file.type || "image/*",
+        dataUrl: result,
       });
-      
+    };
+    reader.readAsDataURL(file);
+  }
+
+  async function handleVerificationButtonClick(
+    conversationId: number,
+    buttonIndex: number,
+  ) {
+    try {
+      const result = await requestJson<{ ok: boolean; message: string }>(
+        `/api/verification/conversations/${conversationId}/click-button`,
+        {
+          method: "POST",
+          body: JSON.stringify({ button_index: buttonIndex }),
+        },
+      );
+
       if (result.ok) {
-        onShowFeedback("success", result.message || "验证已完成");
+        onShowFeedback(
+          "success",
+          result.message || t("tasksConsole.verificationDone"),
+        );
         await onRefresh();
-        const data = await loadJson<{ items: TaskMessage[] }>(`/api/tasks/conversations/${conversationId}/messages`);
+        const data = await loadJson<{ items: TaskMessage[] }>(
+          `/api/tasks/conversations/${conversationId}/messages`,
+        );
         setMessages(data.items);
       } else {
-        onShowFeedback("error", result.message || "验证失败");
+        onShowFeedback(
+          "error",
+          result.message || t("tasksConsole.verificationFailed"),
+        );
       }
     } catch (exc) {
-      const message = exc instanceof Error && exc.message !== "Failed to fetch" ? exc.message : "后端未响应，验证失败";
+      const message =
+        exc instanceof Error && exc.message !== "Failed to fetch"
+          ? exc.message
+          : t("tasksConsole.backendVerificationFailed");
+      onShowFeedback("error", message);
+    }
+  }
+
+  async function handleVerificationPermissionCheck(conversationId: number) {
+    try {
+      const result = await requestJson<{ ok: boolean; message: string }>(
+        `/api/verification/conversations/${conversationId}/manual-complete`,
+        { method: "POST" },
+      );
+      if (result.ok) {
+        onShowFeedback(
+          "success",
+          result.message || t("tasksConsole.verificationDone"),
+        );
+        await onRefresh();
+        const data = await loadJson<{ items: TaskMessage[] }>(
+          `/api/tasks/conversations/${conversationId}/messages`,
+        );
+        setMessages(data.items);
+      } else {
+        onShowFeedback(
+          "error",
+          result.message || t("tasksConsole.verificationFailed"),
+        );
+      }
+    } catch (exc) {
+      const message =
+        exc instanceof Error && exc.message !== "Failed to fetch"
+          ? exc.message
+          : t("tasksConsole.backendVerificationFailed");
       onShowFeedback("error", message);
     }
   }
@@ -2794,25 +6696,57 @@ function TasksConsole({ conversations, forwardRecords, tasks, summary, online, o
     if (!selectedConversation) return;
     setModeSwitching(true);
     try {
-      await requestJson(`/api/tasks/conversations/${selectedConversation.id}/status`, { method: "POST", body: JSON.stringify({ status }) });
-      if (status === "ai") setMessageDraft("");
+      await requestJson(
+        `/api/tasks/conversations/${selectedConversation.id}/status`,
+        { method: "POST", body: JSON.stringify({ status }) },
+      );
+      if (status === "ai") {
+        setMessageDraft("");
+        setImageDraft(null);
+      }
       await onRefresh();
-      const data = await loadJson<{ items: TaskMessage[] }>(`/api/tasks/conversations/${selectedConversation.id}/messages`);
+      const data = await loadJson<{ items: TaskMessage[] }>(
+        `/api/tasks/conversations/${selectedConversation.id}/messages`,
+      );
       setMessages(data.items);
     } finally {
       setModeSwitching(false);
     }
   }
 
-  async function setConversationNotifications(conversationId: number, enabled: boolean) {
+  async function setConversationNotifications(
+    conversationId: number,
+    enabled: boolean,
+  ) {
     setNotificationUpdatingId(conversationId);
     try {
-      const result = await requestJson<{ ok: boolean; enabled: boolean; message?: string }>(`/api/tasks/conversations/${conversationId}/notifications`, { method: "POST", body: JSON.stringify({ enabled }) });
-      onShowFeedback(result.ok ? "success" : "error", result.message || (enabled ? "接收消息已开启" : "接收消息已关闭"));
+      const result = await requestJson<{
+        ok: boolean;
+        enabled: boolean;
+        message?: string;
+      }>(`/api/tasks/conversations/${conversationId}/notifications`, {
+        method: "POST",
+        body: JSON.stringify({ enabled }),
+      });
+      onShowFeedback(
+        result.ok ? "success" : "error",
+        result.message ||
+          (enabled
+            ? t("tasksConsole.notificationsOn")
+            : t("tasksConsole.notificationsOff")),
+      );
       await onRefresh();
-      if (selectedConversation?.id === conversationId) setSelectedConversationMessagesVersion((current) => current + 1);
+      if (selectedConversation?.id === conversationId)
+        setSelectedConversationMessagesVersion((current) => current + 1);
     } catch (exc) {
-      const message = exc instanceof Error && exc.message !== "Failed to fetch" ? exc.message : `后端未响应，${enabled ? "开启" : "关闭"}接收失败`;
+      const message =
+        exc instanceof Error && exc.message !== "Failed to fetch"
+          ? exc.message
+          : t("tasksConsole.backendNotificationsFailed", {
+              action: enabled
+                ? t("tasksConsole.enable")
+                : t("tasksConsole.disable"),
+            });
       onShowFeedback("error", message);
     } finally {
       setNotificationUpdatingId(null);
@@ -2822,9 +6756,13 @@ function TasksConsole({ conversations, forwardRecords, tasks, summary, online, o
   async function removeConversation(conversationId: number) {
     setConversationMenu(null);
     setDeleteConversationConfirmOpen(false);
-    await requestJson(`/api/tasks/conversations/${conversationId}`, { method: "DELETE" });
+    await requestJson(`/api/tasks/conversations/${conversationId}`, {
+      method: "DELETE",
+    });
     if (selectedConversationId === conversationId) {
-      const nextConversation = filteredConversations.find((item) => item.id !== conversationId) ?? null;
+      const nextConversation =
+        filteredConversations.find((item) => item.id !== conversationId) ??
+        null;
       setSelectedConversationId(nextConversation?.id ?? null);
       setMessages([]);
     }
@@ -2845,9 +6783,14 @@ function TasksConsole({ conversations, forwardRecords, tasks, summary, online, o
       setSelectedConversationId(null);
       setMessages([]);
       await onRefresh();
-      onShowFeedback("success", "已清空所有会话");
+      onShowFeedback("success", t("tasksConsole.conversationsCleared"));
     } catch (exc) {
-      onShowFeedback("error", exc instanceof Error ? exc.message : "清空会话列表失败");
+      onShowFeedback(
+        "error",
+        exc instanceof Error
+          ? exc.message
+          : t("tasksConsole.clearConversationsFailed"),
+      );
     }
   }
 
@@ -2867,21 +6810,56 @@ function TasksConsole({ conversations, forwardRecords, tasks, summary, online, o
     try {
       await onDelete(task.id);
     } catch (exc) {
-      onShowFeedback("error", exc instanceof Error ? exc.message : "任务删除失败");
+      onShowFeedback(
+        "error",
+        exc instanceof Error ? exc.message : t("tasksConsole.deleteTaskFailed"),
+      );
     }
   }
 
   async function updateTaskStatus(task: TaskRow, status: string) {
     if (taskStatusUpdating) return;
-    const actionText = status === "running" ? "启动" : status === "stopped" ? "停止" : "切换";
+    const actionText =
+      status === "running"
+        ? t("common.start")
+        : status === "stopped"
+          ? t("common.stop")
+          : t("tasksConsole.switching");
     setTaskStatusUpdating({ id: task.id, status });
-    onShowFeedback("success", `任务「${task.name}」正在${actionText}，后台准备链路可能需要一点时间，请勿重复点击。`);
+    onShowFeedback(
+      "success",
+      t("tasksConsole.taskActioning", { name: task.name, action: actionText }),
+    );
     try {
       await onSetStatus(task.id, status);
     } catch (exc) {
-      onShowFeedback("error", exc instanceof Error ? exc.message : `任务${actionText}失败`);
+      onShowFeedback(
+        "error",
+        exc instanceof Error
+          ? exc.message
+          : t("tasksConsole.taskActionFailed", { action: actionText }),
+      );
     } finally {
-      setTaskStatusUpdating((current) => current?.id === task.id ? null : current);
+      setTaskStatusUpdating((current) =>
+        current?.id === task.id ? null : current,
+      );
+    }
+  }
+
+  async function openTaskDialog(action: () => Promise<void> | void) {
+    if (openingTaskDialogRef.current) return;
+    openingTaskDialogRef.current = true;
+    setOpeningTaskDialog(true);
+    try {
+      await action();
+    } catch (exc) {
+      onShowFeedback(
+        "error",
+        exc instanceof Error ? exc.message : t("tasksConsole.taskLoadFailed"),
+      );
+    } finally {
+      openingTaskDialogRef.current = false;
+      setOpeningTaskDialog(false);
     }
   }
 
@@ -2889,15 +6867,33 @@ function TasksConsole({ conversations, forwardRecords, tasks, summary, online, o
     return (
       <Menu>
         <MenuTrigger disableButtonEnhancement>
-          <Button appearance="primary">新建任务 ▾</Button>
+          <Button appearance="primary" disabled={openingTaskDialog}>
+            {openingTaskDialog ? `${t("tasksConsole.pleaseWait")}...` : `${t("tasksConsole.newTask")} ▾`}
+          </Button>
         </MenuTrigger>
         <MenuPopover>
           <MenuList>
-            <MenuItem onClick={onAddMonitor}>群组信息监控</MenuItem>
-            <MenuItem onClick={onAddActiveUserCollect}>采集联系人</MenuItem>
-            <MenuItem onClick={onAddGroupMessage}>批量群组信息</MenuItem>
-            <MenuItem onClick={onAddBulkInvite}>批量邀请群/频道</MenuItem>
-            <MenuItem onClick={onAddAccountNurture}>账号养号</MenuItem>
+            <MenuItem disabled={openingTaskDialog} onClick={() => void openTaskDialog(onAddMonitor)}>
+              {t("tasksConsole.monitorTask")}
+            </MenuItem>
+            <MenuItem disabled={openingTaskDialog} onClick={() => void openTaskDialog(onAddActiveUserCollect)}>
+              {t("tasksConsole.collectContacts")}
+            </MenuItem>
+            <MenuItem disabled={openingTaskDialog} onClick={() => void openTaskDialog(onAddGroupMessage)}>
+              {t("tasksConsole.groupMessage")}
+            </MenuItem>
+            <MenuItem disabled={openingTaskDialog} onClick={() => void openTaskDialog(onAddAssetGroupMessage)}>
+              批量群组信息任务
+            </MenuItem>
+            <MenuItem disabled={openingTaskDialog} onClick={() => void openTaskDialog(onAddBulkInvite)}>
+              {t("tasksConsole.bulkInvite")}
+            </MenuItem>
+            <MenuItem disabled={openingTaskDialog} onClick={() => void openTaskDialog(onAddBulkJoinGroups)}>
+              批量加群
+            </MenuItem>
+            <MenuItem disabled={openingTaskDialog} onClick={() => void openTaskDialog(onAddAccountNurture)}>
+              {t("tasksConsole.accountNurture")}
+            </MenuItem>
           </MenuList>
         </MenuPopover>
       </Menu>
@@ -2909,31 +6905,131 @@ function TasksConsole({ conversations, forwardRecords, tasks, summary, online, o
       <section className="panel side-panel">
         <div className="panel-title-row">
           <div>
-            <h2>任务面板</h2>
+            <h2>{t("tasksConsole.title")}</h2>
           </div>
-          <div className="icon-actions">
-            {renderCreateTaskMenu()}
-          </div>
+          <div className="icon-actions">{renderCreateTaskMenu()}</div>
         </div>
-        <TabList className="pretty-tabs" selectedValue={leftTab} onTabSelect={(_, data) => setLeftTab(data.value as "running" | "draft")}>
-          <Tab id="tasks-running" value="running">进行中任务</Tab>
-          <Tab id="tasks-draft" value="draft">任务草稿</Tab>
+        <TabList
+          className="pretty-tabs"
+          selectedValue={leftTab}
+          onTabSelect={(_, data) =>
+            setLeftTab(data.value as "running" | "draft")
+          }
+        >
+          <Tab id="tasks-running" value="running">
+            {t("tasksConsole.runningTasks")}
+          </Tab>
+          <Tab id="tasks-draft" value="draft">
+            {t("tasksConsole.taskDrafts")}
+          </Tab>
         </TabList>
         <div className="task-card-list">
-          {visibleTasks.length === 0 ? <div className="empty-state">当前没有任务，点击“新建任务”开始。</div> : visibleTasks.map((task) => {
-            const isUpdating = taskStatusUpdating?.id === task.id;
-            const pendingStatus = taskStatusUpdating?.status;
-            const isStopping = task.status === "stopping" || (isUpdating && pendingStatus === "stopped");
-            const taskMeta = formatTaskMeta(task);
-            const taskRuntime = isUpdating ? `${pendingStatus === "running" ? "启动中" : "停止中"}，请稍候...` : formatTaskRuntimeSummary(task);
-            return <TaskCard actions={<div className="task-card-actions">
-              {task.status === "running" || task.status === "stopping"
-                ? <button className="task-icon-button stop" disabled={isUpdating || task.status === "stopping"} onClick={() => void updateTaskStatus(task, "stopped")} title={isStopping ? "停止中..." : "停止"} type="button">{isStopping ? <span className="task-action-pending-text">停</span> : <StopTaskIcon />}</button>
-                : <button className="task-icon-button play" disabled={isUpdating} onClick={() => void updateTaskStatus(task, "running")} title={isUpdating ? "启动中..." : "启动"} type="button">{isUpdating && pendingStatus === "running" ? <span className="task-action-pending-text">启</span> : <PlayTaskIcon />}</button>}
-              <button className="task-icon-button edit" disabled={isUpdating || task.status === "stopping"} onClick={() => onEdit(task)} title={isUpdating || task.status === "stopping" ? "状态切换中" : "编辑"} type="button"><EditTaskIcon /></button>
-              <button className="task-icon-button delete" disabled={isUpdating || task.status === "stopping"} onClick={() => confirmDeleteTask(task)} title={isUpdating || task.status === "stopping" ? "状态切换中" : "删除"} type="button"><DeleteTaskIcon /></button>
-            </div>} content={task.category === "bulk_invite" ? <BulkInviteTaskCardContent task={task} meta={taskMeta} runtime={formatTaskRuntime(task.runtime_seconds || 0)} /> : undefined} key={task.id} meta={taskMeta} metaClassName={getTaskTypeClassName(task)} runtime={taskRuntime} status={isUpdating ? "starting" : task.status} title={formatTaskCardTitle(task)} />;
-          })}
+          {visibleTasks.length === 0 ? (
+            <div className="empty-state">{t("tasksConsole.emptyTasks")}</div>
+          ) : (
+            visibleTasks.map((task) => {
+              const isUpdating = taskStatusUpdating?.id === task.id;
+              const pendingStatus = taskStatusUpdating?.status;
+              const isStopping =
+                task.status === "stopping" ||
+                (isUpdating && pendingStatus === "stopped");
+              const taskMeta = formatTaskMeta(task, t);
+              const taskRuntime = isUpdating
+                ? `${pendingStatus === "running" ? t("tasksConsole.starting") : t("tasksConsole.stopping")}，${t("tasksConsole.pleaseWait")}`
+                : formatTaskRuntimeSummary(task, t);
+              return (
+                <TaskCard
+                  actions={
+                    <div className="task-card-actions">
+                      {task.status === "running" ||
+                      task.status === "stopping" ? (
+                        <button
+                          className="task-icon-button stop"
+                          disabled={isUpdating || task.status === "stopping"}
+                          onClick={() => void updateTaskStatus(task, "stopped")}
+                          title={
+                            isStopping
+                              ? `${t("tasksConsole.stopping")}...`
+                              : t("common.stop")
+                          }
+                          type="button"
+                        >
+                          {isStopping ? (
+                            <span className="task-action-pending-text">{t("tasksConsole.stopPendingShort")}</span>
+                          ) : (
+                            <StopTaskIcon />
+                          )}
+                        </button>
+                      ) : (
+                        <button
+                          className="task-icon-button play"
+                          disabled={isUpdating}
+                          onClick={() => void updateTaskStatus(task, "running")}
+                          title={
+                            isUpdating
+                              ? `${t("tasksConsole.starting")}...`
+                              : t("common.start")
+                          }
+                          type="button"
+                        >
+                          {isUpdating && pendingStatus === "running" ? (
+                            <span className="task-action-pending-text">{t("tasksConsole.startPendingShort")}</span>
+                          ) : (
+                            <PlayTaskIcon />
+                          )}
+                        </button>
+                      )}
+                      <button
+                        className="task-icon-button edit"
+                        disabled={
+                          openingTaskDialog || isUpdating || task.status === "stopping"
+                        }
+                        onClick={() => void openTaskDialog(() => onEdit(task))}
+                        title={
+                          openingTaskDialog
+                            ? `${t("tasksConsole.pleaseWait")}...`
+                            : isUpdating || task.status === "stopping"
+                            ? t("tasksConsole.switchingState")
+                            : t("common.edit")
+                        }
+                        type="button"
+                      >
+                        <EditTaskIcon />
+                      </button>
+                      <button
+                        className="task-icon-button delete"
+                        disabled={isUpdating || task.status === "stopping"}
+                        onClick={() => confirmDeleteTask(task)}
+                        title={
+                          isUpdating || task.status === "stopping"
+                            ? t("tasksConsole.switchingState")
+                            : t("common.delete")
+                        }
+                        type="button"
+                      >
+                        <DeleteTaskIcon />
+                      </button>
+                    </div>
+                  }
+                  content={
+                    task.category === "bulk_invite" ? (
+                      <BulkInviteTaskCardContent
+                        task={task}
+                        meta={taskMeta}
+                        runtime={formatTaskRuntime(task.runtime_seconds || 0)}
+                      />
+                    ) : undefined
+                  }
+                  key={task.id}
+                  meta={taskMeta}
+                  metaClassName={getTaskTypeClassName(task)}
+                  runtime={taskRuntime}
+                  status={isUpdating ? "starting" : task.status}
+                  title={formatTaskCardTitle(task, t)}
+                />
+              );
+            })
+          )}
         </div>
       </section>
 
@@ -2941,118 +7037,440 @@ function TasksConsole({ conversations, forwardRecords, tasks, summary, online, o
         <div className="chat-shell">
           <aside className="conversation-list">
             <div className="chat-list-header">
-              <select className="chat-filter-select" value={conversationFilter} onChange={(event) => setConversationFilter(event.target.value)}>
-                <option value="all">全部状态</option>
-                <option value="waiting">等待回复</option>
-                <option value="ai">AI续聊中</option>
-                <option value="manual">人工接管</option>
-                <option value="pending_verification">待验证</option>
-                <option value="completed">已完成</option>
-                <option value="exception">异常</option>
+              <select
+                className="chat-filter-select"
+                value={conversationFilter}
+                onChange={(event) => setConversationFilter(event.target.value)}
+              >
+                <option value="all">{t("tasksConsole.allStatus")}</option>
+                <option value="waiting">
+                  {t("tasksConsole.waitingReply")}
+                </option>
+                <option value="ai">{t("tasksConsole.aiChatting")}</option>
+                <option value="manual">
+                  {t("tasksConsole.manualHandoff")}
+                </option>
+                <option value="pending_verification">
+                  {t("tasksConsole.pendingVerification")}
+                </option>
+                <option value="completed">{t("tasksConsole.completed")}</option>
+                <option value="exception">{t("tasksConsole.exception")}</option>
               </select>
             </div>
-            {filteredConversations.length === 0 ? <div className="empty-state">当前还没有匹配筛选条件的会话。</div> : filteredConversations.map((item) => <ConversationCard key={item.id} notificationsEnabled={Boolean(item.notifications_enabled)} notificationsLoading={notificationUpdatingId === item.id} onContextMenu={(event) => setConversationMenu({ id: item.id, x: event.clientX, y: event.clientY })} onClick={() => setSelectedConversationId(item.id)} onToggleNotifications={() => void setConversationNotifications(item.id, !Boolean(item.notifications_enabled))} selected={selectedConversation?.id === item.id} status={item.status} title={item.target_display_name || item.task_name || "会话"} meta={item.reason || item.task_name || "等待回复"} />)}
-            {conversationMenu ? <div className="conversation-context-menu" style={{ left: conversationMenu.x, top: conversationMenu.y }} onClick={(event) => event.stopPropagation()} role="menu"><button className="danger" onClick={() => confirmDeleteConversation(conversationMenu.id)} role="menuitem" type="button">删除会话</button><button className="danger" onClick={confirmClearAllConversations} role="menuitem" type="button">清空会话列表</button></div> : null}
+            {filteredConversations.length === 0 ? (
+              <div className="empty-state">
+                {t("tasksConsole.emptyConversations")}
+              </div>
+            ) : (
+              filteredConversations.map((item) => (
+                <ConversationCard
+                  key={item.id}
+                  notificationsEnabled={Boolean(item.notifications_enabled)}
+                  notificationsLoading={notificationUpdatingId === item.id}
+                  onContextMenu={(event) =>
+                    setConversationMenu({
+                      id: item.id,
+                      x: event.clientX,
+                      y: event.clientY,
+                    })
+                  }
+                  onClick={() => setSelectedConversationId(item.id)}
+                  onToggleNotifications={() =>
+                    void setConversationNotifications(
+                      item.id,
+                      !Boolean(item.notifications_enabled),
+                    )
+                  }
+                  selected={selectedConversation?.id === item.id}
+                  status={item.status}
+                  title={
+                    formatConversationTitle(
+                      item.target_display_name ||
+                        item.task_name ||
+                        t("tasksConsole.conversation"),
+                      t,
+                    )
+                  }
+                  meta={
+                    (item.reason ? formatChatConsoleText(item.reason, t) : "") ||
+                    item.task_name ||
+                    t("tasksConsole.waitingReply")
+                  }
+                />
+              ))
+            )}
+            {conversationMenu ? (
+              <div
+                className="conversation-context-menu"
+                style={{ left: conversationMenu.x, top: conversationMenu.y }}
+                onClick={(event) => event.stopPropagation()}
+                role="menu"
+              >
+                <button
+                  className="danger"
+                  onClick={() => confirmDeleteConversation(conversationMenu.id)}
+                  role="menuitem"
+                  type="button"
+                >
+                  {t("tasksConsole.deleteConversation")}
+                </button>
+                <button
+                  className="danger"
+                  onClick={confirmClearAllConversations}
+                  role="menuitem"
+                  type="button"
+                >
+                  {t("tasksConsole.clearConversationList")}
+                </button>
+              </div>
+            ) : null}
           </aside>
           <section className="chat-main">
             <header className="chat-header">
-              <div className="avatar">聊</div>
+              <div className="avatar">{t("tasksConsole.chatAvatar")}</div>
               <div className="chat-header-copy">
-                <h2>{selectedConversation?.target_display_name || "请选择一个会话"}</h2>
-                <p>{selectedConversation?.reason || "等待私聊 / AI 续聊 / 人工接管"}</p>
+                <h2>
+                  {formatConversationTitle(
+                    selectedConversation?.target_display_name ||
+                      t("tasksConsole.chooseConversation"),
+                    t,
+                  )}
+                </h2>
+                <p>
+                  {(selectedConversation?.reason
+                    ? formatChatConsoleText(selectedConversation.reason, t)
+                    : "") ||
+                    t("tasksConsole.chatSubtitle")}
+                </p>
               </div>
-              <span className="status-pill">{selectedConversation?.status || "待私聊"}</span>
+              <span className="status-pill">
+                {selectedConversation?.status
+                  ? formatConversationStatus(selectedConversation.status, t)
+                  : t("tasksConsole.directMessagePending")}
+              </span>
             </header>
-            <div className="chat-meta-bar"><span className="meta-chip">任务：{selectedConversation?.task_name || "未关联"}</span><span className="meta-chip">聊天账号：{displayConversationAccount(selectedConversation)}</span><span className="meta-chip">更新时间：{selectedConversation?.updated_at || "-"}</span><span className="meta-chip">触发关键词：{selectedConversation?.hit_keyword || "-"}</span><span className="meta-chip">来自群：{displayConversationGroup(selectedConversation)}</span></div>
+            <div className="chat-meta-bar">
+              <span className="meta-chip">
+                {t("tasksConsole.task")}{labelSeparator}
+                {selectedConversation?.task_name || t("tasksConsole.unlinked")}
+              </span>
+              <span className="meta-chip">
+                {t("tasksConsole.chatAccount")}{labelSeparator}
+                {displayConversationAccount(selectedConversation, t)}
+              </span>
+              <span className="meta-chip">
+                {t("tasksConsole.updatedAt")}{labelSeparator}
+                {selectedConversation?.updated_at || "-"}
+              </span>
+              <span className="meta-chip">
+                {t("tasksConsole.triggerKeyword")}{labelSeparator}
+                {selectedConversation?.hit_keyword || "-"}
+              </span>
+              <span className="meta-chip">
+                {t("tasksConsole.sourceGroup")}{labelSeparator}
+                {displayConversationGroup(selectedConversation)}
+              </span>
+            </div>
             <div className="chat-messages" ref={messagesRef}>
-              {messages.length === 0 ? <div className="message-bubble incoming">当前还没有消息。</div> : messages.map((message) => {
-                // 验证消息特殊渲染
-                if (message.role === "system" && message.verification_buttons) {
-                  let buttons: VerificationButton[] = [];
-                  try {
-                    buttons = JSON.parse(message.verification_buttons);
-                  } catch {}
-                  
-                  return (
-                    <div className="message-bubble verification" key={message.id}>
-                      <div className="verification-header">🔐 群组验证</div>
-                      <div className="verification-question">{message.text}</div>
-                      {buttons.length > 0 && (
-                        <div className="verification-buttons">
-                          {buttons.map((btn, idx) => (
-                            <button
-                              key={idx}
-                              className="verification-button"
-                              onClick={() => handleVerificationButtonClick(message.conversation_id, idx)}
-                            >
-                              {btn.text || (btn.type === "url" ? "打开链接" : "验证按钮")}
-                            </button>
-                          ))}
+              {messages.length === 0 ? (
+                <div className="message-bubble incoming">
+                  {t("tasksConsole.emptyMessages")}
+                </div>
+              ) : (
+                messages.map((message) => {
+                  // 验证消息特殊渲染
+                  if (
+                    message.role === "system" &&
+                    message.verification_buttons
+                  ) {
+                    let buttons: VerificationButton[] = [];
+                    let mediaItems: VerificationMedia[] = [];
+                    try {
+                      buttons = JSON.parse(message.verification_buttons);
+                    } catch {}
+                    try {
+                      mediaItems = message.verification_media
+                        ? JSON.parse(message.verification_media)
+                        : [];
+                    } catch {}
+                    const hasJoinConfirmFlow = buttons.some(
+                      (button) => button.action_hint === "join_channel",
+                    ) && buttons.some(
+                      (button) => button.action_hint === "confirm_joined",
+                    );
+
+                    return (
+                      <div
+                        className="message-bubble verification"
+                        key={message.id}
+                      >
+                        <div className="verification-header">
+                          🔐 {t("tasksConsole.groupVerification")}
                         </div>
-                      )}
+                        <div className="verification-question">
+                          {formatChatConsoleText(message.text, t)}
+                          {mediaItems.length > 0 ? (
+                            <div className="verification-media-list">
+                              {mediaItems.map((item, index) =>
+                                item.data_url && item.type === "image" ? (
+                                  <img
+                                    alt={t("tasksConsole.verificationMediaAlt")}
+                                    className="verification-media-image"
+                                    key={index}
+                                    src={item.data_url}
+                                  />
+                                ) : (
+                                  <div className="verification-media-note" key={index}>
+                                    {t("tasksConsole.verificationMediaUnavailable")}
+                                  </div>
+                                ),
+                              )}
+                            </div>
+                          ) : null}
+                          {hasJoinConfirmFlow ? (
+                            <div className="verification-guide">
+                              {t("tasksConsole.verificationJoinConfirmGuide")}
+                            </div>
+                          ) : null}
+                        </div>
+                        {buttons.length > 0 && (
+                          <div className="verification-buttons">
+                            {buttons.map((btn, idx) => (
+                              <button
+                                key={idx}
+                                className="verification-button"
+                                onClick={() =>
+                                  handleVerificationButtonClick(
+                                    message.conversation_id,
+                                    idx,
+                                  )
+                                }
+                              >
+                                {btn.text ||
+                                  (btn.type === "url"
+                                    ? btn.action_hint === "join_channel"
+                                      ? t("tasksConsole.joinChannelButton")
+                                      : t("tasksConsole.openLink")
+                                    : btn.action_hint === "confirm_joined"
+                                      ? t("tasksConsole.confirmJoinedButton")
+                                      : t("tasksConsole.verificationButton"))}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        {selectedConversation?.status === "pending_verification" ? (
+                          <button
+                            className="verification-manual-complete"
+                            onClick={() =>
+                              handleVerificationPermissionCheck(
+                                message.conversation_id,
+                              )
+                            }
+                            type="button"
+                          >
+                            {t("tasksConsole.checkVerificationPermission")}
+                          </button>
+                        ) : null}
+                      </div>
+                    );
+                  }
+
+                  // 普通消息渲染
+                  return (
+                    <div
+                      className={
+                        message.role === "operator"
+                          ? "message-bubble outgoing"
+                          : message.role === "system"
+                            ? "message-bubble system"
+                            : "message-bubble incoming"
+                      }
+                      key={message.id}
+                    >
+                      {formatChatConsoleText(message.text, t)}
                     </div>
                   );
-                }
-                
-                // 普通消息渲染
-                return (
-                  <div 
-                    className={
-                      message.role === "operator" ? "message-bubble outgoing" :
-                      message.role === "system" ? "message-bubble system" :
-                      "message-bubble incoming"
-                    } 
-                    key={message.id}
-                  >
-                    {message.text}
-                  </div>
-                );
-              })}
-              {isAiTyping ? <div className="message-bubble typing" key="typing-indicator"><span className="typing-dot" /><span className="typing-dot" /><span className="typing-dot" /></div> : null}
+                })
+              )}
+              {isAiTyping ? (
+                <div className="message-bubble typing" key="typing-indicator">
+                  <span className="typing-dot" />
+                  <span className="typing-dot" />
+                  <span className="typing-dot" />
+                </div>
+              ) : null}
             </div>
             <footer className="chat-input">
               <div className="chat-mode-switches">
-                <button aria-label="切换 AI 接管" className={isAiMode ? "chat-mode-button active ai" : "chat-mode-button ai"} disabled={!selectedConversation || modeSwitching} onClick={() => setConversationMode("ai")} title="AI 接管" type="button"><ChatAiIcon /></button>
-                <button aria-label="切换人工接管" className={!isAiMode && !isCompletedMode && selectedConversation ? "chat-mode-button active manual" : "chat-mode-button manual"} disabled={!selectedConversation || modeSwitching} onClick={() => setConversationMode("manual")} title="人工接管" type="button"><ChatManualIcon /></button>
+                <button
+                  aria-label={t("tasksConsole.switchAi")}
+                  className={
+                    isAiMode
+                      ? "chat-mode-button active ai"
+                      : "chat-mode-button ai"
+                  }
+                  disabled={!selectedConversation || modeSwitching}
+                  onClick={() => setConversationMode("ai")}
+                  title={t("tasksConsole.aiMode")}
+                  type="button"
+                >
+                  <ChatAiIcon />
+                </button>
+                <button
+                  aria-label={t("tasksConsole.switchManual")}
+                  className={
+                    !isAiMode && !isCompletedMode && selectedConversation
+                      ? "chat-mode-button active manual"
+                      : "chat-mode-button manual"
+                  }
+                  disabled={!selectedConversation || modeSwitching}
+                  onClick={() => setConversationMode("manual")}
+                  title={t("tasksConsole.manualMode")}
+                  type="button"
+                >
+                  <ChatManualIcon />
+                </button>
               </div>
-              <input disabled={!canCompose || modeSwitching} onChange={(event) => setMessageDraft(event.target.value)} placeholder={!selectedConversation ? "请选择会话后开始沟通" : isAiMode ? "AI 接管中，切换人工后可输入" : isCompletedMode ? "会话已完成" : "输入消息..."} value={messageDraft} />
-              <button aria-label="发送消息" className="chat-send-button" disabled={!canSend} onClick={sendMessage} title="发送" type="button"><ChatSendIcon /></button>
+              <button
+                aria-label={t("tasksConsole.chooseImage")}
+                className={imageDraft ? "chat-attach-button active" : "chat-attach-button"}
+                disabled={!canCompose || modeSwitching || messageSending}
+                onClick={() => imageInputRef.current?.click()}
+                title={
+                  imageDraft
+                    ? t("tasksConsole.selectedImage", { name: imageDraft.name })
+                    : t("tasksConsole.chooseImage")
+                }
+                type="button"
+              >
+                📷
+              </button>
+              <input
+                accept="image/*"
+                className="chat-image-input"
+                onChange={handleImageChange}
+                ref={imageInputRef}
+                type="file"
+              />
+              <textarea
+                disabled={!canCompose || modeSwitching}
+                onChange={(event) => setMessageDraft(event.target.value)}
+                onKeyDown={handleMessageKeyDown}
+                placeholder={
+                  !selectedConversation
+                    ? t("tasksConsole.chooseConversationPlaceholder")
+                    : isAiMode
+                      ? t("tasksConsole.aiPlaceholder")
+                      : isCompletedMode
+                        ? t("tasksConsole.completedPlaceholder")
+                        : t("tasksConsole.messagePlaceholder")
+                }
+                rows={1}
+                value={messageDraft}
+              />
+              {imageDraft ? (
+                <button
+                  aria-label={t("tasksConsole.removeImage")}
+                  className="chat-image-chip"
+                  disabled={messageSending}
+                  onClick={() => setImageDraft(null)}
+                  title={t("tasksConsole.removeImage")}
+                  type="button"
+                >
+                  {imageDraft.name} ×
+                </button>
+              ) : null}
+              <button
+                aria-label={t("tasksConsole.sendMessage")}
+                className="chat-send-button"
+                disabled={!canSend}
+                onClick={sendMessage}
+                title={t("tasksConsole.send")}
+                type="button"
+              >
+                <ChatSendIcon />
+              </button>
             </footer>
           </section>
         </div>
       </section>
-      <Dialog open={deleteConversationConfirmOpen}>
+      <Dialog open={deleteConversationConfirmOpen} onOpenChange={(_, data) => !data.open && setDeleteConversationConfirmOpen(false)}>
         <DialogSurface>
           <DialogBody>
-            <DialogTitle>确认删除会话</DialogTitle>
-            <DialogContent>确定要删除这个会话吗？删除后无法恢复。</DialogContent>
+            <DialogTitle>
+              {t("tasksConsole.deleteConversationTitle")}
+            </DialogTitle>
+            <DialogContent>
+              {t("tasksConsole.deleteConversationBody")}
+            </DialogContent>
             <DialogActions>
-              <Button appearance="secondary" onClick={() => setDeleteConversationConfirmOpen(false)}>取消</Button>
-              <Button appearance="primary" onClick={() => conversationToDelete && removeConversation(conversationToDelete)}>确认删除</Button>
+              <Button
+                appearance="secondary"
+                onClick={() => setDeleteConversationConfirmOpen(false)}
+              >
+                {t("common.cancel")}
+              </Button>
+              <Button
+                appearance="primary"
+                onClick={() =>
+                  conversationToDelete &&
+                  removeConversation(conversationToDelete)
+                }
+              >
+                {t("common.confirmDelete")}
+              </Button>
             </DialogActions>
           </DialogBody>
         </DialogSurface>
       </Dialog>
-      <Dialog open={Boolean(taskToDelete)}>
+      <Dialog open={Boolean(taskToDelete)} onOpenChange={(_, data) => !data.open && setTaskToDelete(null)}>
         <DialogSurface>
           <DialogBody>
-            <DialogTitle>确认删除任务</DialogTitle>
-            <DialogContent>确定要删除任务「{taskToDelete?.name || "未命名任务"}」吗？删除后无法恢复。</DialogContent>
+            <DialogTitle>{t("tasksConsole.deleteTaskTitle")}</DialogTitle>
+            <DialogContent>
+              {t("tasksConsole.deleteTaskBody", {
+                name: taskToDelete?.name || t("tasksConsole.unnamedTask"),
+              })}
+            </DialogContent>
             <DialogActions>
-              <Button appearance="secondary" onClick={() => setTaskToDelete(null)}>取消</Button>
-              <Button appearance="primary" onClick={() => void deleteTaskAfterConfirm()}>确认删除</Button>
+              <Button
+                appearance="secondary"
+                onClick={() => setTaskToDelete(null)}
+              >
+                {t("common.cancel")}
+              </Button>
+              <Button
+                appearance="primary"
+                onClick={() => void deleteTaskAfterConfirm()}
+              >
+                {t("common.confirmDelete")}
+              </Button>
             </DialogActions>
           </DialogBody>
         </DialogSurface>
       </Dialog>
-      <Dialog open={clearConversationsConfirmOpen}>
+      <Dialog open={clearConversationsConfirmOpen} onOpenChange={(_, data) => !data.open && setClearConversationsConfirmOpen(false)}>
         <DialogSurface>
           <DialogBody>
-            <DialogTitle>确认清空会话列表</DialogTitle>
-            <DialogContent>确定要清空所有会话吗？此操作将删除所有会话记录，无法恢复。</DialogContent>
+            <DialogTitle>
+              {t("tasksConsole.clearConversationsTitle")}
+            </DialogTitle>
+            <DialogContent>
+              {t("tasksConsole.clearConversationsBody")}
+            </DialogContent>
             <DialogActions>
-              <Button appearance="secondary" onClick={() => setClearConversationsConfirmOpen(false)}>取消</Button>
-              <Button appearance="primary" onClick={() => void clearAllConversations()}>确认清空</Button>
+              <Button
+                appearance="secondary"
+                onClick={() => setClearConversationsConfirmOpen(false)}
+              >
+                {t("common.cancel")}
+              </Button>
+              <Button
+                appearance="primary"
+                onClick={() => void clearAllConversations()}
+              >
+                {t("tasksConsole.confirmClear")}
+              </Button>
             </DialogActions>
           </DialogBody>
         </DialogSurface>
@@ -3061,16 +7479,42 @@ function TasksConsole({ conversations, forwardRecords, tasks, summary, online, o
   );
 }
 
-function TasksView({ conversations, forwardRecords, tasks, summary, online, onAdd, onEdit, onDelete, onSetStatus }: { conversations: TaskConversation[]; forwardRecords: ForwardRecord[]; tasks: TaskRow[]; summary: Summary | null; online: boolean; onAdd: () => void; onEdit: (task: TaskRow) => void; onDelete: (id: number) => void; onSetStatus: (id: number, status: string) => void }) {
+function TasksView({
+  conversations,
+  forwardRecords,
+  tasks,
+  summary,
+  online,
+  onAdd,
+  onEdit,
+  onDelete,
+  onSetStatus,
+}: {
+  conversations: TaskConversation[];
+  forwardRecords: ForwardRecord[];
+  tasks: TaskRow[];
+  summary: Summary | null;
+  online: boolean;
+  onAdd: () => void;
+  onEdit: (task: TaskRow) => void;
+  onDelete: (id: number) => void;
+  onSetStatus: (id: number, status: string) => void;
+}) {
+  const { t } = useI18n();
   const [leftTab, setLeftTab] = useState<"running" | "draft">("running");
   const [rightTab, setRightTab] = useState<"chat" | "forward">("chat");
-  const [selectedConversationId, setSelectedConversationId] = useState<number | null>(null);
+  const [selectedConversationId, setSelectedConversationId] = useState<
+    number | null
+  >(null);
   const [messageDraft, setMessageDraft] = useState("");
   const [messages, setMessages] = useState<TaskMessage[]>([]);
   const runningTasks = tasks.filter((task) => task.status !== "draft");
   const draftTasks = tasks.filter((task) => task.status === "draft");
   const visibleTasks = leftTab === "running" ? runningTasks : draftTasks;
-  const selectedConversation = conversations.find((item) => item.id === selectedConversationId) ?? conversations[0] ?? null;
+  const selectedConversation =
+    conversations.find((item) => item.id === selectedConversationId) ??
+    conversations[0] ??
+    null;
 
   useEffect(() => {
     let cancelled = false;
@@ -3080,7 +7524,9 @@ function TasksView({ conversations, forwardRecords, tasks, summary, online, onAd
         return;
       }
       try {
-        const data = await loadJson<{ items: TaskMessage[] }>(`/api/tasks/conversations/${selectedConversation.id}/messages`);
+        const data = await loadJson<{ items: TaskMessage[] }>(
+          `/api/tasks/conversations/${selectedConversation.id}/messages`,
+        );
         if (!cancelled) setMessages(data.items);
       } catch {
         if (!cancelled) setMessages([]);
@@ -3094,21 +7540,214 @@ function TasksView({ conversations, forwardRecords, tasks, summary, online, onAd
 
   async function sendMessage() {
     if (!selectedConversation || !messageDraft.trim()) return;
-    await requestJson(`/api/tasks/conversations/${selectedConversation.id}/messages`, { method: "POST", body: JSON.stringify({ text: messageDraft }) });
-    const data = await loadJson<{ items: TaskMessage[] }>(`/api/tasks/conversations/${selectedConversation.id}/messages`);
+    await requestJson(
+      `/api/tasks/conversations/${selectedConversation.id}/messages`,
+      { method: "POST", body: JSON.stringify({ text: messageDraft }) },
+    );
+    const data = await loadJson<{ items: TaskMessage[] }>(
+      `/api/tasks/conversations/${selectedConversation.id}/messages`,
+    );
     setMessages(data.items);
     setMessageDraft("");
   }
 
   async function setConversationMode(status: string) {
     if (!selectedConversation) return;
-    await requestJson(`/api/tasks/conversations/${selectedConversation.id}/status`, { method: "POST", body: JSON.stringify({ status }) });
-    const data = await loadJson<{ items: TaskConversation[] }>("/api/tasks/conversations");
+    await requestJson(
+      `/api/tasks/conversations/${selectedConversation.id}/status`,
+      { method: "POST", body: JSON.stringify({ status }) },
+    );
+    const data = await loadJson<{ items: TaskConversation[] }>(
+      "/api/tasks/conversations",
+    );
     const next = data.items;
-    const current = next.find((item) => item.id === selectedConversation.id) ?? null;
+    const current =
+      next.find((item) => item.id === selectedConversation.id) ?? null;
     if (current) setSelectedConversationId(current.id);
   }
-  return <div className="old-two-pane tasks-layout"><section className="panel side-panel"><div className="panel-title-row"><div><h2>任务面板</h2><p>{summary?.mode ?? "isolated"} · 后端{online ? "正常" : "离线"}</p></div><div className="icon-actions"><Button appearance="primary" onClick={onAdd}>新建任务</Button></div></div><div className="tabs-strip"><Button appearance={runningTasks.length > 0 ? "primary" : "subtle"}>进行中任务</Button><Button appearance={runningTasks.length === 0 ? "primary" : "subtle"}>任务草稿</Button></div><div className="task-card-list">{visibleTasks.length === 0 ? <div className="empty-state">当前没有任务，点击“新建任务”开始。</div> : visibleTasks.map((task) => <TaskCard actions={<div className="row-actions"><Button size="small" onClick={() => onSetStatus(task.id, 'running')}>启动</Button><Button size="small" onClick={() => onSetStatus(task.id, 'paused')}>暂停</Button><Button size="small" onClick={() => onSetStatus(task.id, 'stopped')}>停止</Button><Button size="small" onClick={() => onEdit(task)}>编辑</Button><Button size="small" onClick={() => onDelete(task.id)}>删除</Button></div>} key={task.id} meta={(task.category === "monitor" ? "监控任务" : "养号任务") + " · " + (task.behavior_mode === "forward" ? "转发" : "私聊")} status={task.status} title={task.name} />)}</div></section><section className="right-tabs"><div className="tabs-strip"><Button appearance={rightTab === 'chat' ? 'primary' : 'subtle'} onClick={() => setRightTab('chat')}>私聊</Button><Button appearance={rightTab === 'forward' ? 'primary' : 'subtle'} onClick={() => setRightTab('forward')}>转发记录</Button></div>{rightTab === 'chat' ? <div className="chat-shell"><aside className="conversation-list"><div className="chat-list-header">状态筛选：全部</div>{conversations.length === 0 ? <div className="empty-state">当前还没有真实会话。</div> : conversations.map((item) => <ConversationCard key={item.id} selected={selectedConversation?.id === item.id} title={item.target_display_name || item.task_name || '会话'} meta={item.reason || item.task_name || '等待回复'} onClick={() => setSelectedConversationId(item.id)} status={item.status} />)}</aside><section className="chat-main"><header className="chat-header"><div className="avatar">聊</div><div><h2>{selectedConversation?.target_display_name || '请选择一个会话'}</h2><p>{selectedConversation?.reason || '等待私聊 / AI 续聊 / 人工接管'}</p></div><span className="status-pill">{selectedConversation?.status || '待私聊'}</span></header><div className="chat-meta-bar">任务：{selectedConversation?.task_name || '未关联'} | 更新时间：{selectedConversation?.updated_at || '-'}</div><div className="chat-messages"><div className="message-bubble incoming">当前会话数据已接到真实 API。</div><div className="message-bubble outgoing">后续这里会展示完整消息流。</div></div><footer className="chat-input"><input placeholder="输入消息..." /><Button appearance="subtle">AI</Button><Button appearance="subtle">人工</Button><Button appearance="primary">发送</Button></footer></section></div> : <section className="panel table-panel"><div className="table-toolbar"><div><h2>转发记录</h2><p>展示任务模式为转发时产生的命中、成功与失败记录。</p></div></div><div className="task-card-list">{forwardRecords.length === 0 ? <div className="empty-state">当前还没有转发记录。</div> : forwardRecords.map((item) => <div className="list-card" key={item.id}><strong>{item.target_name || item.task_name || '目标'}</strong><span>{item.task_name || '未知任务'}</span><small>{item.status}</small></div>)}</div></section>}</section></div>;
+  return (
+    <div className="old-two-pane tasks-layout">
+      <section className="panel side-panel">
+        <div className="panel-title-row">
+          <div>
+            <h2>{t("tasksConsole.title")}</h2>
+            <p>
+              {summary?.mode ?? "isolated"} · {t("status.backend")}
+              {online ? t("status.online") : t("status.offline")}
+            </p>
+          </div>
+          <div className="icon-actions">
+            <Button appearance="primary" onClick={onAdd}>
+              {t("tasksConsole.newTask")}
+            </Button>
+          </div>
+        </div>
+        <div className="tabs-strip">
+          <Button appearance={runningTasks.length > 0 ? "primary" : "subtle"}>
+            {t("tasksConsole.runningTasks")}
+          </Button>
+          <Button appearance={runningTasks.length === 0 ? "primary" : "subtle"}>
+            {t("tasksConsole.taskDrafts")}
+          </Button>
+        </div>
+        <div className="task-card-list">
+          {visibleTasks.length === 0 ? (
+            <div className="empty-state">
+              {t("tasksConsole.emptyTasks")}
+            </div>
+          ) : (
+            visibleTasks.map((task) => (
+              <TaskCard
+                actions={
+                  <div className="row-actions">
+                    <Button
+                      size="small"
+                      onClick={() => onSetStatus(task.id, "running")}
+                    >
+                      {t("common.start")}
+                    </Button>
+                    <Button
+                      size="small"
+                      onClick={() => onSetStatus(task.id, "paused")}
+                    >
+                      {t("tasks.paused")}
+                    </Button>
+                    <Button
+                      size="small"
+                      onClick={() => onSetStatus(task.id, "stopped")}
+                    >
+                      {t("common.stop")}
+                    </Button>
+                    <Button size="small" onClick={() => onEdit(task)}>
+                      {t("common.edit")}
+                    </Button>
+                    <Button size="small" onClick={() => onDelete(task.id)}>
+                      {t("common.delete")}
+                    </Button>
+                  </div>
+                }
+                key={task.id}
+                meta={
+                  (task.category === "monitor"
+                    ? t("tasksConsole.monitorTask")
+                    : t("tasksConsole.accountNurture")) +
+                  " · " +
+                  (task.behavior_mode === "forward"
+                    ? t("tasksConsole.forwardRecords")
+                    : t("tasksConsole.directMessagePending"))
+                }
+                status={task.status}
+                title={task.name}
+              />
+            ))
+          )}
+        </div>
+      </section>
+      <section className="right-tabs">
+        <div className="tabs-strip">
+          <Button
+            appearance={rightTab === "chat" ? "primary" : "subtle"}
+            onClick={() => setRightTab("chat")}
+          >
+            {t("tasksConsole.directMessagePending")}
+          </Button>
+          <Button
+            appearance={rightTab === "forward" ? "primary" : "subtle"}
+            onClick={() => setRightTab("forward")}
+          >
+            {t("tasksConsole.forwardRecords")}
+          </Button>
+        </div>
+        {rightTab === "chat" ? (
+          <div className="chat-shell">
+            <aside className="conversation-list">
+              <div className="chat-list-header">{t("tasksConsole.statusFilterAll")}</div>
+              {conversations.length === 0 ? (
+                <div className="empty-state">{t("tasksConsole.noRealConversations")}</div>
+              ) : (
+                conversations.map((item) => (
+                  <ConversationCard
+                    key={item.id}
+                    selected={selectedConversation?.id === item.id}
+                    title={formatConversationTitle(
+                      item.target_display_name || item.task_name || t("tasksConsole.conversation"),
+                      t,
+                    )}
+                    meta={item.reason || item.task_name || t("tasksConsole.waitingReply")}
+                    onClick={() => setSelectedConversationId(item.id)}
+                    status={item.status}
+                  />
+                ))
+              )}
+            </aside>
+            <section className="chat-main">
+              <header className="chat-header">
+                <div className="avatar">{t("tasksConsole.chatAvatar")}</div>
+                <div>
+                  <h2>
+                    {formatConversationTitle(
+                      selectedConversation?.target_display_name ||
+                        t("tasksConsole.chooseConversation"),
+                      t,
+                    )}
+                  </h2>
+                  <p>
+                    {selectedConversation?.reason ||
+                      t("tasksConsole.chatSubtitle")}
+                  </p>
+                </div>
+                <span className="status-pill">
+                  {selectedConversation?.status || t("tasksConsole.directMessagePending")}
+                </span>
+              </header>
+              <div className="chat-meta-bar">
+                {t("tasksConsole.task")}：{selectedConversation?.task_name || t("tasksConsole.unlinked")} | {t("tasksConsole.updatedAt")}：
+                {selectedConversation?.updated_at || "-"}
+              </div>
+              <div className="chat-messages">
+                <div className="message-bubble incoming">
+                  {t("tasksConsole.realApiConnected")}
+                </div>
+                <div className="message-bubble outgoing">
+                  {t("tasksConsole.fullMessagesComing")}
+                </div>
+              </div>
+              <footer className="chat-input">
+                <input placeholder={t("tasksConsole.messagePlaceholder")} />
+                <Button appearance="subtle">AI</Button>
+                <Button appearance="subtle">{t("tasksConsole.manualMode")}</Button>
+                <Button appearance="primary">{t("tasksConsole.send")}</Button>
+              </footer>
+            </section>
+          </div>
+        ) : (
+          <section className="panel table-panel">
+            <div className="table-toolbar">
+              <div>
+                  <h2>{t("tasksConsole.forwardRecords")}</h2>
+                  <p>{t("tasksConsole.forwardDescription")}</p>
+              </div>
+            </div>
+            <div className="task-card-list">
+              {forwardRecords.length === 0 ? (
+                  <div className="empty-state">{t("tasksConsole.noForwardRecords")}</div>
+              ) : (
+                forwardRecords.map((item) => (
+                  <div className="list-card" key={item.id}>
+                    <strong>
+                      {item.target_name || item.task_name || t("tasksConsole.target")}
+                    </strong>
+                    <span>{item.task_name || t("tasksConsole.unknownTask")}</span>
+                    <small>{item.status}</small>
+                  </div>
+                ))
+              )}
+            </div>
+          </section>
+        )}
+      </section>
+    </div>
+  );
 }
 
 function formatTaskRuntime(seconds: number) {
@@ -3121,48 +7760,123 @@ function formatTaskRuntime(seconds: number) {
   return `${secs}s`;
 }
 
-function formatTaskAccountSummary(task: Pick<TaskRow, "account_total" | "account_normal_count" | "account_exception_count">) {
+function formatTaskAccountSummary(
+  task: Pick<
+    TaskRow,
+    "account_total" | "account_normal_count" | "account_exception_count"
+  >,
+  t: (key: string, params?: Record<string, string | number>) => string,
+) {
   const normalCount = task.account_normal_count ?? 0;
   const exceptionCount = task.account_exception_count ?? 0;
   const total = normalCount + exceptionCount;
-  return `账号[总:${total}|正常:${normalCount}|异常:${exceptionCount}]`;
+  return t("taskText.accountSummary", {
+    total,
+    normal: normalCount,
+    exception: exceptionCount,
+  });
 }
 
-function formatTaskMeta(task: TaskRow) {
+function formatTaskMeta(
+  task: TaskRow,
+  t: (key: string, params?: Record<string, string | number>) => string,
+) {
   if (task.category === "group_message") {
     const config = task.group_message_config || {};
-    const mode = config.schedule_mode === "scheduled" ? "定时发送" : config.schedule_mode === "recurring" ? `周期发送 每${config.recurring_minutes || 60}分钟` : "立即发送";
-    return `批量群组信息，${mode}，群:${task.group_total ?? task.task_groups.length}，账号:${task.account_total ?? task.account_ids.length}`;
+    const scheduleMode = String(config.schedule_mode || "");
+    const recurringMinutes = Number(config.recurring_minutes || 60);
+    const mode =
+      scheduleMode === "scheduled"
+        ? t("taskText.scheduled")
+        : scheduleMode === "recurring"
+          ? t("taskText.recurringSend", { minutes: recurringMinutes })
+          : t("taskText.immediateSend");
+    return t("taskText.groupMessageMeta", {
+      mode,
+      groups: task.group_total ?? task.task_groups.length,
+      accounts: task.account_total ?? task.account_ids.length,
+    });
+  }
+  if (task.category === "asset_group_message") {
+    const config = task.asset_group_message_config || {};
+    return `批量群组信息任务，目标群 ${task.target_group_count ?? 0} 个，成功 ${task.send_success_count ?? 0}/${Number(config.total_success_target || 0) || "不限"}`;
   }
   if (task.category === "active_user_collect") {
     const config = task.active_user_collect_config || {};
-    const mode = config.schedule_mode === "once" ? "扫描一次" : config.schedule_mode === "recurring" ? `周期采集 每${config.recurring_minutes || 360}分钟` : "持续采集";
-    return `采集联系人，${mode}，群:${task.group_total ?? task.task_groups.length}，账号:${task.account_total ?? task.account_ids.length}`;
+    const scheduleMode = String(config.schedule_mode || "");
+    const recurringMinutes = Number(config.recurring_minutes || 360);
+    const mode =
+      scheduleMode === "once"
+        ? t("taskText.scanOnce")
+        : scheduleMode === "recurring"
+          ? t("taskText.recurringCollect", { minutes: recurringMinutes })
+          : t("taskText.continuousCollect");
+    return t("taskText.collectMeta", {
+      mode,
+      groups: task.group_total ?? task.task_groups.length,
+      accounts: task.account_total ?? task.account_ids.length,
+    });
   }
   if (task.category === "bulk_invite") {
     const contactCount = task.contact_count ?? task.contact_list?.length ?? 0;
     const accountCount = task.account_ids?.length || 0;
-    return `批量邀请群/频道，目标1个，联系人${contactCount}，账号${accountCount}`;
+    return t("taskText.bulkInviteMeta", {
+      contacts: contactCount,
+      accounts: accountCount,
+    });
+  }
+  if (task.category === "bulk_join_groups") {
+    const groups = task.target_group_count ?? task.group_links?.length ?? 0;
+    const joined = task.joined_account_count ?? 0;
+    const target = task.target_account_count ?? (groups * Number(task.target_accounts_per_group || 1));
+    return `批量加群，目标群 ${groups} 个，覆盖 ${joined}/${target}`;
   }
   if (task.category === "account_nurture") {
     const strategyMap: Record<string, string> = {
-      conservative: "保守模式",
-      moderate: "适度模式",
-      aggressive: "激进模式",
+      conservative: t("taskText.conservative"),
+      moderate: t("taskText.moderate"),
+      aggressive: t("taskText.aggressive"),
     };
-    const strategy = strategyMap[task.nurture_strategy || "moderate"] || "适度模式";
+    const strategy =
+      strategyMap[task.nurture_strategy || "moderate"] ||
+      t("taskText.moderate");
     const groupCount = task.group_links?.length || 0;
     const accountCount = task.nurture_total_accounts || 0;
     const currentRound = task.nurture_current_round || 0;
     const totalRounds = task.nurture_total_rounds || 0;
-    const roundText = totalRounds > 0 ? `，轮次:${currentRound}/${totalRounds}` : "";
-    return `养号任务，${strategy}，群:${groupCount}，账号:${accountCount}${roundText}`;
+    const roundText =
+      totalRounds > 0
+        ? t("taskText.roundText", { current: currentRound, total: totalRounds })
+        : "";
+    return t("taskText.nurtureMeta", {
+      strategy,
+      groups: groupCount,
+      accounts: accountCount,
+      roundText,
+    });
   }
-  return `${task.category === "monitor" ? "群组信息监控" : "养号任务"}，${task.behavior_mode === "forward" ? "转发" : "私聊"}，${formatTaskAccountSummary(task)}`;
+  return t("taskText.defaultMeta", {
+    category:
+      task.category === "monitor"
+        ? t("taskText.monitor")
+        : task.category === "bulk_join_groups"
+          ? "批量加群"
+        : task.category === "asset_group_message"
+          ? "批量群组信息任务"
+        : t("taskText.nurture"),
+    mode:
+      task.behavior_mode === "forward"
+        ? t("taskText.forward")
+        : t("taskText.dm"),
+    accounts: formatTaskAccountSummary(task, t),
+  });
 }
 
-function formatTaskCardTitle(task: TaskRow) {
-  return `[${task.id}]${task.name || "未命名任务"}`;
+function formatTaskCardTitle(
+  task: TaskRow,
+  t: (key: string, params?: Record<string, string | number>) => string,
+) {
+  return `[${task.id}]${task.name || t("tasksConsole.unnamedTask")}`;
 }
 
 function getTaskTypeClassName(task: TaskRow) {
@@ -3180,26 +7894,47 @@ function splitTaskMeta(meta: string) {
   };
 }
 
-function TaskMetaLine({ meta, typeClassName = "" }: { meta: string; typeClassName?: string }) {
+function TaskMetaLine({
+  meta,
+  typeClassName = "",
+}: {
+  meta: string;
+  typeClassName?: string;
+}) {
   const { typeLabel, detailText } = splitTaskMeta(meta);
   return (
     <span className="task-card-info-line">
-      {typeLabel ? <span className={`task-card-type-label ${typeClassName}`}>{typeLabel}</span> : null}
-      {detailText ? <span className="task-card-meta-detail">{`${typeLabel ? "，" : ""}${detailText}`}</span> : null}
+      {typeLabel ? (
+        <span className={`task-card-type-label ${typeClassName}`}>
+          {typeLabel}
+        </span>
+      ) : null}
+      {detailText ? (
+        <span className="task-card-meta-detail">{`${typeLabel ? "，" : ""}${detailText}`}</span>
+      ) : null}
     </span>
   );
 }
 
-function formatTaskRuntimeSummary(task: TaskRow) {
-
-  if (task.category === "group_message") {
-    return `发送 成功:${task.send_success_count ?? 0} / 失败:${task.send_failed_count ?? 0} / 待处理:${task.send_pending_count ?? 0}`;
+function formatTaskRuntimeSummary(
+  task: TaskRow,
+  t: (key: string, params?: Record<string, string | number>) => string,
+) {
+  if (task.category === "group_message" || task.category === "asset_group_message") {
+    return t("taskText.sendSummary", {
+      success: task.send_success_count ?? 0,
+      failed: task.send_failed_count ?? 0,
+      pending: task.send_pending_count ?? 0,
+    });
   }
   if (task.category === "active_user_collect") {
-    return `运行 ${formatTaskRuntime(task.runtime_seconds ?? 0)} · 采集 ${task.hit_count ?? 0} 个联系人`;
+    return t("taskText.runCollectSummary", {
+      runtime: formatTaskRuntime(task.runtime_seconds ?? 0),
+      count: task.hit_count ?? 0,
+    });
   }
   if (task.category === "bulk_invite") {
-    if (task.status === "stopping") return "正在停止任务并移除临时管理员权限，请稍候...";
+    if (task.status === "stopping") return t("taskText.stoppingBulk");
     const successCount = task.success_count || 0;
     const failedCount = task.failed_count || 0;
     const skippedCount = task.skipped_count || 0;
@@ -3210,7 +7945,18 @@ function formatTaskRuntimeSummary(task: TaskRow) {
     const exceptionAccounts = task.account_exception_count || 0;
     const totalCount = task.contact_count ?? task.contact_list?.length ?? 0;
     const runtime = formatTaskRuntime(task.runtime_seconds || 0);
-    return `运行 ${runtime} · 成功:${successCount}/${totalCount} 失败:${failedCount} 跳过:${skippedCount} 待处理:${pendingCount} · 准备中:${preparingAccounts} 邀请中:${workingAccounts} 冷却:${coolingAccounts} 异常:${exceptionAccounts}`;
+    return t("taskText.bulkSummary", {
+      runtime,
+      success: successCount,
+      total: totalCount,
+      failed: failedCount,
+      skipped: skippedCount,
+      pending: pendingCount,
+      preparing: preparingAccounts,
+      working: workingAccounts,
+      cooling: coolingAccounts,
+      exception: exceptionAccounts,
+    });
   }
   if (task.category === "account_nurture") {
     const runtime = formatTaskRuntime(task.runtime_seconds ?? 0);
@@ -3220,10 +7966,23 @@ function formatTaskRuntimeSummary(task: TaskRow) {
     const reactionsMade = task.nurture_reactions_made || 0;
     const currentRound = task.nurture_current_round || 0;
     const totalRounds = task.nurture_total_rounds || 0;
-    const roundText = totalRounds > 0 ? ` · 轮次:${currentRound}/${totalRounds}` : "";
-    return `运行 ${runtime} · 进度:${completedAccounts}/${totalAccounts}${roundText} · 消息:${messagesSent} 反应:${reactionsMade}`;
+    const roundText =
+      totalRounds > 0
+        ? t("taskText.roundText", { current: currentRound, total: totalRounds })
+        : "";
+    return t("taskText.nurtureSummary", {
+      runtime,
+      completed: completedAccounts,
+      total: totalAccounts,
+      roundText,
+      messages: messagesSent,
+      reactions: reactionsMade,
+    });
   }
-  return `运行 ${formatTaskRuntime(task.runtime_seconds ?? 0)} · 命中 ${task.hit_count ?? 0} 次`;
+  return t("taskText.hitSummary", {
+    runtime: formatTaskRuntime(task.runtime_seconds ?? 0),
+    count: task.hit_count ?? 0,
+  });
 }
 
 function getBulkInviteCardStats(task: TaskRow): BulkInviteCardStats {
@@ -3232,7 +7991,9 @@ function getBulkInviteCardStats(task: TaskRow): BulkInviteCardStats {
   const failed = task.failed_count || 0;
   const skipped = task.skipped_count || 0;
   const pending = task.pending_count || 0;
-  const running = Number((task as TaskRow & { running_count?: number }).running_count || 0);
+  const running = Number(
+    (task as TaskRow & { running_count?: number }).running_count || 0,
+  );
   const known = success + failed + skipped + pending + running;
   const other = Math.max(0, total - known);
   const done = success + failed + skipped;
@@ -3240,7 +8001,16 @@ function getBulkInviteCardStats(task: TaskRow): BulkInviteCardStats {
   return { total, success, failed, skipped, pending, running, other, percent };
 }
 
-function BulkInviteTaskCardContent({ task, meta, runtime }: { task: TaskRow; meta: string; runtime: string }) {
+function BulkInviteTaskCardContent({
+  task,
+  meta,
+  runtime,
+}: {
+  task: TaskRow;
+  meta: string;
+  runtime: string;
+}) {
+  const { t } = useI18n();
   const stats = getBulkInviteCardStats(task);
   const otherText = stats.other + stats.skipped + stats.pending + stats.running;
   return (
@@ -3249,35 +8019,73 @@ function BulkInviteTaskCardContent({ task, meta, runtime }: { task: TaskRow; met
 
       <div className="bulk-task-card-progress-row">
         <div className="bulk-task-card-progress-track">
-          <div className="bulk-task-card-progress-fill" style={{ width: `${stats.percent}%` }} />
+          <div
+            className="bulk-task-card-progress-fill"
+            style={{ width: `${stats.percent}%` }}
+          />
         </div>
         <strong>{stats.percent.toFixed(2)}%</strong>
       </div>
       <span className="task-card-info-line muted">
-        {runtime} · 成功{stats.success} · 失败{stats.failed} · 其它:{otherText}
+        {t("taskText.bulkCardLine", {
+          runtime,
+          success: stats.success,
+          failed: stats.failed,
+          other: otherText,
+        })}
       </span>
     </div>
   );
 }
 
-function formatAccountStatus(status: string) {
- return { online: "在线", offline: "离线", validating: "验证中", connecting: "连接中", disconnecting: "断开中", session_ok: "正常", session_limited: "已登录受限", session_revoked: "Session作废", frozen: "冻结", unauthorized: "未授权", session_unauthorized: "未授权", missing_api_config: "缺API配置", missing_api: "缺API", missing_session: "缺Session", session_not_found: "Session不存在", invalid_session: "Session错误", ready_for_login: "待登录", login_check_failed: "验证失败", connect_failed: "连接失败", exception: "异常", quarantined: "已隔离", error: "异常" }[status] || status.slice(0,4);
-}
-
-function formatForwardStatus(status: string) {
- return { forwarded: "转发成功", failed: "转发失败", pending: "等待中", claimed: "处理中" }[status] || status;
+function formatAccountStatus(
+  status: string,
+  t?: (key: string, params?: Record<string, string | number>) => string,
+) {
+  if (!t) return status;
+  const option = ACCOUNT_STATUS_OPTIONS.find((item) => item.value === status);
+  return option ? t(option.labelKey) : status;
 }
 
 function formatForwardGroup(groupName: string, groupLink: string) {
- const name = (groupName || "").trim();
- if (name) return name;
- const value = (groupLink || "").trim();
- if (!value) return "-";
-  return value.replace(/^https?:\/\//i, "").replace(/^(?:t\.me|telegram\.me)\//i, "@").replace(/^@+/, "@").replace(/\/$/, "");
+  const name = (groupName || "").trim();
+  if (name) return name;
+  const value = (groupLink || "").trim();
+  if (!value) return "-";
+  return value
+    .replace(/^https?:\/\//i, "")
+    .replace(/^(?:t\.me|telegram\.me)\//i, "@")
+    .replace(/^@+/, "@")
+    .replace(/\/$/, "");
 }
 
-function TaskCard({ actions, title, meta, metaClassName = "", runtime = "", status, content }: { actions?: React.ReactNode; title: string; meta: string; metaClassName?: string; runtime?: string; status: string; content?: React.ReactNode }) {
-  const statusLabel = { draft: "草稿", running: "运行中", stopping: "停止中", paused: "已暂停", stopped: "已停止" }[status] || status;
+function TaskCard({
+  actions,
+  title,
+  meta,
+  metaClassName = "",
+  runtime = "",
+  status,
+  content,
+}: {
+  actions?: React.ReactNode;
+  title: string;
+  meta: string;
+  metaClassName?: string;
+  runtime?: string;
+  status: string;
+  content?: React.ReactNode;
+}) {
+  const { t } = useI18n();
+  const statusLabel =
+    {
+      draft: t("taskStatus.draft"),
+      running: t("taskStatus.running"),
+      starting: t("taskStatus.starting"),
+      stopping: t("taskStatus.stopping"),
+      paused: t("taskStatus.paused"),
+      stopped: t("taskStatus.stopped"),
+    }[status] || status;
   return (
     <div className={`task-status-card task-status-card-${status}`}>
       <div className="task-card-topbar">
@@ -3292,7 +8100,9 @@ function TaskCard({ actions, title, meta, metaClassName = "", runtime = "", stat
             <span className="task-card-info-line muted">{runtime}</span>
           </div>
         )}
-        <div className={`task-card-corner-status task-card-corner-status-${status}`}>
+        <div
+          className={`task-card-corner-status task-card-corner-status-${status}`}
+        >
           <strong>{statusLabel}</strong>
         </div>
       </div>
@@ -3300,135 +8110,557 @@ function TaskCard({ actions, title, meta, metaClassName = "", runtime = "", stat
   );
 }
 
-function AccountDialogsV2({ accountDeleteOpen, accountDraft, accountEditing, accountGroups, accountOpen, apiProfiles, feedback, groupDeleteOpen, groupDraft, groupEditing, groupOpen, onAccountChange, onAccountSave, onCloseAccount, onCloseAccountDelete, onCloseGroup, onCloseGroupDelete, onConfirmAccountDelete, onConfirmGroupDelete, onGroupChange, onGroupSave, proxies, proxySubscriptions, riskTemplates }: { accountDeleteOpen: boolean; accountDraft: AccountDraft; accountEditing: boolean; accountGroups: AccountGroup[]; accountOpen: boolean; apiProfiles: ApiProfile[]; feedback: { tone: "success" | "error"; text: string } | null; groupDeleteOpen: boolean; groupDraft: GroupDraft; groupEditing: boolean; groupOpen: boolean; onAccountChange: (draft: AccountDraft) => void; onAccountSave: () => void; onCloseAccount: () => void; onCloseAccountDelete: () => void; onCloseGroup: () => void; onCloseGroupDelete: () => void; onConfirmAccountDelete: () => void; onConfirmGroupDelete: () => void; onGroupChange: (draft: GroupDraft) => void; onGroupSave: () => void; proxies: ProxyRow[]; proxySubscriptions: ProxySubscriptionRow[]; riskTemplates: RiskRow[] }) {
+function AccountDialogsV2({
+  accountDeleteOpen,
+  accountDraft,
+  accountEditing,
+  accountGroups,
+  accountOpen,
+  apiProfiles,
+  feedback,
+  groupDeleteOpen,
+  groupDraft,
+  groupEditing,
+  groupOpen,
+  onAccountChange,
+  onAccountSave,
+  onCloseAccount,
+  onCloseAccountDelete,
+  onCloseGroup,
+  onCloseGroupDelete,
+  onConfirmAccountDelete,
+  onConfirmGroupDelete,
+  onGroupChange,
+  onGroupSave,
+  proxies,
+  proxySubscriptions,
+  riskTemplates,
+}: {
+  accountDeleteOpen: boolean;
+  accountDraft: AccountDraft;
+  accountEditing: boolean;
+  accountGroups: AccountGroup[];
+  accountOpen: boolean;
+  apiProfiles: ApiProfile[];
+  feedback: { tone: "success" | "error"; text: string } | null;
+  groupDeleteOpen: boolean;
+  groupDraft: GroupDraft;
+  groupEditing: boolean;
+  groupOpen: boolean;
+  onAccountChange: (draft: AccountDraft) => void;
+  onAccountSave: () => void;
+  onCloseAccount: () => void;
+  onCloseAccountDelete: () => void;
+  onCloseGroup: () => void;
+  onCloseGroupDelete: () => void;
+  onConfirmAccountDelete: () => void;
+  onConfirmGroupDelete: () => void;
+  onGroupChange: (draft: GroupDraft) => void;
+  onGroupSave: () => void;
+  proxies: ProxyRow[];
+  proxySubscriptions: ProxySubscriptionRow[];
+  riskTemplates: RiskRow[];
+}) {
+  const { t } = useI18n();
   async function chooseSessionFile() {
     const sessionPath = await window.pywebview?.api?.choose_session?.();
-    if (sessionPath) onAccountChange({ ...accountDraft, session_path: sessionPath });
+    if (sessionPath)
+      onAccountChange({ ...accountDraft, session_path: sessionPath });
   }
 
   const proxyOptions = splitProxyOptions(proxies);
-  const visibleAccountProxies = accountDraft.proxy_source === "subscription" ? proxyOptions.subscription : proxyOptions.manual;
-  const visibleGroupProxies = groupDraft.default_proxy_source === "subscription" ? proxyOptions.subscription : proxyOptions.manual;
+  const visibleAccountProxies =
+    accountDraft.proxy_source === "subscription"
+      ? proxyOptions.subscription
+      : proxyOptions.manual;
+  const visibleGroupProxies =
+    groupDraft.default_proxy_source === "subscription"
+      ? proxyOptions.subscription
+      : proxyOptions.manual;
 
   return (
     <>
-      <Dialog open={groupOpen}>
+      <Dialog open={groupOpen} onOpenChange={(_, data) => !data.open && onCloseGroup()}>
         <DialogSurface>
           <DialogBody>
-            <DialogTitle>{groupEditing ? "编辑分组" : "新增分组"}</DialogTitle>
+            <DialogTitle>{groupEditing ? t("appFeedback.editGroup") : t("appFeedback.newGroup")}</DialogTitle>
             <DialogContent>
               <div className="dialog-form">
-                <p className="required-hint">带 <span className="required-mark">*</span> 的字段为必填项</p>
-                <Label>分组名称 <span className="required-mark">*</span></Label>
-                <Input value={groupDraft.name} onChange={(_, data) => onGroupChange({ ...groupDraft, name: data.value })} />
-                <Label>分组说明</Label>
-                <Input value={groupDraft.description} onChange={(_, data) => onGroupChange({ ...groupDraft, description: data.value })} />
-                <Label>API 配置</Label>
-                <select value={groupDraft.api_profile_id} onChange={(event) => onGroupChange({ ...groupDraft, api_profile_id: event.target.value })}>
-                  <option value="">未设置</option>
-                  {apiProfiles.map((profile) => <option key={profile.id} value={String(profile.id)}>{profile.name}</option>)}
+                <p className="required-hint">
+                  {t("appFeedback.requiredFieldsHint")}
+                </p>
+                <Label>
+                  {t("appFeedback.groupName")} <span className="required-mark">*</span>
+                </Label>
+                <Input
+                  value={groupDraft.name}
+                  onChange={(_, data) =>
+                    onGroupChange({ ...groupDraft, name: data.value })
+                  }
+                />
+                <Label>{t("appFeedback.groupDescription")}</Label>
+                <Input
+                  value={groupDraft.description}
+                  onChange={(_, data) =>
+                    onGroupChange({ ...groupDraft, description: data.value })
+                  }
+                />
+                <Label>{t("appFeedback.apiConfig")}</Label>
+                <select
+                  value={groupDraft.api_profile_id}
+                  onChange={(event) =>
+                    onGroupChange({
+                      ...groupDraft,
+                      api_profile_id: event.target.value,
+                    })
+                  }
+                >
+                  <option value="">{t("appFeedback.unset")}</option>
+                  {apiProfiles.map((profile) => (
+                    <option key={profile.id} value={String(profile.id)}>
+                      {profile.name}
+                    </option>
+                  ))}
                 </select>
-                <Label>默认代理</Label>
+                <Label>{t("appFeedback.defaultProxy")}</Label>
                 <div className="account-proxy-picker-grid">
-                  <select value={groupDraft.default_proxy_source} onChange={(event) => onGroupChange({ ...groupDraft, default_proxy_source: event.target.value as GroupDraft["default_proxy_source"], default_proxy_id: "" })}>
-                    <option value="inherit">未设置</option>
-                    <option value="subscription">机场订阅</option>
-                    <option value="manual">手动代理</option>
+                  <select
+                    value={groupDraft.default_proxy_source}
+                    onChange={(event) =>
+                      onGroupChange({
+                        ...groupDraft,
+                        default_proxy_source: event.target
+                          .value as GroupDraft["default_proxy_source"],
+                        default_proxy_id: "",
+                      })
+                    }
+                  >
+                    <option value="inherit">{t("appFeedback.unset")}</option>
+                    <option value="subscription">{t("appFeedback.subscriptionProxy")}</option>
+                    <option value="manual">{t("appFeedback.manualProxy")}</option>
                   </select>
-                  <select disabled={groupDraft.default_proxy_source === "inherit"} value={groupDraft.default_proxy_id} onChange={(event) => onGroupChange({ ...groupDraft, default_proxy_id: event.target.value })}>
-                    <option value="">{groupDraft.default_proxy_source === "inherit" ? "未设置" : "请选择具体代理"}</option>
-                    {visibleGroupProxies.map((proxy) => <option key={proxy.id} value={String(proxy.id)}>{proxyOptionLabel(proxy, proxySubscriptions)}</option>)}
+                  <select
+                    disabled={groupDraft.default_proxy_source === "inherit"}
+                    value={groupDraft.default_proxy_id}
+                    onChange={(event) =>
+                      onGroupChange({
+                        ...groupDraft,
+                        default_proxy_id: event.target.value,
+                      })
+                    }
+                  >
+                    <option value="">
+                      {groupDraft.default_proxy_source === "inherit"
+                        ? t("appFeedback.unset")
+                        : t("appFeedback.chooseProxy")}
+                    </option>
+                    {visibleGroupProxies.map((proxy) => (
+                      <option key={proxy.id} value={String(proxy.id)}>
+                        {proxyOptionLabel(proxy, proxySubscriptions, t)}
+                      </option>
+                    ))}
                   </select>
                 </div>
-                <small className="account-proxy-field-hint">一级先选代理来源，二级再选具体代理；选项后缀会直接显示该代理当前测速结果。</small>
-                <Label>风控模板</Label>
-                <select value={groupDraft.risk_policy} onChange={(event) => onGroupChange({ ...groupDraft, risk_policy: event.target.value })}>
-                  <option value="">无风控</option>
-                  {riskTemplates.map((template) => <option key={template.key} value={template.key}>{template.name}</option>)}
+                <small className="account-proxy-field-hint">
+                  {t("appFeedback.proxyPickerHint")}
+                </small>
+                <Label>{t("appFeedback.riskTemplate")}</Label>
+                <select
+                  value={groupDraft.risk_policy}
+                  onChange={(event) =>
+                    onGroupChange({
+                      ...groupDraft,
+                      risk_policy: event.target.value,
+                    })
+                  }
+                >
+                  <option value="">{t("appFeedback.noRisk")}</option>
+                  {riskTemplates.map((template) => (
+                    <option key={template.key} value={template.key}>
+                      {template.name}
+                    </option>
+                  ))}
                 </select>
               </div>
             </DialogContent>
             <DialogActions>
-              {feedback?.text ? <div className={feedback.tone === "error" ? "dialog-inline-feedback error" : "dialog-inline-feedback success"}>{feedback.text}</div> : <div className="dialog-inline-feedback" />}
-              <Button onClick={onCloseGroup}>取消</Button>
-              <Button appearance="primary" onClick={onGroupSave}>保存分组</Button>
+              {feedback?.text ? (
+                <div
+                  className={
+                    feedback.tone === "error"
+                      ? "dialog-inline-feedback error"
+                      : "dialog-inline-feedback success"
+                  }
+                >
+                  {feedback.text}
+                </div>
+              ) : (
+                <div className="dialog-inline-feedback" />
+              )}
+              <Button onClick={onCloseGroup}>{t("common.cancel")}</Button>
+              <Button appearance="primary" onClick={onGroupSave}>
+                {t("appFeedback.saveGroup")}
+              </Button>
             </DialogActions>
           </DialogBody>
         </DialogSurface>
       </Dialog>
-      <Dialog open={accountOpen}>
+      <Dialog open={accountOpen} onOpenChange={(_, data) => !data.open && onCloseAccount()}>
         <DialogSurface>
           <DialogBody>
-            <DialogTitle>{accountEditing ? "编辑账号" : "新增账号"}</DialogTitle>
+            <DialogTitle>
+              {accountEditing ? t("appFeedback.editAccount") : t("appFeedback.newAccount")}
+            </DialogTitle>
             <DialogContent>
               <div className="dialog-form">
-                <p className="required-hint">带 <span className="required-mark">*</span> 的字段为必填项</p>
-                <Label>手机号 <span className="required-mark">*</span></Label>
-                <Input placeholder="例如 +8613800000000" value={accountDraft.phone} onChange={(_, data) => onAccountChange({ ...accountDraft, phone: data.value })} />
-                <Label>账号备注</Label>
-                <Input value={accountDraft.display_name} onChange={(_, data) => onAccountChange({ ...accountDraft, display_name: data.value })} />
-                <Label>所属分组</Label>
-                <select value={accountDraft.group_id} onChange={(event) => onAccountChange({ ...accountDraft, group_id: event.target.value })}>
-                  <option value="">未分组</option>
-                  {accountGroups.map((group) => <option key={group.id} value={String(group.id)}>{group.name}</option>)}
+                <p className="required-hint">
+                  {t("appFeedback.requiredFieldsHint")}
+                </p>
+                <Label>
+                  {t("appFeedback.phoneLabel")} <span className="required-mark">*</span>
+                </Label>
+                <Input
+                  placeholder={t("appFeedback.examplePhone")}
+                  value={accountDraft.phone}
+                  onChange={(_, data) =>
+                    onAccountChange({ ...accountDraft, phone: data.value })
+                  }
+                />
+                <Label>{t("appFeedback.accountRemark")}</Label>
+                <Input
+                  value={accountDraft.display_name}
+                  onChange={(_, data) =>
+                    onAccountChange({
+                      ...accountDraft,
+                      display_name: data.value,
+                    })
+                  }
+                />
+                <Label>{t("appFeedback.accountGroupLabel")}</Label>
+                <select
+                  value={accountDraft.group_id}
+                  onChange={(event) =>
+                    onAccountChange({
+                      ...accountDraft,
+                      group_id: event.target.value,
+                    })
+                  }
+                >
+                  <option value="">{t("appFeedback.ungrouped")}</option>
+                  {accountGroups.map((group) => (
+                    <option key={group.id} value={String(group.id)}>
+                      {group.name}
+                    </option>
+                  ))}
                 </select>
-                <Label>账号 API 配置</Label>
-                <select value={accountDraft.api_profile_id} onChange={(event) => onAccountChange({ ...accountDraft, api_profile_id: event.target.value })}>
-                  <option value="">默认跟随分组</option>
-                  {apiProfiles.map((profile) => <option key={profile.id} value={String(profile.id)}>{profile.name}</option>)}
+                <Label>{t("appFeedback.accountApiProfile")}</Label>
+                <select
+                  value={accountDraft.api_profile_id}
+                  onChange={(event) =>
+                    onAccountChange({
+                      ...accountDraft,
+                      api_profile_id: event.target.value,
+                    })
+                  }
+                >
+                  <option value="">{t("appFeedback.defaultFollowGroup")}</option>
+                  {apiProfiles.map((profile) => (
+                    <option key={profile.id} value={String(profile.id)}>
+                      {profile.name}
+                    </option>
+                  ))}
                 </select>
-                <Label>代理</Label>
+                <Label>{t("appFeedback.proxyLabel")}</Label>
                 <label className="account-proxy-field">
                   <div className="account-proxy-picker-grid">
-                    <select value={accountDraft.proxy_source} onChange={(event) => onAccountChange({ ...accountDraft, proxy_source: event.target.value as AccountDraft["proxy_source"], proxy_id: "" })}>
-                      <option value="inherit">跟随分组</option>
-                      <option value="subscription">机场订阅</option>
-                      <option value="manual">手动代理</option>
+                    <select
+                      value={accountDraft.proxy_source}
+                      onChange={(event) =>
+                        onAccountChange({
+                          ...accountDraft,
+                          proxy_source: event.target
+                            .value as AccountDraft["proxy_source"],
+                          proxy_id: "",
+                        })
+                      }
+                    >
+                      <option value="inherit">{t("appFeedback.inheritGroup")}</option>
+                      <option value="subscription">{t("appFeedback.subscriptionProxy")}</option>
+                      <option value="manual">{t("appFeedback.manualProxy")}</option>
                     </select>
-                    <select disabled={accountDraft.proxy_source === "inherit"} value={accountDraft.proxy_id} onChange={(event) => onAccountChange({ ...accountDraft, proxy_id: event.target.value })}>
-                      <option value="">{accountDraft.proxy_source === "inherit" ? "跟随分组设置" : "请选择具体代理"}</option>
-                      {visibleAccountProxies.map((proxy) => <option key={proxy.id} value={String(proxy.id)}>{proxyOptionLabel(proxy, proxySubscriptions)}</option>)}
+                    <select
+                      disabled={accountDraft.proxy_source === "inherit"}
+                      value={accountDraft.proxy_id}
+                      onChange={(event) =>
+                        onAccountChange({
+                          ...accountDraft,
+                          proxy_id: event.target.value,
+                        })
+                      }
+                    >
+                      <option value="">
+                        {accountDraft.proxy_source === "inherit"
+                          ? t("appFeedback.followGroupSetting")
+                          : t("appFeedback.chooseProxy")}
+                      </option>
+                      {visibleAccountProxies.map((proxy) => (
+                        <option key={proxy.id} value={String(proxy.id)}>
+                          {proxyOptionLabel(proxy, proxySubscriptions, t)}
+                        </option>
+                      ))}
                     </select>
                   </div>
-                  <small className="account-proxy-field-hint">一级先选代理来源，二级再选具体代理；选项后缀会直接显示该代理当前测速结果。</small>
+                  <small className="account-proxy-field-hint">
+                    {t("appFeedback.proxyPickerHint")}
+                  </small>
                 </label>
-                <Label>Session 路径</Label>
+                <Label>{t("appFeedback.sessionPath")}</Label>
                 <div className="account-session-row">
-                  <Input className="account-session-input" placeholder="可选" value={accountDraft.session_path} onChange={(_, data) => onAccountChange({ ...accountDraft, session_path: data.value })} />
-                  <Button appearance="primary" className="account-session-button" onClick={chooseSessionFile}>选择 Session</Button>
+                  <Input
+                    className="account-session-input"
+                    placeholder={t("appFeedback.optional")}
+                    value={accountDraft.session_path}
+                    onChange={(_, data) =>
+                      onAccountChange({
+                        ...accountDraft,
+                        session_path: data.value,
+                      })
+                    }
+                  />
+                  <Button
+                    appearance="primary"
+                    className="account-session-button"
+                    onClick={chooseSessionFile}
+                  >
+                    {t("appFeedback.chooseSession")}
+                  </Button>
                 </div>
               </div>
             </DialogContent>
             <DialogActions>
-              {feedback?.text ? <div className={feedback.tone === "error" ? "dialog-inline-feedback error" : "dialog-inline-feedback success"}>{feedback.text}</div> : <div className="dialog-inline-feedback" />}
-              <Button onClick={onCloseAccount}>取消</Button>
-              <Button appearance="primary" onClick={onAccountSave}>保存账号</Button>
+              {feedback?.text ? (
+                <div
+                  className={
+                    feedback.tone === "error"
+                      ? "dialog-inline-feedback error"
+                      : "dialog-inline-feedback success"
+                  }
+                >
+                  {feedback.text}
+                </div>
+              ) : (
+                <div className="dialog-inline-feedback" />
+              )}
+              <Button onClick={onCloseAccount}>{t("common.cancel")}</Button>
+              <Button appearance="primary" onClick={onAccountSave}>
+                {t("appFeedback.saveAccount")}
+              </Button>
             </DialogActions>
           </DialogBody>
         </DialogSurface>
       </Dialog>
-      <Dialog open={groupDeleteOpen}><DialogSurface><DialogBody><DialogTitle>删除分组</DialogTitle><DialogContent><p>删除后，该分组下账号会保留，但会变成未分组状态。确认继续吗？</p></DialogContent><DialogActions><Button onClick={onCloseGroupDelete}>取消</Button><Button appearance="primary" onClick={onConfirmGroupDelete}>确认删除</Button></DialogActions></DialogBody></DialogSurface></Dialog>
-      <Dialog open={accountDeleteOpen}><DialogSurface><DialogBody><DialogTitle>删除账号</DialogTitle><DialogContent><p>确认删除这个账号吗？删除后账号记录将从列表中移除。</p></DialogContent><DialogActions><Button onClick={onCloseAccountDelete}>取消</Button><Button appearance="primary" onClick={onConfirmAccountDelete}>确认删除</Button></DialogActions></DialogBody></DialogSurface></Dialog>
+      <Dialog open={groupDeleteOpen} onOpenChange={(_, data) => !data.open && onCloseGroupDelete()}>
+        <DialogSurface>
+          <DialogBody>
+            <DialogTitle>{t("appFeedback.deleteGroupTitle")}</DialogTitle>
+            <DialogContent>
+              <p>{t("appFeedback.deleteGroupConfirm")}</p>
+            </DialogContent>
+            <DialogActions>
+              <Button onClick={onCloseGroupDelete}>{t("common.cancel")}</Button>
+              <Button appearance="primary" onClick={onConfirmGroupDelete}>
+                {t("common.confirmDelete")}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+      <Dialog open={accountDeleteOpen} onOpenChange={(_, data) => !data.open && onCloseAccountDelete()}>
+        <DialogSurface>
+          <DialogBody>
+            <DialogTitle>{t("appFeedback.deleteAccountTitle")}</DialogTitle>
+            <DialogContent>
+              <p>{t("appFeedback.deleteAccountConfirm")}</p>
+            </DialogContent>
+            <DialogActions>
+              <Button onClick={onCloseAccountDelete}>{t("common.cancel")}</Button>
+              <Button appearance="primary" onClick={onConfirmAccountDelete}>
+                {t("common.confirmDelete")}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
     </>
   );
 }
 
-function ConversationCard({ title, meta, onClick, onContextMenu, onToggleNotifications, notificationsEnabled = true, notificationsLoading = false, selected = false, status }: { title: string; meta: string; onClick?: () => void; onContextMenu?: (event: React.MouseEvent<HTMLDivElement>) => void; onToggleNotifications?: () => void; notificationsEnabled?: boolean; notificationsLoading?: boolean; selected?: boolean; status: string }) {
+function ConversationCard({
+  title,
+  meta,
+  onClick,
+  onContextMenu,
+  onToggleNotifications,
+  notificationsEnabled = true,
+  notificationsLoading = false,
+  selected = false,
+  status,
+}: {
+  title: string;
+  meta: string;
+  onClick?: () => void;
+  onContextMenu?: (event: React.MouseEvent<HTMLDivElement>) => void;
+  onToggleNotifications?: () => void;
+  notificationsEnabled?: boolean;
+  notificationsLoading?: boolean;
+  selected?: boolean;
+  status: string;
+}) {
+  const { t } = useI18n();
   function handleContextMenu(event: React.MouseEvent<HTMLDivElement>) {
     event.preventDefault();
     onContextMenu?.(event);
   }
 
-  return <div className={selected ? "conversation-card selected" : "conversation-card"} onClick={onClick} onContextMenu={handleContextMenu}><div className="avatar small">聊</div><div className="conversation-card-copy"><strong>{title}</strong><span title={meta}>{meta}</span></div><div className="conversation-card-side"><small>{status}</small><button aria-label={notificationsEnabled ? "关闭接收消息" : "开启接收消息"} className={notificationsEnabled ? "conversation-notify-button on" : "conversation-notify-button"} disabled={notificationsLoading} onClick={(event) => { event.stopPropagation(); onToggleNotifications?.(); }} title={notificationsEnabled ? "接收中，点击关闭" : "已关闭，点击开启"} type="button">{notificationsEnabled ? <BellOnIcon /> : <BellOffIcon />}</button></div></div>;
+  return (
+    <div
+      className={selected ? "conversation-card selected" : "conversation-card"}
+      onClick={onClick}
+      onContextMenu={handleContextMenu}
+    >
+      <div className="avatar small">{t("tasksConsole.chatAvatar")}</div>
+      <div className="conversation-card-copy">
+        <strong>{title}</strong>
+        <span title={meta}>{meta}</span>
+      </div>
+      <div className="conversation-card-side">
+        <small>{formatConversationStatus(status, t)}</small>
+        <button
+          aria-label={
+            notificationsEnabled
+              ? t("tasksConsole.notificationsDisableLabel")
+              : t("tasksConsole.notificationsEnableLabel")
+          }
+          className={
+            notificationsEnabled
+              ? "conversation-notify-button on"
+              : "conversation-notify-button"
+          }
+          disabled={notificationsLoading}
+          onClick={(event) => {
+            event.stopPropagation();
+            onToggleNotifications?.();
+          }}
+          title={
+            notificationsEnabled
+              ? t("tasksConsole.notificationsOnTitle")
+              : t("tasksConsole.notificationsOffTitle")
+          }
+          type="button"
+        >
+          {notificationsEnabled ? <BellOnIcon /> : <BellOffIcon />}
+        </button>
+      </div>
+    </div>
+  );
 }
 
-function AccountsView({ accounts, apiProfiles, groups, proxies, selectedAccountIds, selectedGroupId, total, loading, error, message, onRefreshAccounts, onSelectAccounts, onSelectGroup, onAddGroup, onEditGroup, onDeleteGroup, onAddAccount, onLoginAddAccount, onBulkAssignProxy, onBulkDelete, onBulkMoveToGroup, onBulkOffline, onBulkOnline, onBulkValidate, onEditAccount, onDeleteAccount, onImportSessions, onToggleOnline, onToggleMessageNotifications, onValidate, onShowFeedback }: { accounts: Account[]; apiProfiles: ApiProfile[]; groups: AccountGroup[]; proxies: ProxyRow[]; selectedAccountIds: Set<number>; selectedGroupId: number | null; total: number; loading: boolean; error: string; message: string; onRefreshAccounts: () => Promise<void>; onSelectAccounts: (accountIds: Set<number>) => void; onSelectGroup: (id: number | null) => void; onAddGroup: () => void; onEditGroup: (group: AccountGroup) => void; onDeleteGroup: (id: number) => void; onAddAccount: () => void; onLoginAddAccount: () => void; onBulkAssignProxy: (sourceType: "manual" | "subscription") => void; onBulkDelete: () => void; onBulkMoveToGroup: (groupId: number | null) => void; onBulkOffline: () => void; onBulkOnline: () => void; onBulkValidate: () => void; onEditAccount: (account: Account) => void; onDeleteAccount: (id: number) => void; onImportSessions: () => void; onToggleOnline: (id: number, online: boolean) => void; onToggleMessageNotifications: (id: number, enabled: boolean) => void; onValidate: (id: number) => void; onShowFeedback: (tone: "success" | "error", text: string) => void }) {
+function formatConversationStatus(
+  status: string,
+  t: (key: string, params?: Record<string, string | number>) => string,
+) {
+  return (
+    {
+      waiting: t("tasksConsole.statusWaiting"),
+      ai: t("tasksConsole.statusAi"),
+      manual: t("tasksConsole.statusManual"),
+      pending_verification: t("tasksConsole.statusPendingVerification"),
+      completed: t("tasksConsole.statusCompleted"),
+      exception: t("tasksConsole.statusException"),
+    }[status] || status
+  );
+}
+
+function AccountsView({
+  accounts,
+  apiProfiles,
+  groups,
+  proxies,
+  selectedAccountIds,
+  selectedGroupId,
+  total,
+  loading,
+  error,
+  message,
+  onRefreshAccounts,
+  onSelectAccounts,
+  onSelectGroup,
+  onAddGroup,
+  onEditGroup,
+  onDeleteGroup,
+  onAddAccount,
+  onLoginAddAccount,
+  onBulkAssignProxy,
+  onBulkDelete,
+  onBulkMoveToGroup,
+  onBulkOffline,
+  onBulkOnline,
+  onBulkValidate,
+  onEditAccount,
+  onDeleteAccount,
+  onImportSessions,
+  onToggleOnline,
+  onToggleMessageNotifications,
+  onValidate,
+  onShowFeedback,
+}: {
+  accounts: Account[];
+  apiProfiles: ApiProfile[];
+  groups: AccountGroup[];
+  proxies: ProxyRow[];
+  selectedAccountIds: Set<number>;
+  selectedGroupId: number | null;
+  total: number;
+  loading: boolean;
+  error: string;
+  message: string;
+  onRefreshAccounts: () => Promise<void>;
+  onSelectAccounts: (accountIds: Set<number>) => void;
+  onSelectGroup: (id: number | null) => void;
+  onAddGroup: () => void;
+  onEditGroup: (group: AccountGroup) => void;
+  onDeleteGroup: (id: number) => void;
+  onAddAccount: () => void;
+  onLoginAddAccount: () => void;
+  onBulkAssignProxy: (sourceType: "manual" | "subscription") => void;
+  onBulkDelete: () => void;
+  onBulkMoveToGroup: (groupId: number | null) => void;
+  onBulkOffline: () => void;
+  onBulkOnline: () => void;
+  onBulkValidate: () => void;
+  onEditAccount: (account: Account) => void;
+  onDeleteAccount: (id: number) => void;
+  onImportSessions: () => void;
+  onToggleOnline: (id: number, online: boolean) => void;
+  onToggleMessageNotifications: (id: number, enabled: boolean) => void;
+  onValidate: (id: number) => void;
+  onShowFeedback: (tone: "success" | "error", text: string) => void;
+}) {
+  const { t } = useI18n();
   const pageSize = 12;
   const [page, setPage] = useState(1);
-  const [draggingSelectedAccounts, setDraggingSelectedAccounts] = useState(false);
+  const [draggingSelectedAccounts, setDraggingSelectedAccounts] =
+    useState(false);
   const [dragOverGroupId, setDragOverGroupId] = useState<number | null>(null);
-  const [dragPointer, setDragPointer] = useState<{ x: number; y: number } | null>(null);
-  const [accountMenu, setAccountMenu] = useState<{ id: number; x: number; y: number } | null>(null);
+  const [dragPointer, setDragPointer] = useState<{
+    x: number;
+    y: number;
+  } | null>(null);
+  const [accountMenu, setAccountMenu] = useState<{
+    id: number;
+    x: number;
+    y: number;
+  } | null>(null);
   const [twoStepAccount, setTwoStepAccount] = useState<Account | null>(null);
   const [twoStepPassword, setTwoStepPassword] = useState("");
   const [twoStepConfirm, setTwoStepConfirm] = useState("");
@@ -3437,15 +8669,36 @@ function AccountsView({ accounts, apiProfiles, groups, proxies, selectedAccountI
   const [bulkTwoStepOpen, setBulkTwoStepOpen] = useState(false);
   const [bulkTwoStepPassword, setBulkTwoStepPassword] = useState("");
   const [bulkTwoStepConfirm, setBulkTwoStepConfirm] = useState("");
-  const [bulkTwoStepCurrentPassword, setBulkTwoStepCurrentPassword] = useState("");
+  const [bulkTwoStepCurrentPassword, setBulkTwoStepCurrentPassword] =
+    useState("");
   const [bulkTwoStepAccounts, setBulkTwoStepAccounts] = useState<Account[]>([]);
-  const [bulkTwoStepProgress, setBulkTwoStepProgress] = useState<BulkProgress>({ running: false, total: 0, done: 0, success: 0, failed: 0, current: "", message: "", errors: [] });
+  const [bulkTwoStepProgress, setBulkTwoStepProgress] = useState<BulkProgress>({
+    running: false,
+    total: 0,
+    done: 0,
+    success: 0,
+    failed: 0,
+    current: "",
+    message: "",
+    errors: [],
+  });
+  const [bulkHardenOpen, setBulkHardenOpen] = useState(false);
+  const [bulkHardenAccounts, setBulkHardenAccounts] = useState<Account[]>([]);
+  const [bulkHardenProgress, setBulkHardenProgress] = useState<BulkProgress>(emptyBulkProgress());
   const [devicesAccount, setDevicesAccount] = useState<Account | null>(null);
   const [devicesLoading, setDevicesLoading] = useState(false);
   const [devicesError, setDevicesError] = useState("");
   const [loginDevices, setLoginDevices] = useState<AccountLoginDevice[]>([]);
+  const [groupAssetsAccount, setGroupAssetsAccount] = useState<Account | null>(null);
+  const [groupAssetsLoading, setGroupAssetsLoading] = useState(false);
+  const [groupAssetsSyncing, setGroupAssetsSyncing] = useState(false);
+  const [allGroupAssetsSyncing, setAllGroupAssetsSyncing] = useState(false);
+  const [groupAssetsError, setGroupAssetsError] = useState("");
+  const [groupAssets, setGroupAssets] = useState<Array<{tg_resource_id: number | null; tg_chat_id: string; title: string; link: string; member_count: number; status: string; synced_at: string}>>([]);
   const [profileAccount, setProfileAccount] = useState<Account | null>(null);
-  const [profileDraft, setProfileDraft] = useState<AccountProfileDraft>(EMPTY_ACCOUNT_PROFILE_DRAFT);
+  const [profileDraft, setProfileDraft] = useState<AccountProfileDraft>(
+    EMPTY_ACCOUNT_PROFILE_DRAFT,
+  );
   const [profileLoading, setProfileLoading] = useState(false);
   const [profileSaving, setProfileSaving] = useState(false);
   const [profileAvatarProcessing, setProfileAvatarProcessing] = useState(false);
@@ -3453,42 +8706,219 @@ function AccountsView({ accounts, apiProfiles, groups, proxies, selectedAccountI
   const [bulkProfileOpen, setBulkProfileOpen] = useState(false);
   const [bulkProfileAccounts, setBulkProfileAccounts] = useState<Account[]>([]);
   const [bulkProfileDirectory, setBulkProfileDirectory] = useState("");
-  const [bulkProfileImages, setBulkProfileImages] = useState<LocalImageItem[]>([]);
+  const [bulkProfileImages, setBulkProfileImages] = useState<LocalImageItem[]>(
+    [],
+  );
   const [bulkProfileImageLoading, setBulkProfileImageLoading] = useState(false);
-  const [bulkProfileRule, setBulkProfileRule] = useState<BulkUsernameRule>("random_prefix_phone");
+  const [bulkProfileRule, setBulkProfileRule] = useState<BulkUsernameRule>(
+    "random_prefix_phone",
+  );
   const [bulkProfilePrefixLength, setBulkProfilePrefixLength] = useState("4");
   const [bulkProfileSequenceStart, setBulkProfileSequenceStart] = useState("1");
-  const [bulkProfileRandomDigitLength, setBulkProfileRandomDigitLength] = useState("6");
-  const [bulkProfileProgress, setBulkProfileProgress] = useState<BulkProgress>({ running: false, total: 0, done: 0, success: 0, failed: 0, current: "", message: "", errors: [] });
+  const [bulkProfileRandomDigitLength, setBulkProfileRandomDigitLength] =
+    useState("6");
+  const [bulkProfileProgress, setBulkProfileProgress] = useState<BulkProgress>({
+    running: false,
+    total: 0,
+    done: 0,
+    success: 0,
+    failed: 0,
+    current: "",
+    message: "",
+    errors: [],
+  });
   const [accountStatusDraft, setAccountStatusDraft] = useState("all");
   const [accountStatusFilter, setAccountStatusFilter] = useState("all");
   const [accountPhoneDraft, setAccountPhoneDraft] = useState("");
   const [accountPhoneQuery, setAccountPhoneQuery] = useState("");
   const accountTableRef = useRef<HTMLElement | null>(null);
   const profileAvatarInputRef = useRef<HTMLInputElement | null>(null);
-  const groupFilteredAccounts = selectedGroupId === null ? accounts : accounts.filter((account) => account.group_id === selectedGroupId);
+  const groupFilteredAccounts =
+    selectedGroupId === null
+      ? accounts
+      : accounts.filter((account) => account.group_id === selectedGroupId);
   const normalizedPhoneQuery = accountPhoneQuery.trim().toLowerCase();
   const visibleAccounts = groupFilteredAccounts.filter((account) => {
-    if (accountStatusFilter === "missing_proxy_config" && (account.proxy_name || account.group_proxy_name)) return false;
-    if (accountStatusFilter !== "all" && accountStatusFilter !== "missing_proxy_config" && account.status !== accountStatusFilter) return false;
-    if (normalizedPhoneQuery && !account.phone.toLowerCase().includes(normalizedPhoneQuery)) return false;
+    if (
+      accountStatusFilter === "missing_proxy_config" &&
+      (account.proxy_name || account.group_proxy_name)
+    )
+      return false;
+    if (
+      accountStatusFilter !== "all" &&
+      accountStatusFilter !== "missing_proxy_config" &&
+      account.status !== accountStatusFilter
+    )
+      return false;
+    if (
+      normalizedPhoneQuery &&
+      !account.phone.toLowerCase().includes(normalizedPhoneQuery)
+    )
+      return false;
     return true;
   });
   const totalPages = Math.max(1, Math.ceil(visibleAccounts.length / pageSize));
   const currentPage = Math.min(page, totalPages);
-  const pagedAccounts = visibleAccounts.slice((currentPage - 1) * pageSize, currentPage * pageSize);
-  const allPageSelected = pagedAccounts.length > 0 && pagedAccounts.every((account) => selectedAccountIds.has(account.id));
+  const pagedAccounts = visibleAccounts.slice(
+    (currentPage - 1) * pageSize,
+    currentPage * pageSize,
+  );
+  const allPageSelected =
+    pagedAccounts.length > 0 &&
+    pagedAccounts.every((account) => selectedAccountIds.has(account.id));
   const selectedCount = selectedAccountIds.size;
   const columns: TableColumnDefinition<Account>[] = [
-    createTableColumn<Account>({ columnId: "select", renderHeaderCell: () => <input aria-label="全选当前页账号" checked={allPageSelected} onChange={() => { const next = new Set(selectedAccountIds); if (allPageSelected) pagedAccounts.forEach((account) => next.delete(account.id)); else pagedAccounts.forEach((account) => next.add(account.id)); onSelectAccounts(next); }} type="checkbox" />, renderCell: (account) => <input checked={selectedAccountIds.has(account.id)} onChange={(event) => { const next = new Set(selectedAccountIds); if (event.target.checked) next.add(account.id); else next.delete(account.id); onSelectAccounts(next); }} type="checkbox" /> }),
-    createTableColumn<Account>({ columnId: "id", renderHeaderCell: () => "ID", renderCell: (account) => <span className="account-id-cell" title={`账号ID: ${account.id}`}>{account.id}</span> }),
-    createTableColumn<Account>({ columnId: "phone", renderHeaderCell: () => "手机号", renderCell: (account) => account.phone || "-" }),
-    createTableColumn<Account>({ columnId: "group", renderHeaderCell: () => "所属分组", renderCell: (account) => account.group_name || "未分组" }),
-    createTableColumn<Account>({ columnId: "joinedGroups", renderHeaderCell: () => "已加群数", renderCell: (account) => <span title={account.joined_group_count_error || (account.joined_group_count_synced_at ? `同步时间：${account.joined_group_count_synced_at}` : "账号上线或验证后自动同步")}>{account.joined_group_count_synced_at ? account.joined_group_count ?? 0 : "-"}</span> }),
-    createTableColumn<Account>({ columnId: "status", renderHeaderCell: () => "状态", renderCell: (account) => <span className={`status-chip account-status-${account.status}`}>{formatAccountStatus(account.status)}</span> }),
-    createTableColumn<Account>({ columnId: "proxy", renderHeaderCell: () => "代理", renderCell: (account) => account.proxy_name || account.group_proxy_name || "未配置" }),
-    createTableColumn<Account>({ columnId: "api", renderHeaderCell: () => "API", renderCell: (account) => account.api_profile_name || "-" }),
-    createTableColumn<Account>({ columnId: "actions", renderHeaderCell: () => "操作", renderCell: (account) => <div className="account-row-actions"><button className={account.status === "online" ? "account-online-switch on" : "account-online-switch"} onClick={() => onToggleOnline(account.id, account.status !== "online")} title={account.status === "online" ? "下线" : "上线"} type="button"><span /></button><button className={Boolean(account.message_notifications_enabled) ? "account-action-icon inbox on" : "account-action-icon inbox"} disabled={account.status !== "online"} onClick={() => onToggleMessageNotifications(account.id, !Boolean(account.message_notifications_enabled))} title={account.status !== "online" ? "账号在线后可开启接收消息" : Boolean(account.message_notifications_enabled) ? "关闭接收消息" : "开启接收消息"} type="button"><MessageInboxIcon enabled={Boolean(account.message_notifications_enabled)} /></button><button className="account-action-icon validate" onClick={() => onValidate(account.id)} title="验证" type="button"><ValidateAccountIcon /></button><button className="account-action-icon edit" onClick={() => onEditAccount(account)} title="编辑" type="button"><EditTaskIcon /></button><button className="account-action-icon delete" onClick={() => onDeleteAccount(account.id)} title="删除" type="button"><DeleteTaskIcon /></button></div> }),
+    createTableColumn<Account>({
+      columnId: "select",
+      renderHeaderCell: () => (
+        <input
+          aria-label={t("accounts.selectPage")}
+          checked={allPageSelected}
+          onChange={() => {
+            const next = new Set(selectedAccountIds);
+            if (allPageSelected)
+              pagedAccounts.forEach((account) => next.delete(account.id));
+            else pagedAccounts.forEach((account) => next.add(account.id));
+            onSelectAccounts(next);
+          }}
+          type="checkbox"
+        />
+      ),
+      renderCell: (account) => (
+        <input
+          checked={selectedAccountIds.has(account.id)}
+          onChange={(event) => {
+            const next = new Set(selectedAccountIds);
+            if (event.target.checked) next.add(account.id);
+            else next.delete(account.id);
+            onSelectAccounts(next);
+          }}
+          type="checkbox"
+        />
+      ),
+    }),
+    createTableColumn<Account>({
+      columnId: "id",
+      renderHeaderCell: () => t("accounts.id"),
+      renderCell: (account) => (
+        <span
+          className="account-id-cell"
+          title={t("accounts.accountIdTitle", { id: account.id })}
+        >
+          {account.id}
+        </span>
+      ),
+    }),
+    createTableColumn<Account>({
+      columnId: "phone",
+      renderHeaderCell: () => t("accounts.phone"),
+      renderCell: (account) => account.phone || "-",
+    }),
+    createTableColumn<Account>({
+      columnId: "group",
+      renderHeaderCell: () => t("accounts.group"),
+      renderCell: (account) => account.group_name || t("accounts.ungrouped"),
+    }),
+    createTableColumn<Account>({
+      columnId: "joinedGroups",
+      renderHeaderCell: () => t("accounts.joinedGroups"),
+      renderCell: (account) => (
+        <span
+          title={
+            account.joined_group_count_error ||
+            (account.joined_group_count_synced_at
+              ? t("accounts.joinedGroupsSyncTime", { time: account.joined_group_count_synced_at })
+              : t("accounts.joinedGroupsSyncAfterOnline"))
+          }
+        >
+          {account.joined_group_count_synced_at
+            ? (account.joined_group_count ?? 0)
+            : "-"}
+        </span>
+      ),
+    }),
+    createTableColumn<Account>({
+      columnId: "status",
+      renderHeaderCell: () => t("accounts.status"),
+      renderCell: (account) => (
+        <span className={`status-chip account-status-${account.status}`}>
+          {formatAccountStatus(account.status, t)}
+        </span>
+      ),
+    }),
+    createTableColumn<Account>({
+      columnId: "proxy",
+      renderHeaderCell: () => t("accounts.proxy"),
+      renderCell: (account) =>
+        account.proxy_name ||
+        account.group_proxy_name ||
+        t("accounts.unconfigured"),
+    }),
+    createTableColumn<Account>({
+      columnId: "api",
+      renderHeaderCell: () => "API",
+      renderCell: (account) => account.api_profile_name || "-",
+    }),
+    createTableColumn<Account>({
+      columnId: "actions",
+      renderHeaderCell: () => t("accounts.actions"),
+      renderCell: (account) => (
+        <div className="account-row-actions">
+          <button
+            className={
+              account.status === "online"
+                ? "account-online-switch on"
+                : "account-online-switch"
+            }
+            onClick={() =>
+              onToggleOnline(account.id, account.status !== "online")
+            }
+            title={
+              account.status === "online"
+                ? t("accounts.goOffline")
+                : t("accounts.goOnline")
+            }
+            type="button"
+          >
+            <span />
+          </button>
+          <button
+            className={
+              Boolean(account.message_notifications_enabled)
+                ? "account-action-icon inbox on"
+                : "account-action-icon inbox"
+            }
+            disabled={account.status !== "online"}
+            onClick={() =>
+              onToggleMessageNotifications(
+                account.id,
+                !Boolean(account.message_notifications_enabled),
+              )
+            }
+            title={
+              account.status !== "online"
+                ? t("accounts.inboxAfterOnline")
+                : Boolean(account.message_notifications_enabled)
+                  ? t("accounts.inboxDisable")
+                  : t("accounts.inboxEnable")
+            }
+            type="button"
+          >
+            <MessageInboxIcon
+              enabled={Boolean(account.message_notifications_enabled)}
+            />
+          </button>
+          <button
+            className="account-action-icon delete"
+            onClick={() => onDeleteAccount(account.id)}
+            title={t("accounts.delete")}
+            type="button"
+          >
+            <DeleteTaskIcon />
+          </button>
+        </div>
+      ),
+    }),
   ];
 
   useEffect(() => {
@@ -3496,7 +8926,12 @@ function AccountsView({ accounts, apiProfiles, groups, proxies, selectedAccountI
   }, [selectedGroupId, accountStatusFilter, accountPhoneQuery]);
 
   useEffect(() => {
-    setPage((current) => Math.min(current, Math.max(1, Math.ceil(visibleAccounts.length / pageSize))));
+    setPage((current) =>
+      Math.min(
+        current,
+        Math.max(1, Math.ceil(visibleAccounts.length / pageSize)),
+      ),
+    );
   }, [visibleAccounts.length]);
 
   useEffect(() => {
@@ -3523,14 +8958,15 @@ function AccountsView({ accounts, apiProfiles, groups, proxies, selectedAccountI
     };
   }, [profileDraft.avatarPreviewUrl]);
 
-  const contextAccount = accounts.find((account) => account.id === accountMenu?.id) ?? null;
+  const contextAccount =
+    accounts.find((account) => account.id === accountMenu?.id) ?? null;
   const suppressGroupClickIdRef = useRef<number | null>(null);
 
   function requireOnlineAccount(account: Account | null) {
     setAccountMenu(null);
     if (!account) return null;
     if (account.status !== "online") {
-      onShowFeedback("error", "请先设置账号上线");
+      onShowFeedback("error", t("accounts.requireOnlineFirst"));
       return null;
     }
     return account;
@@ -3546,13 +8982,16 @@ function AccountsView({ accounts, apiProfiles, groups, proxies, selectedAccountI
   }
 
   function selectedOnlineAccounts() {
-    return accounts.filter((account) => selectedAccountIds.has(account.id) && account.status === "online");
+    return accounts.filter(
+      (account) =>
+        selectedAccountIds.has(account.id) && account.status === "online",
+    );
   }
 
   function openBulkTwoStepPasswordDialog() {
     const onlineAccounts = selectedOnlineAccounts();
     if (onlineAccounts.length === 0) {
-      onShowFeedback("error", "请选择至少一个在线账号");
+      onShowFeedback("error", t("appFeedback.selectOnlineAccount"));
       return;
     }
     setBulkTwoStepAccounts(onlineAccounts);
@@ -3563,10 +9002,21 @@ function AccountsView({ accounts, apiProfiles, groups, proxies, selectedAccountI
     setBulkTwoStepOpen(true);
   }
 
+  function openBulkHardenSessionDialog() {
+    const onlineAccounts = selectedOnlineAccounts();
+    if (onlineAccounts.length === 0) {
+      onShowFeedback("error", t("appFeedback.selectOnlineAccount"));
+      return;
+    }
+    setBulkHardenAccounts(onlineAccounts);
+    setBulkHardenProgress(emptyBulkProgress());
+    setBulkHardenOpen(true);
+  }
+
   function openBulkProfileDialog() {
     const onlineAccounts = selectedOnlineAccounts();
     if (onlineAccounts.length === 0) {
-      onShowFeedback("error", "请选择至少一个在线账号");
+      onShowFeedback("error", t("appFeedback.selectOnlineAccount"));
       return;
     }
     setBulkProfileAccounts(onlineAccounts);
@@ -3582,16 +9032,108 @@ function AccountsView({ accounts, apiProfiles, groups, proxies, selectedAccountI
     setDevicesError("");
     setDevicesLoading(true);
     try {
-      const result = await loadJson<{ ok: boolean; items: AccountLoginDevice[]; message?: string }>(`/api/accounts/${onlineAccount.id}/login-devices`);
-      if (!result.ok) throw new Error(result.message || "登录设备读取失败");
+      const result = await loadJson<{
+        ok: boolean;
+        items: AccountLoginDevice[];
+        message?: string;
+      }>(`/api/accounts/${onlineAccount.id}/login-devices`);
+      if (!result.ok) throw new Error(result.message || t("appFeedback.loginDevicesLoadFailed"));
       setLoginDevices(result.items || []);
-      onShowFeedback("success", result.message || "登录设备已加载");
+      onShowFeedback("success", result.message || t("appFeedback.loginDevicesLoaded"));
     } catch (exc) {
-      const text = exc instanceof Error ? exc.message : "登录设备读取失败";
+      const text = exc instanceof Error ? exc.message : t("appFeedback.loginDevicesLoadFailed");
       setDevicesError(text);
       onShowFeedback("error", text);
     } finally {
       setDevicesLoading(false);
+    }
+  }
+
+  async function hardenSingleAccountSession(account: Account | null) {
+    const onlineAccount = requireOnlineAccount(account);
+    if (!onlineAccount) return;
+    try {
+      const result = await requestJson<{ ok: boolean; terminated?: number; message?: string }>(
+        `/api/accounts/${onlineAccount.id}/harden-session`,
+        { method: "POST", body: "{}" },
+      );
+      if (!result.ok) throw new Error(result.message || t("appFeedback.sessionHardenFailed"));
+      onShowFeedback(
+        "success",
+        result.message || t("appFeedback.sessionHardenDone", { count: result.terminated ?? 0 }),
+      );
+    } catch (exc) {
+      onShowFeedback(
+        "error",
+        exc instanceof Error ? exc.message : t("appFeedback.sessionHardenFailed"),
+      );
+    }
+  }
+
+  async function openGroupAssetsDialog(account: Account) {
+    setGroupAssetsAccount(account);
+    setGroupAssets([]);
+    setGroupAssetsError("");
+    setGroupAssetsLoading(true);
+    try {
+      const result = await loadJson<{ ok: boolean; items: typeof groupAssets; message?: string }>(
+        `/api/accounts/${account.id}/joined-groups`
+      );
+      if (!result.ok) throw new Error(result.message || t("accounts.groupAssetsLoadFailed"));
+      setGroupAssets(result.items || []);
+    } catch (exc) {
+      setGroupAssetsError(exc instanceof Error ? exc.message : t("accounts.groupAssetsLoadFailed"));
+    } finally {
+      setGroupAssetsLoading(false);
+    }
+  }
+
+  async function syncGroupAssets(account: Account) {
+    setGroupAssetsSyncing(true);
+    try {
+      const result = await requestJson<{ ok: boolean; joined_group_count?: number; message?: string }>(
+        `/api/accounts/${account.id}/sync-joined-groups`,
+        { method: "POST", body: "{}" }
+      );
+      if (!result.ok) throw new Error(result.message || t("accounts.groupAssetsSyncFailed"));
+      onShowFeedback("success", t("accounts.groupAssetsSynced", { count: result.joined_group_count ?? 0 }));
+      await openGroupAssetsDialog(account);
+      void onRefreshAccounts();
+    } catch (exc) {
+      const text = exc instanceof Error ? exc.message : t("accounts.groupAssetsSyncFailed");
+      setGroupAssetsError(text);
+      onShowFeedback("error", text);
+    } finally {
+      setGroupAssetsSyncing(false);
+    }
+  }
+
+  async function syncAllGroupAssets() {
+    setAllGroupAssetsSyncing(true);
+    try {
+      const result = await requestJson<{
+        ok: boolean;
+        success_count?: number;
+        failed_count?: number;
+        message?: string;
+      }>("/api/accounts/sync-all-joined-groups", { method: "POST", body: "{}" });
+      if (!result.ok) throw new Error(result.message || t("accounts.groupAssetsSyncFailed"));
+      onShowFeedback(
+        "success",
+        result.message ||
+          t("accounts.groupAssetsAllSynced", {
+            success: result.success_count ?? 0,
+            failed: result.failed_count ?? 0,
+          }),
+      );
+      void onRefreshAccounts();
+    } catch (exc) {
+      onShowFeedback(
+        "error",
+        exc instanceof Error ? exc.message : t("accounts.groupAssetsSyncFailed"),
+      );
+    } finally {
+      setAllGroupAssetsSyncing(false);
     }
   }
 
@@ -3610,12 +9152,21 @@ function AccountsView({ accounts, apiProfiles, groups, proxies, selectedAccountI
     setProfileLoading(true);
     setProfileAccount(onlineAccount);
     try {
-      const result = await loadJson<{ ok: boolean; profile?: AccountProfile; message?: string }>(`/api/accounts/${onlineAccount.id}/profile`);
-      if (!result.ok || !result.profile) throw new Error(result.message || "账号资料读取失败");
-      setProfileDraft({ ...EMPTY_ACCOUNT_PROFILE_DRAFT, ...result.profile, avatarPreviewUrl: result.profile.avatar_url || "" });
-      onShowFeedback("success", result.message || "账号资料已加载");
+      const result = await loadJson<{
+        ok: boolean;
+        profile?: AccountProfile;
+        message?: string;
+      }>(`/api/accounts/${onlineAccount.id}/profile`);
+      if (!result.ok || !result.profile)
+        throw new Error(result.message || t("appFeedback.profileReadFailed"));
+      setProfileDraft({
+        ...EMPTY_ACCOUNT_PROFILE_DRAFT,
+        ...result.profile,
+        avatarPreviewUrl: result.profile.avatar_url || "",
+      });
+      onShowFeedback("success", result.message || t("appFeedback.accountProfileLoaded"));
     } catch (exc) {
-      const text = exc instanceof Error ? exc.message : "账号资料读取失败";
+      const text = exc instanceof Error ? exc.message : t("appFeedback.profileReadFailed");
       setProfileError(text);
       onShowFeedback("error", text);
     } finally {
@@ -3640,21 +9191,33 @@ function AccountsView({ accounts, apiProfiles, groups, proxies, selectedAccountI
       setProfileError("");
       setProfileDraft((current) => {
         revokeObjectUrl(current.avatarPreviewUrl);
-        return { ...current, avatarFile: null, avatarDataUrl: "", avatarPreviewUrl: current.avatar_url || "" };
+        return {
+          ...current,
+          avatarFile: null,
+          avatarDataUrl: "",
+          avatarPreviewUrl: current.avatar_url || "",
+        };
       });
       return;
     }
     setProfileAvatarProcessing(true);
-    setProfileError("正在裁剪并压缩头像...");
+    setProfileError(t("appFeedback.avatarProcessing"));
     try {
       const processed = await processAvatarFile(file);
       setProfileDraft((current) => {
         revokeObjectUrl(current.avatarPreviewUrl);
-        return { ...current, avatarFile: processed.file, avatarDataUrl: processed.dataUrl, avatarPreviewUrl: processed.dataUrl };
+        return {
+          ...current,
+          avatarFile: processed.file,
+          avatarDataUrl: processed.dataUrl,
+          avatarPreviewUrl: processed.dataUrl,
+        };
       });
-      setProfileError(`头像已处理为 ${AVATAR_UPLOAD_SIZE}×${AVATAR_UPLOAD_SIZE} JPEG，上传时不会使用原图。`);
+      setProfileError(
+        t("appFeedback.avatarProcessed", { size: AVATAR_UPLOAD_SIZE }),
+      );
     } catch (exc) {
-      const text = exc instanceof Error ? exc.message : "头像处理失败";
+      const text = exc instanceof Error ? exc.message : t("appFeedback.avatarProcessFailed");
       setProfileError(text);
       onShowFeedback("error", text);
     } finally {
@@ -3665,20 +9228,35 @@ function AccountsView({ accounts, apiProfiles, groups, proxies, selectedAccountI
   async function saveAccountProfile() {
     if (!profileAccount) return;
     if (!profileDraft.full_name.trim()) {
-      setProfileError("姓名不能为空");
+      setProfileError(t("appFeedback.profileNameRequired"));
       return;
     }
     setProfileSaving(true);
     setProfileError("");
     try {
-      const avatarBase64 = profileDraft.avatarFile ? profileDraft.avatarDataUrl || await fileToDataUrl(profileDraft.avatarFile) : "";
-      const result = await requestJson<{ ok: boolean; profile?: AccountProfile; message?: string }>(`/api/accounts/${profileAccount.id}/profile`, { method: "PUT", body: JSON.stringify({ full_name: profileDraft.full_name, username: profileDraft.username, bio: profileDraft.bio, avatar_base64: avatarBase64 }) });
-      if (!result.ok) throw new Error(result.message || "账号资料更新失败");
+      const avatarBase64 = profileDraft.avatarFile
+        ? profileDraft.avatarDataUrl ||
+          (await fileToDataUrl(profileDraft.avatarFile))
+        : "";
+      const result = await requestJson<{
+        ok: boolean;
+        profile?: AccountProfile;
+        message?: string;
+      }>(`/api/accounts/${profileAccount.id}/profile`, {
+        method: "PUT",
+        body: JSON.stringify({
+          full_name: profileDraft.full_name,
+          username: profileDraft.username,
+          bio: profileDraft.bio,
+          avatar_base64: avatarBase64,
+        }),
+      });
+      if (!result.ok) throw new Error(result.message || t("appFeedback.accountProfileUpdateFailed"));
       await onRefreshAccounts();
-      onShowFeedback("success", result.message || "账号资料已更新");
+      onShowFeedback("success", result.message || t("appFeedback.accountProfileUpdated"));
       closeAccountProfileDialog();
     } catch (exc) {
-      const text = exc instanceof Error ? exc.message : "账号资料更新失败";
+      const text = exc instanceof Error ? exc.message : t("appFeedback.accountProfileUpdateFailed");
       setProfileError(text);
       onShowFeedback("error", text);
     } finally {
@@ -3697,13 +9275,27 @@ function AccountsView({ accounts, apiProfiles, groups, proxies, selectedAccountI
     if (!directory.trim()) return;
     setBulkProfileImageLoading(true);
     try {
-      const result = await requestJson<{ ok: boolean; items: LocalImageItem[]; total: number; message?: string }>("/api/local-images/list", { method: "POST", body: JSON.stringify({ directory }) });
-      if (!result.ok) throw new Error(result.message || "头像目录读取失败");
+      const result = await requestJson<{
+        ok: boolean;
+        items: LocalImageItem[];
+        total: number;
+        message?: string;
+      }>("/api/local-images/list", {
+        method: "POST",
+        body: JSON.stringify({ directory }),
+      });
+      if (!result.ok) throw new Error(result.message || t("appFeedback.avatarDirectoryReadFailed"));
       setBulkProfileImages(result.items || []);
-      onShowFeedback("success", result.message || `已读取 ${result.total} 张头像图片`);
+      onShowFeedback(
+        "success",
+        result.message || t("appFeedback.avatarImagesRead", { count: result.total }),
+      );
     } catch (exc) {
       setBulkProfileImages([]);
-      onShowFeedback("error", exc instanceof Error ? exc.message : "头像目录读取失败");
+      onShowFeedback(
+        "error",
+        exc instanceof Error ? exc.message : t("appFeedback.avatarDirectoryReadFailed"),
+      );
     } finally {
       setBulkProfileImageLoading(false);
     }
@@ -3711,88 +9303,277 @@ function AccountsView({ accounts, apiProfiles, groups, proxies, selectedAccountI
 
   async function runBulkTwoStepPassword() {
     if (!bulkTwoStepPassword.trim()) {
-      onShowFeedback("error", "请输入二级密码");
+      onShowFeedback("error", t("appFeedback.enterTwoStepPassword"));
       return;
     }
     if (bulkTwoStepPassword !== bulkTwoStepConfirm) {
-      onShowFeedback("error", "两次输入的二级密码不一致");
+      onShowFeedback("error", t("appFeedback.twoStepPasswordMismatch"));
       return;
     }
-    const targetAccounts = bulkTwoStepAccounts.filter((account) => account.status === "online");
+    const targetAccounts = bulkTwoStepAccounts.filter(
+      (account) => account.status === "online",
+    );
     if (targetAccounts.length === 0) {
-      onShowFeedback("error", "请选择至少一个在线账号");
+      onShowFeedback("error", t("appFeedback.selectOnlineAccount"));
       return;
     }
-    setBulkTwoStepProgress({ running: true, total: targetAccounts.length, done: 0, success: 0, failed: 0, current: "", message: "正在批量设置二级密码...", errors: [] });
+    setBulkTwoStepProgress({
+      running: true,
+      total: targetAccounts.length,
+      done: 0,
+      success: 0,
+      failed: 0,
+      current: "",
+      message: t("appFeedback.bulkTwoStepSetting"),
+      errors: [],
+    });
     for (const account of targetAccounts) {
-      setBulkTwoStepProgress((current) => ({ ...current, current: accountLabel(account), message: `正在设置 ${accountLabel(account)}` }));
+      setBulkTwoStepProgress((current) => ({
+        ...current,
+        current: accountLabel(account, t),
+        message: t("appFeedback.settingAccount", {
+          account: accountLabel(account, t),
+        }),
+      }));
       try {
-        const result = await requestJson<{ ok: boolean; message?: string }>(`/api/accounts/${account.id}/two-step-password`, { method: "POST", body: JSON.stringify({ password: bulkTwoStepPassword, current_password: bulkTwoStepCurrentPassword }) });
-        if (!result.ok) throw new Error(result.message || "设置失败");
-        setBulkTwoStepProgress((current) => ({ ...current, done: current.done + 1, success: current.success + 1 }));
+        const result = await requestJson<{ ok: boolean; message?: string }>(
+          `/api/accounts/${account.id}/two-step-password`,
+          {
+            method: "POST",
+            body: JSON.stringify({
+              password: bulkTwoStepPassword,
+              current_password: bulkTwoStepCurrentPassword,
+            }),
+          },
+        );
+        if (!result.ok)
+          throw new Error(result.message || t("appFeedback.settingFailed"));
+        setBulkTwoStepProgress((current) => ({
+          ...current,
+          done: current.done + 1,
+          success: current.success + 1,
+        }));
       } catch (exc) {
-        const text = `${accountLabel(account)}：${exc instanceof Error ? exc.message : "设置失败"}`;
-        setBulkTwoStepProgress((current) => ({ ...current, done: current.done + 1, failed: current.failed + 1, errors: [text, ...current.errors].slice(0, 8) }));
+        const text = t("appFeedback.accountError", {
+          account: accountLabel(account, t),
+          error:
+            exc instanceof Error ? exc.message : t("appFeedback.settingFailed"),
+        });
+        setBulkTwoStepProgress((current) => ({
+          ...current,
+          done: current.done + 1,
+          failed: current.failed + 1,
+          errors: [text, ...current.errors].slice(0, 8),
+        }));
       }
     }
-    setBulkTwoStepProgress((current) => ({ ...current, running: false, current: "", message: `批量设置完成：成功 ${current.success}，失败 ${current.failed}` }));
+    setBulkTwoStepProgress((current) => ({
+      ...current,
+      running: false,
+      current: "",
+      message: t("appFeedback.bulkSettingDone", {
+        success: current.success,
+        failed: current.failed,
+      }),
+    }));
+    await onRefreshAccounts();
+  }
+
+  async function runBulkHardenSession() {
+    const targetAccounts = bulkHardenAccounts.filter((account) => account.status === "online");
+    if (targetAccounts.length === 0) {
+      onShowFeedback("error", t("appFeedback.selectOnlineAccount"));
+      return;
+    }
+    setBulkHardenProgress({
+      running: true,
+      total: targetAccounts.length,
+      done: 0,
+      success: 0,
+      failed: 0,
+      current: "",
+      message: t("appFeedback.bulkSessionHardening"),
+      errors: [],
+    });
+    for (const account of targetAccounts) {
+      setBulkHardenProgress((current) => ({
+        ...current,
+        current: accountLabel(account, t),
+        message: t("appFeedback.hardeningAccount", { account: accountLabel(account, t) }),
+      }));
+      try {
+        const result = await requestJson<{ ok: boolean; terminated?: number; message?: string }>(
+          `/api/accounts/${account.id}/harden-session`,
+          { method: "POST", body: "{}" },
+        );
+        if (!result.ok) throw new Error(result.message || t("appFeedback.sessionHardenFailed"));
+        setBulkHardenProgress((current) => ({
+          ...current,
+          done: current.done + 1,
+          success: current.success + 1,
+        }));
+      } catch (exc) {
+        const text = t("appFeedback.accountError", {
+          account: accountLabel(account, t),
+          error: exc instanceof Error ? exc.message : t("appFeedback.sessionHardenFailed"),
+        });
+        setBulkHardenProgress((current) => ({
+          ...current,
+          done: current.done + 1,
+          failed: current.failed + 1,
+          errors: [text, ...current.errors].slice(0, 8),
+        }));
+      }
+    }
+    setBulkHardenProgress((current) => ({
+      ...current,
+      running: false,
+      current: "",
+      message: t("appFeedback.bulkSessionHardenDone", { success: current.success, failed: current.failed }),
+    }));
     await onRefreshAccounts();
   }
 
   async function runBulkProfileUpdate() {
-    const targetAccounts = bulkProfileAccounts.filter((account) => account.status === "online");
+    const targetAccounts = bulkProfileAccounts.filter(
+      (account) => account.status === "online",
+    );
     if (targetAccounts.length === 0) {
-      onShowFeedback("error", "请选择至少一个在线账号");
+      onShowFeedback("error", t("appFeedback.selectOnlineAccount"));
       return;
     }
-    const shouldUpdateAvatar = bulkProfileDirectory.trim() && bulkProfileImages.length > 0;
-    const prefixLength = Math.max(1, Math.min(12, Number(bulkProfilePrefixLength) || 4));
+    const shouldUpdateAvatar =
+      bulkProfileDirectory.trim() && bulkProfileImages.length > 0;
+    const prefixLength = Math.max(
+      1,
+      Math.min(12, Number(bulkProfilePrefixLength) || 4),
+    );
     const sequenceStart = Math.max(0, Number(bulkProfileSequenceStart) || 1);
-    const randomDigitLength = Math.max(1, Math.min(12, Number(bulkProfileRandomDigitLength) || 6));
-    setBulkProfileProgress({ running: true, total: targetAccounts.length, done: 0, success: 0, failed: 0, current: "", message: "正在批量设置资料...", errors: [] });
+    const randomDigitLength = Math.max(
+      1,
+      Math.min(12, Number(bulkProfileRandomDigitLength) || 6),
+    );
+    setBulkProfileProgress({
+      running: true,
+      total: targetAccounts.length,
+      done: 0,
+      success: 0,
+      failed: 0,
+      current: "",
+      message: t("appFeedback.bulkProfileSetting"),
+      errors: [],
+    });
     for (let index = 0; index < targetAccounts.length; index += 1) {
       const account = targetAccounts[index];
-      setBulkProfileProgress((current) => ({ ...current, current: accountLabel(account), message: `正在设置 ${accountLabel(account)}` }));
+      setBulkProfileProgress((current) => ({
+        ...current,
+        current: accountLabel(account, t),
+        message: t("appFeedback.settingAccount", { account: accountLabel(account, t) }),
+      }));
       try {
-        const profileResult = await loadJson<{ ok: boolean; profile?: AccountProfile; message?: string }>(`/api/accounts/${account.id}/profile`);
-        if (!profileResult.ok || !profileResult.profile) throw new Error(profileResult.message || "账号资料读取失败");
-        const image = shouldUpdateAvatar ? bulkProfileImages[index % bulkProfileImages.length] : null;
-        const avatarBase64 = image ? (await processAvatarFile(dataUrlToFile(image.data_url, image.name))).dataUrl : "";
-        const username = buildBulkUsername(account, profileResult.profile, bulkProfileRule, prefixLength, sequenceStart, randomDigitLength, index);
-        const fullName = profileResult.profile.full_name.trim() || account.display_name || account.phone || `Account ${account.id}`;
-        const result = await requestJson<{ ok: boolean; profile?: AccountProfile; message?: string }>(`/api/accounts/${account.id}/profile`, { method: "PUT", body: JSON.stringify({ full_name: fullName, username, bio: profileResult.profile.bio || "", avatar_base64: avatarBase64 }) });
-        if (!result.ok) throw new Error(result.message || "资料设置失败");
-        setBulkProfileProgress((current) => ({ ...current, done: current.done + 1, success: current.success + 1 }));
+        const profileResult = await loadJson<{
+          ok: boolean;
+          profile?: AccountProfile;
+          message?: string;
+        }>(`/api/accounts/${account.id}/profile`);
+        if (!profileResult.ok || !profileResult.profile)
+          throw new Error(profileResult.message || t("appFeedback.profileReadFailed"));
+        const image = shouldUpdateAvatar
+          ? bulkProfileImages[index % bulkProfileImages.length]
+          : null;
+        const avatarBase64 = image
+          ? (await processAvatarFile(dataUrlToFile(image.data_url, image.name)))
+              .dataUrl
+          : "";
+        const username = buildBulkUsername(
+          account,
+          profileResult.profile,
+          bulkProfileRule,
+          prefixLength,
+          sequenceStart,
+          randomDigitLength,
+          index,
+        );
+        const fullName =
+          profileResult.profile.full_name.trim() ||
+          account.display_name ||
+          account.phone ||
+          `Account ${account.id}`;
+        const result = await requestJson<{
+          ok: boolean;
+          profile?: AccountProfile;
+          message?: string;
+        }>(`/api/accounts/${account.id}/profile`, {
+          method: "PUT",
+          body: JSON.stringify({
+            full_name: fullName,
+            username,
+            bio: profileResult.profile.bio || "",
+            avatar_base64: avatarBase64,
+          }),
+        });
+        if (!result.ok) throw new Error(result.message || t("appFeedback.profileSetFailed"));
+        setBulkProfileProgress((current) => ({
+          ...current,
+          done: current.done + 1,
+          success: current.success + 1,
+        }));
       } catch (exc) {
-        const text = `${accountLabel(account)}：${exc instanceof Error ? exc.message : "资料设置失败"}`;
-        setBulkProfileProgress((current) => ({ ...current, done: current.done + 1, failed: current.failed + 1, errors: [text, ...current.errors].slice(0, 8) }));
+        const text = t("appFeedback.accountError", { account: accountLabel(account, t), error: exc instanceof Error ? exc.message : t("appFeedback.profileSetFailed") });
+        setBulkProfileProgress((current) => ({
+          ...current,
+          done: current.done + 1,
+          failed: current.failed + 1,
+          errors: [text, ...current.errors].slice(0, 8),
+        }));
       }
     }
-    setBulkProfileProgress((current) => ({ ...current, running: false, current: "", message: `批量设置完成：成功 ${current.success}，失败 ${current.failed}` }));
+    setBulkProfileProgress((current) => ({
+      ...current,
+      running: false,
+      current: "",
+      message: t("appFeedback.bulkSettingDone", { success: current.success, failed: current.failed }),
+    }));
     await onRefreshAccounts();
   }
 
   async function confirmTwoStepPassword() {
     if (!twoStepPassword.trim()) {
-      onShowFeedback("error", "请输入二级密码");
+      onShowFeedback("error", t("appFeedback.enterTwoStepPassword"));
       return;
     }
     if (twoStepPassword !== twoStepConfirm) {
-      onShowFeedback("error", "两次输入的二级密码不一致");
+      onShowFeedback("error", t("appFeedback.twoStepPasswordMismatch"));
       return;
     }
     if (!twoStepAccount) return;
     setTwoStepSaving(true);
     try {
-      const result = await requestJson<{ ok: boolean; message?: string }>(`/api/accounts/${twoStepAccount.id}/two-step-password`, { method: "POST", body: JSON.stringify({ password: twoStepPassword, current_password: twoStepCurrentPassword }) });
-      if (!result.ok) throw new Error(result.message || "二级密码设置失败");
+      const result = await requestJson<{ ok: boolean; message?: string }>(
+        `/api/accounts/${twoStepAccount.id}/two-step-password`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            password: twoStepPassword,
+            current_password: twoStepCurrentPassword,
+          }),
+        },
+      );
+      if (!result.ok)
+        throw new Error(result.message || t("appFeedback.twoStepSetFailed"));
       setTwoStepAccount(null);
       setTwoStepPassword("");
       setTwoStepConfirm("");
       setTwoStepCurrentPassword("");
-      onShowFeedback("success", result.message || "二级密码已设置");
+      onShowFeedback(
+        "success",
+        result.message || t("appFeedback.twoStepSetDone"),
+      );
     } catch (exc) {
-      onShowFeedback("error", exc instanceof Error ? exc.message : "二级密码设置失败");
+      onShowFeedback(
+        "error",
+        exc instanceof Error ? exc.message : t("appFeedback.twoStepSetFailed"),
+      );
     } finally {
       setTwoStepSaving(false);
     }
@@ -3800,13 +9581,18 @@ function AccountsView({ accounts, apiProfiles, groups, proxies, selectedAccountI
 
   function resolveGroupIdFromPoint(clientX: number, clientY: number) {
     const element = document.elementFromPoint(clientX, clientY);
-    const groupCard = element instanceof HTMLElement ? element.closest<HTMLElement>("[data-account-group-id]") : null;
+    const groupCard =
+      element instanceof HTMLElement
+        ? element.closest<HTMLElement>("[data-account-group-id]")
+        : null;
     const rawGroupId = groupCard?.dataset.accountGroupId ?? "";
     const groupId = Number(rawGroupId);
     return Number.isFinite(groupId) && groupId > 0 ? groupId : null;
   }
 
-  function handleSelectedAccountsPointerDown(event: React.PointerEvent<HTMLDivElement>) {
+  function handleSelectedAccountsPointerDown(
+    event: React.PointerEvent<HTMLDivElement>,
+  ) {
     if (selectedCount === 0 || event.button !== 0) return;
     event.preventDefault();
     setDraggingSelectedAccounts(true);
@@ -3842,7 +9628,8 @@ function AccountsView({ accounts, apiProfiles, groups, proxies, selectedAccountI
       if (!groupId) return;
       suppressGroupClickIdRef.current = groupId;
       window.setTimeout(() => {
-        if (suppressGroupClickIdRef.current === groupId) suppressGroupClickIdRef.current = null;
+        if (suppressGroupClickIdRef.current === groupId)
+          suppressGroupClickIdRef.current = null;
       }, 0);
       void onBulkMoveToGroup(groupId);
     }
@@ -3870,8 +9657,18 @@ function AccountsView({ accounts, apiProfiles, groups, proxies, selectedAccountI
   }, [draggingSelectedAccounts, onBulkMoveToGroup]);
 
   function openAccountContextMenu(event: React.MouseEvent, account: Account) {
-    const rect = accountTableRef.current?.getBoundingClientRect();
-    setAccountMenu({ id: account.id, x: event.clientX - (rect?.left ?? 0), y: event.clientY - (rect?.top ?? 0) });
+    const menuHeight = 7 * 37 + 12;
+    const menuWidth = 154 + 14;
+    const margin = 8;
+    const leftLimit = Math.max(margin, window.innerWidth - menuWidth - margin);
+    const topLimit = Math.max(margin, window.innerHeight - menuHeight - margin);
+    const opensDownward = window.innerHeight - event.clientY >= menuHeight + margin;
+    const preferredTop = opensDownward ? event.clientY : event.clientY - menuHeight;
+    setAccountMenu({
+      id: account.id,
+      x: Math.max(margin, Math.min(event.clientX, leftLimit)),
+      y: Math.max(margin, Math.min(preferredTop, topLimit)),
+    });
   }
 
   function handleAccountFilterSubmit(event: React.FormEvent<HTMLFormElement>) {
@@ -3884,13 +9681,19 @@ function AccountsView({ accounts, apiProfiles, groups, proxies, selectedAccountI
     return (
       <Menu>
         <MenuTrigger disableButtonEnhancement>
-          <Button appearance="primary">新增账号 ▾</Button>
+          <Button appearance="primary">{t("accounts.addAccount")} ▾</Button>
         </MenuTrigger>
         <MenuPopover>
           <MenuList>
-            <MenuItem onClick={onLoginAddAccount}>收验证码添加</MenuItem>
-            <MenuItem onClick={onAddAccount}>Session 添加</MenuItem>
-            <MenuItem onClick={onImportSessions}>批量导入Session</MenuItem>
+            <MenuItem onClick={onLoginAddAccount}>
+              {t("accounts.loginAdd")}
+            </MenuItem>
+            <MenuItem onClick={onAddAccount}>
+              {t("accounts.sessionAdd")}
+            </MenuItem>
+            <MenuItem onClick={onImportSessions}>
+              {t("accounts.importSessions")}
+            </MenuItem>
           </MenuList>
         </MenuPopover>
       </Menu>
@@ -3901,18 +9704,39 @@ function AccountsView({ accounts, apiProfiles, groups, proxies, selectedAccountI
     return (
       <Menu>
         <MenuTrigger disableButtonEnhancement>
-          <Button disabled={selectedCount === 0}>批量操作...</Button>
+          <Button disabled={selectedCount === 0}>
+            {t("accounts.bulkActions")}
+          </Button>
         </MenuTrigger>
         <MenuPopover>
           <MenuList>
-            <MenuItem onClick={onBulkDelete}>批量删除</MenuItem>
-            <MenuItem onClick={() => onBulkAssignProxy("manual")}>智能分配手工代理</MenuItem>
-            <MenuItem onClick={() => onBulkAssignProxy("subscription")}>智能分配机场订阅代理</MenuItem>
-            <MenuItem onClick={onBulkOnline}>批量上线</MenuItem>
-            <MenuItem onClick={onBulkOffline}>批量下线</MenuItem>
-            <MenuItem onClick={onBulkValidate}>批量验证</MenuItem>
-            <MenuItem onClick={openBulkTwoStepPasswordDialog}>批量设置二级密码</MenuItem>
-            <MenuItem onClick={openBulkProfileDialog}>批量设置资料</MenuItem>
+            <MenuItem onClick={onBulkDelete}>
+              {t("accounts.batchDelete")}
+            </MenuItem>
+            <MenuItem onClick={() => onBulkAssignProxy("manual")}>
+              {t("accounts.assignManualProxy")}
+            </MenuItem>
+            <MenuItem onClick={() => onBulkAssignProxy("subscription")}>
+              {t("accounts.assignSubscriptionProxy")}
+            </MenuItem>
+            <MenuItem onClick={onBulkOnline}>
+              {t("accounts.batchOnline")}
+            </MenuItem>
+            <MenuItem onClick={onBulkOffline}>
+              {t("accounts.batchOffline")}
+            </MenuItem>
+            <MenuItem onClick={onBulkValidate}>
+              {t("accounts.batchValidate")}
+            </MenuItem>
+            <MenuItem onClick={openBulkTwoStepPasswordDialog}>
+              {t("accounts.batchTwoStep")}
+            </MenuItem>
+            <MenuItem onClick={openBulkHardenSessionDialog}>
+              {t("accounts.batchHardenSession")}
+            </MenuItem>
+            <MenuItem onClick={openBulkProfileDialog}>
+              {t("accounts.batchProfile")}
+            </MenuItem>
           </MenuList>
         </MenuPopover>
       </Menu>
@@ -3922,185 +9746,2022 @@ function AccountsView({ accounts, apiProfiles, groups, proxies, selectedAccountI
   return (
     <div className="old-two-pane accounts-layout">
       <section className="panel side-panel">
-        <div className="panel-title-row"><div><h2>分组列表</h2><p>共 {groups.length} 个分组</p></div><Button appearance="primary" onClick={onAddGroup}>新增分组</Button></div>
-        {selectedCount > 0 && <div className={draggingSelectedAccounts ? "account-bulk-drag-chip dragging" : "account-bulk-drag-chip"} onPointerDown={handleSelectedAccountsPointerDown}>已勾选 {selectedCount} 个账号，拖到分组卡可批量改组</div>}
-        <div className="group-list">{groups.map((group) => <AccountGroupCard count={group.account_count} description={group.description} dragActive={dragOverGroupId === group.id} groupId={group.id} key={group.id} name={group.name} onClick={() => handleGroupClick(group.id)} onDelete={(event) => { event.stopPropagation(); onDeleteGroup(group.id); }} onEdit={(event) => { event.stopPropagation(); onEditGroup(group); }} proxyName={group.proxy_name} apiName={group.api_profile_name} riskPolicy={group.risk_policy} selected={selectedGroupId === group.id} />)}</div>
+        <div className="panel-title-row">
+          <div>
+            <h2>{t("accounts.groupList")}</h2>
+            <p>{t("accounts.groupCount", { count: groups.length })}</p>
+          </div>
+          <Button appearance="primary" onClick={onAddGroup}>
+            {t("accounts.addGroup")}
+          </Button>
+        </div>
+        {selectedCount > 0 && (
+          <div
+            className={
+              draggingSelectedAccounts
+                ? "account-bulk-drag-chip dragging"
+                : "account-bulk-drag-chip"
+            }
+            onPointerDown={handleSelectedAccountsPointerDown}
+          >
+            <span>{t("accounts.selectedDragHint", { count: selectedCount })}</span>
+            <button
+              aria-label={t("accounts.clearSelectedAccounts")}
+              className="account-bulk-drag-clear"
+              onClick={(event) => {
+                event.stopPropagation();
+                onSelectAccounts(new Set());
+              }}
+              onPointerDown={(event) => event.stopPropagation()}
+              title={t("accounts.clearSelectedAccounts")}
+              type="button"
+            >
+              ×
+            </button>
+          </div>
+        )}
+        <div className="group-list">
+          {groups.map((group) => (
+            <AccountGroupCard
+              count={group.account_count}
+              description={group.description}
+              dragActive={dragOverGroupId === group.id}
+              groupId={group.id}
+              key={group.id}
+              name={group.name}
+              onClick={() => handleGroupClick(group.id)}
+              onDelete={(event) => {
+                event.stopPropagation();
+                onDeleteGroup(group.id);
+              }}
+              onEdit={(event) => {
+                event.stopPropagation();
+                onEditGroup(group);
+              }}
+              proxyName={group.proxy_name}
+              apiName={group.api_profile_name}
+              riskPolicy={group.risk_policy}
+              selected={selectedGroupId === group.id}
+            />
+          ))}
+        </div>
       </section>
       <section className="panel table-panel" ref={accountTableRef}>
-        <div className="table-toolbar"><div><h2>账号列表</h2><p>{loading ? "正在加载..." : `当前列表，共 ${visibleAccounts.length} 个`}</p></div><form className="account-toolbar-filter" onSubmit={handleAccountFilterSubmit}><select aria-label="状态筛选" value={accountStatusDraft} onChange={(event) => setAccountStatusDraft(event.target.value)}><option value="all">全部状态</option><option value="online">在线</option><option value="offline">离线</option><option value="validating">验证中</option><option value="connecting">连接中</option><option value="missing_api_config">缺API配置</option><option value="missing_proxy_config">缺代理配置</option><option value="missing_session">缺Session</option><option value="session_revoked">Session作废</option><option value="unauthorized">未授权</option><option value="exception">异常</option></select><Input className="account-toolbar-phone-input" placeholder="手机号搜索" value={accountPhoneDraft} onChange={(_, data) => setAccountPhoneDraft(data.value)} /><Button type="submit">搜索</Button></form><div className="hero-actions">{renderBulkActionsMenu()}{renderAddAccountMenu()}</div></div>
+        <div className="table-toolbar">
+          <div>
+            <h2>{t("accounts.accountList")}</h2>
+            <p>
+              {loading
+                ? t("accounts.loading")
+                : t("accounts.currentList", { count: visibleAccounts.length })}
+            </p>
+          </div>
+          <form
+            className="account-toolbar-filter"
+            onSubmit={handleAccountFilterSubmit}
+          >
+            <select
+              aria-label={t("accounts.status")}
+              value={accountStatusDraft}
+              onChange={(event) => setAccountStatusDraft(event.target.value)}
+            >
+              <option value="all">{t("accounts.allStatus")}</option>
+              {ACCOUNT_STATUS_FILTER_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {t(option.labelKey)}
+                </option>
+              ))}
+            </select>
+            <Input
+              className="account-toolbar-phone-input"
+              placeholder={t("accounts.phoneSearch")}
+              value={accountPhoneDraft}
+              onChange={(_, data) => setAccountPhoneDraft(data.value)}
+            />
+            <Button type="submit">{t("accounts.search")}</Button>
+          </form>
+          <div className="hero-actions">
+            <Button disabled={allGroupAssetsSyncing} onClick={() => void syncAllGroupAssets()}>
+              {allGroupAssetsSyncing ? t("accounts.syncing") : t("accounts.syncAllGroupAssets")}
+            </Button>
+            {renderBulkActionsMenu()}
+            {renderAddAccountMenu()}
+          </div>
+        </div>
         {message && <strong className="success-text">{message}</strong>}
         {error && <strong className="error-text">{error}</strong>}
-        <ResponsiveGrid items={pagedAccounts} columns={columns} getRowId={(account) => account.id} onRowContextMenu={openAccountContextMenu} emptyText="暂无账号记录，点击账号列表中的“新增账号”创建第一条。" />
-        <div className="account-pagination"><span>每页 12 条 · 第 {currentPage} / {totalPages} 页</span><div><Button disabled={currentPage <= 1} onClick={() => setPage((current) => Math.max(1, current - 1))}>上一页</Button><Button disabled={currentPage >= totalPages} onClick={() => setPage((current) => Math.min(totalPages, current + 1))}>下一页</Button></div></div>
-        {accountMenu ? <div className="conversation-context-menu account-context-menu" style={{ left: accountMenu.x, top: accountMenu.y }} onClick={(event) => event.stopPropagation()} role="menu"><button onClick={() => openTwoStepPasswordDialog(contextAccount)} role="menuitem" type="button">设置二级密码</button><button onClick={() => void openLoginDevicesDialog(contextAccount)} role="menuitem" type="button">查看登录设备</button><button onClick={() => void openAccountProfileDialog(contextAccount)} role="menuitem" type="button">修改资料</button></div> : null}
+        <ResponsiveGrid
+          items={pagedAccounts}
+          columns={columns}
+          getRowId={(account) => account.id}
+          onRowContextMenu={openAccountContextMenu}
+          emptyText={t("accounts.noAccounts")}
+        />
+        <div className="account-pagination">
+          <span>
+            {t("accounts.pagination", { page: currentPage, total: totalPages })}
+          </span>
+          <div>
+            <Button
+              disabled={currentPage <= 1}
+              onClick={() => setPage((current) => Math.max(1, current - 1))}
+            >
+              {t("accounts.previous")}
+            </Button>
+            <Button
+              disabled={currentPage >= totalPages}
+              onClick={() =>
+                setPage((current) => Math.min(totalPages, current + 1))
+              }
+            >
+              {t("accounts.next")}
+            </Button>
+          </div>
+        </div>
+        {accountMenu ? (
+          <div
+            className="conversation-context-menu account-context-menu"
+            style={{ left: accountMenu.x, top: accountMenu.y }}
+            onClick={(event) => event.stopPropagation()}
+            role="menu"
+          >
+            <button
+              onClick={() => {
+                if (!contextAccount) return;
+                setAccountMenu(null);
+                onValidate(contextAccount.id);
+              }}
+              role="menuitem"
+              type="button"
+            >
+              {t("accounts.validate")}
+            </button>
+            <button
+              onClick={() => void hardenSingleAccountSession(contextAccount)}
+              role="menuitem"
+              type="button"
+            >
+              {t("accounts.contextHardenSession")}
+            </button>
+            <button
+              onClick={() => {
+                if (!contextAccount) return;
+                setAccountMenu(null);
+                void openGroupAssetsDialog(contextAccount);
+              }}
+              role="menuitem"
+              type="button"
+            >
+              {t("accounts.viewGroupAssets")}
+            </button>
+            <button
+              onClick={() => {
+                if (!contextAccount) return;
+                setAccountMenu(null);
+                onEditAccount(contextAccount);
+              }}
+              role="menuitem"
+              type="button"
+            >
+              {t("accounts.edit")}
+            </button>
+            <button
+              onClick={() => openTwoStepPasswordDialog(contextAccount)}
+              role="menuitem"
+              type="button"
+            >
+              {t("accounts.contextTwoStep")}
+            </button>
+            <button
+              onClick={() => void openLoginDevicesDialog(contextAccount)}
+              role="menuitem"
+              type="button"
+            >
+              {t("accounts.contextDevices")}
+            </button>
+            <button
+              onClick={() => void openAccountProfileDialog(contextAccount)}
+              role="menuitem"
+              type="button"
+            >
+              {t("accounts.contextProfile")}
+            </button>
+          </div>
+        ) : null}
       </section>
-      <Dialog open={Boolean(twoStepAccount)}><DialogSurface><DialogBody><DialogTitle>设置二级密码</DialogTitle><DialogContent><div className="dialog-form"><p>当前账号：{twoStepAccount?.display_name || twoStepAccount?.phone || "-"}</p><Label>旧二级密码（已有二级密码时填写）</Label><Input disabled={twoStepSaving} type="password" value={twoStepCurrentPassword} onChange={(_, data) => setTwoStepCurrentPassword(data.value)} /><Label>新二级密码</Label><Input disabled={twoStepSaving} type="password" value={twoStepPassword} onChange={(_, data) => setTwoStepPassword(data.value)} /><Label>确认新二级密码</Label><Input disabled={twoStepSaving} type="password" value={twoStepConfirm} onChange={(_, data) => setTwoStepConfirm(data.value)} /><small className="account-dialog-hint">如果账号已有二级密码，Telegram 通常需要旧二级密码才能修改。</small></div></DialogContent><DialogActions><Button disabled={twoStepSaving} onClick={() => setTwoStepAccount(null)}>取消</Button><Button appearance="primary" disabled={twoStepSaving} onClick={() => void confirmTwoStepPassword()}>{twoStepSaving ? "设置中..." : "确认"}</Button></DialogActions></DialogBody></DialogSurface></Dialog>
-      <Dialog open={bulkTwoStepOpen}><DialogSurface className="account-bulk-dialog-surface"><DialogBody><DialogTitle>批量设置二级密码</DialogTitle><DialogContent><div className="dialog-form account-bulk-dialog-form"><p>将对 {bulkTwoStepAccounts.length} 个已选在线账号设置二级密码。</p><Label>旧二级密码（已有二级密码时填写）</Label><Input disabled={bulkTwoStepProgress.running} type="password" value={bulkTwoStepCurrentPassword} onChange={(_, data) => setBulkTwoStepCurrentPassword(data.value)} /><Label>新二级密码</Label><Input disabled={bulkTwoStepProgress.running} type="password" value={bulkTwoStepPassword} onChange={(_, data) => setBulkTwoStepPassword(data.value)} /><Label>确认新二级密码</Label><Input disabled={bulkTwoStepProgress.running} type="password" value={bulkTwoStepConfirm} onChange={(_, data) => setBulkTwoStepConfirm(data.value)} /><BulkProgressPanel progress={bulkTwoStepProgress} /></div></DialogContent><DialogActions><Button disabled={bulkTwoStepProgress.running} onClick={() => setBulkTwoStepOpen(false)}>关闭</Button><Button appearance="primary" disabled={bulkTwoStepProgress.running} onClick={() => void runBulkTwoStepPassword()}>{bulkTwoStepProgress.running ? "设置中..." : "开始设置"}</Button></DialogActions></DialogBody></DialogSurface></Dialog>
-      <Dialog open={bulkProfileOpen}><DialogSurface className="account-bulk-dialog-surface"><DialogBody><DialogTitle>批量设置资料</DialogTitle><DialogContent><div className="dialog-form account-bulk-dialog-form"><p>将对 {bulkProfileAccounts.length} 个已选在线账号设置资料；不选头像目录时只设置用户名。</p><Label>头像文件目录（可选）</Label><div className="account-bulk-inline-row"><Input disabled={bulkProfileProgress.running || bulkProfileImageLoading} value={bulkProfileDirectory} onChange={(_, data) => setBulkProfileDirectory(data.value)} /><Button disabled={bulkProfileProgress.running || bulkProfileImageLoading} onClick={() => void chooseBulkProfileDirectory()}>{bulkProfileImageLoading ? "读取中..." : "选择目录"}</Button><Button disabled={bulkProfileProgress.running || bulkProfileImageLoading || !bulkProfileDirectory.trim()} onClick={() => void loadBulkProfileImages(bulkProfileDirectory)}>读取</Button></div><small className="account-dialog-hint">已读取 {bulkProfileImages.length} 张图片；读取到图片时按账号顺序循环使用并压缩裁剪为 512×512 JPEG。</small><Label>用户名生成规则</Label><select disabled={bulkProfileProgress.running} value={bulkProfileRule} onChange={(event) => setBulkProfileRule(event.target.value as BulkUsernameRule)}><option value="random_prefix_sequence">随机英文前缀 + 序号</option><option value="random_prefix_phone">随机英文前缀 + 手机号后四位</option><option value="name_phone">姓名 + 手机号后四位</option><option value="random_prefix_digits">随机英文前缀 + 随机数字</option></select><div className="account-bulk-rule-grid"><label><span>随机英文位数</span><Input disabled={bulkProfileProgress.running} type="number" value={bulkProfilePrefixLength} onChange={(_, data) => setBulkProfilePrefixLength(data.value)} /></label><label><span>起始序号</span><Input disabled={bulkProfileProgress.running} type="number" value={bulkProfileSequenceStart} onChange={(_, data) => setBulkProfileSequenceStart(data.value)} /></label><label><span>随机数字位数</span><Input disabled={bulkProfileProgress.running} type="number" value={bulkProfileRandomDigitLength} onChange={(_, data) => setBulkProfileRandomDigitLength(data.value)} /></label></div><BulkProgressPanel progress={bulkProfileProgress} /></div></DialogContent><DialogActions><Button disabled={bulkProfileProgress.running} onClick={() => setBulkProfileOpen(false)}>关闭</Button><Button appearance="primary" disabled={bulkProfileProgress.running} onClick={() => void runBulkProfileUpdate()}>{bulkProfileProgress.running ? "设置中..." : "开始设置"}</Button></DialogActions></DialogBody></DialogSurface></Dialog>
-      <Dialog open={Boolean(devicesAccount)}><DialogSurface className="account-devices-dialog-surface"><DialogBody><DialogTitle>查看登录设备</DialogTitle><DialogContent><div className="account-devices-dialog"><p>当前账号：{devicesAccount?.display_name || devicesAccount?.phone || "-"}</p>{devicesLoading ? <div className="empty-state">正在读取登录设备...</div> : devicesError ? <strong className="error-text">{devicesError}</strong> : loginDevices.length === 0 ? <div className="empty-state">暂无登录设备。</div> : <div className="account-device-list">{loginDevices.map((device, index) => <div className={device.current ? "account-device-card current" : "account-device-card"} key={`${device.api_id}-${device.ip}-${index}`}><div className="account-device-card-top"><strong>{device.device_model || device.app_name || "未知设备"}</strong>{device.current && <span>当前会话</span>}</div><p>{[device.platform, device.system_version, device.app_name, device.app_version].filter(Boolean).join(" · ") || "设备信息未返回"}</p><small>IP：{device.ip || "-"} · 地区：{[device.country, device.region].filter(Boolean).join(" ") || "-"}</small><small>创建：{device.date_created || "-"} · 活跃：{device.date_active || "-"}</small></div>)}</div>}</div></DialogContent><DialogActions><Button onClick={() => setDevicesAccount(null)}>关闭</Button><Button appearance="primary" disabled={!devicesAccount || devicesLoading} onClick={() => devicesAccount && void openLoginDevicesDialog(devicesAccount)}>刷新</Button></DialogActions></DialogBody></DialogSurface></Dialog>
-      <Dialog open={Boolean(profileAccount)}><DialogSurface className="account-profile-dialog-surface"><DialogBody><DialogTitle>修改资料</DialogTitle><DialogContent className="account-profile-dialog-content">{profileLoading ? <div className="empty-state account-profile-loading">正在读取账号资料...</div> : <div className="account-profile-dialog"><section className="account-profile-hero compact"><input accept="image/*" hidden onChange={(event) => void handleProfileAvatarChange(event.target.files?.[0] || null)} ref={profileAvatarInputRef} type="file" /><button className="account-profile-avatar-button" onClick={() => profileAvatarInputRef.current?.click()} type="button"><div className="account-profile-avatar-preview large">{profileDraft.avatarPreviewUrl ? <img alt="头像预览" src={profileDraft.avatarPreviewUrl} /> : <span>暂无头像</span>}</div></button>{profileAvatarProcessing ? <small className="account-profile-avatar-hint">正在裁剪压缩...</small> : profileDraft.avatarFile ? <small className="account-profile-avatar-hint">已裁剪压缩为 512×512 JPEG</small> : <small className="account-profile-avatar-hint">选择图片后会自动裁剪压缩</small>}{profileDraft.avatarFile ? <button className="account-profile-reset-avatar" onClick={() => void handleProfileAvatarChange(null)} type="button">恢复原头像</button> : null}<div className="account-profile-hero-copy"><h3>{profileDraft.full_name || profileAccount?.display_name || profileAccount?.phone || "未命名账号"}</h3><p>{profileAccount ? (profileAccount.status === "online" ? "在线" : formatAccountStatus(profileAccount.status || "")) : "-"}</p></div></section><section className="account-profile-field-list"><label className="account-profile-inline-field"><span>简介</span><textarea className="account-profile-bio" value={profileDraft.bio} onChange={(event) => setProfileDraft((current) => ({ ...current, bio: event.target.value }))} /></label><label className="account-profile-inline-field"><span>姓名</span><Input value={profileDraft.full_name} onChange={(_, data) => setProfileDraft((current) => ({ ...current, full_name: data.value }))} /></label><div className="account-profile-inline-field readonly"><span>手机号</span><div className="account-profile-field-value">{profileAccount?.phone || "-"}</div></div><label className="account-profile-inline-field"><span>用户名</span><Input placeholder="username" value={profileDraft.username} onChange={(_, data) => setProfileDraft((current) => ({ ...current, username: data.value.replace(/^@+/, "") }))} /></label></section></div>}{profileError ? <strong className="error-text">{profileError}</strong> : null}</DialogContent><DialogActions><Button onClick={closeAccountProfileDialog}>取消</Button><Button appearance="primary" disabled={profileLoading || profileSaving || profileAvatarProcessing || !profileAccount} onClick={() => void saveAccountProfile()}>{profileSaving ? "保存中..." : "保存资料"}</Button></DialogActions></DialogBody></DialogSurface></Dialog>
-      {draggingSelectedAccounts && dragPointer ? <div className="account-bulk-drag-ghost" style={{ left: dragPointer.x, top: dragPointer.y }}>移动 {selectedCount} 个账号到分组</div> : null}
+      <Dialog open={Boolean(twoStepAccount)} onOpenChange={(_, data) => !data.open && setTwoStepAccount(null)}>
+        <DialogSurface>
+          <DialogBody>
+            <DialogTitle>{t("appFeedback.twoStepTitle")}</DialogTitle>
+            <DialogContent>
+              <div className="dialog-form">
+                <p>
+                  {t("appFeedback.currentAccount", { account: twoStepAccount?.display_name || twoStepAccount?.phone || "-" })}
+                </p>
+                <Label>{t("appFeedback.currentPasswordLabel")}</Label>
+                <Input
+                  disabled={twoStepSaving}
+                  type="password"
+                  value={twoStepCurrentPassword}
+                  onChange={(_, data) => setTwoStepCurrentPassword(data.value)}
+                />
+                <Label>{t("appFeedback.newPasswordLabel")}</Label>
+                <Input
+                  disabled={twoStepSaving}
+                  type="password"
+                  value={twoStepPassword}
+                  onChange={(_, data) => setTwoStepPassword(data.value)}
+                />
+                <Label>{t("appFeedback.confirmNewPasswordLabel")}</Label>
+                <Input
+                  disabled={twoStepSaving}
+                  type="password"
+                  value={twoStepConfirm}
+                  onChange={(_, data) => setTwoStepConfirm(data.value)}
+                />
+                <small className="account-dialog-hint">
+                  {t("appFeedback.twoStepHint")}
+                </small>
+              </div>
+            </DialogContent>
+            <DialogActions>
+              <Button
+                disabled={twoStepSaving}
+                onClick={() => setTwoStepAccount(null)}
+              >
+                {t("common.cancel")}
+              </Button>
+              <Button
+                appearance="primary"
+                disabled={twoStepSaving}
+                onClick={() => void confirmTwoStepPassword()}
+              >
+                {twoStepSaving ? t("appFeedback.setting") : t("appFeedback.confirm")}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+      <Dialog open={bulkTwoStepOpen} onOpenChange={(_, data) => !data.open && !bulkTwoStepProgress.running && setBulkTwoStepOpen(false)}>
+        <DialogSurface className="account-bulk-dialog-surface">
+          <DialogBody>
+            <DialogTitle>{t("appFeedback.bulkTwoStepTitle")}</DialogTitle>
+            <DialogContent>
+              <div className="dialog-form account-bulk-dialog-form">
+                <p>
+                  {t("appFeedback.bulkTwoStepHint", { count: bulkTwoStepAccounts.length })}
+                </p>
+                <Label>{t("appFeedback.currentPasswordLabel")}</Label>
+                <Input
+                  disabled={bulkTwoStepProgress.running}
+                  type="password"
+                  value={bulkTwoStepCurrentPassword}
+                  onChange={(_, data) =>
+                    setBulkTwoStepCurrentPassword(data.value)
+                  }
+                />
+                <Label>{t("appFeedback.newPasswordLabel")}</Label>
+                <Input
+                  disabled={bulkTwoStepProgress.running}
+                  type="password"
+                  value={bulkTwoStepPassword}
+                  onChange={(_, data) => setBulkTwoStepPassword(data.value)}
+                />
+                <Label>{t("appFeedback.confirmNewPasswordLabel")}</Label>
+                <Input
+                  disabled={bulkTwoStepProgress.running}
+                  type="password"
+                  value={bulkTwoStepConfirm}
+                  onChange={(_, data) => setBulkTwoStepConfirm(data.value)}
+                />
+                <BulkProgressPanel progress={bulkTwoStepProgress} />
+              </div>
+            </DialogContent>
+            <DialogActions>
+              <Button
+                disabled={bulkTwoStepProgress.running}
+                onClick={() => setBulkTwoStepOpen(false)}
+              >
+                {t("tgResources.close")}
+              </Button>
+              <Button
+                appearance="primary"
+                disabled={bulkTwoStepProgress.running}
+                onClick={() => void runBulkTwoStepPassword()}
+              >
+                {bulkTwoStepProgress.running ? t("appFeedback.setting") : t("appFeedback.startSetting")}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+      <Dialog open={bulkHardenOpen} onOpenChange={(_, data) => !data.open && !bulkHardenProgress.running && setBulkHardenOpen(false)}>
+        <DialogSurface className="account-bulk-dialog-surface">
+          <DialogBody>
+            <DialogTitle>{t("appFeedback.bulkSessionHardenTitle")}</DialogTitle>
+            <DialogContent>
+              <div className="dialog-form account-bulk-dialog-form">
+                <p>{t("appFeedback.bulkSessionHardenHint", { count: bulkHardenAccounts.length })}</p>
+                <small className="account-dialog-hint">{t("appFeedback.sessionHardenExplain")}</small>
+                <BulkProgressPanel progress={bulkHardenProgress} />
+              </div>
+            </DialogContent>
+            <DialogActions>
+              <Button disabled={bulkHardenProgress.running} onClick={() => setBulkHardenOpen(false)}>
+                {t("tgResources.close")}
+              </Button>
+              <Button appearance="primary" disabled={bulkHardenProgress.running} onClick={() => void runBulkHardenSession()}>
+                {bulkHardenProgress.running ? t("appFeedback.hardening") : t("appFeedback.startHardening")}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+      <Dialog open={bulkProfileOpen} onOpenChange={(_, data) => !data.open && !bulkProfileProgress.running && setBulkProfileOpen(false)}>
+        <DialogSurface className="account-bulk-dialog-surface">
+          <DialogBody>
+            <DialogTitle>{t("appFeedback.bulkProfileTitle")}</DialogTitle>
+            <DialogContent>
+              <div className="dialog-form account-bulk-dialog-form">
+                <p>
+                  {t("appFeedback.bulkProfileHint", { count: bulkProfileAccounts.length })}
+                </p>
+                <Label>{t("appFeedback.avatarDirectoryOptional")}</Label>
+                <div className="account-bulk-inline-row">
+                  <Input
+                    disabled={
+                      bulkProfileProgress.running || bulkProfileImageLoading
+                    }
+                    value={bulkProfileDirectory}
+                    onChange={(_, data) => setBulkProfileDirectory(data.value)}
+                  />
+                  <Button
+                    disabled={
+                      bulkProfileProgress.running || bulkProfileImageLoading
+                    }
+                    onClick={() => void chooseBulkProfileDirectory()}
+                  >
+                    {bulkProfileImageLoading ? t("appFeedback.reading") : t("appFeedback.chooseDirectory")}
+                  </Button>
+                  <Button
+                    disabled={
+                      bulkProfileProgress.running ||
+                      bulkProfileImageLoading ||
+                      !bulkProfileDirectory.trim()
+                    }
+                    onClick={() =>
+                      void loadBulkProfileImages(bulkProfileDirectory)
+                    }
+                  >
+                    {t("appFeedback.read")}
+                  </Button>
+                </div>
+                <small className="account-dialog-hint">
+                  {t("appFeedback.avatarImagesLoadedHint", { count: bulkProfileImages.length })}
+                </small>
+                <Label>{t("appFeedback.usernameRule")}</Label>
+                <select
+                  disabled={bulkProfileProgress.running}
+                  value={bulkProfileRule}
+                  onChange={(event) =>
+                    setBulkProfileRule(event.target.value as BulkUsernameRule)
+                  }
+                >
+                  <option value="random_prefix_sequence">
+                    {t("appFeedback.usernameRulePrefixSequence")}
+                  </option>
+                  <option value="random_prefix_phone">
+                    {t("appFeedback.usernameRulePrefixPhone")}
+                  </option>
+                  <option value="name_phone">{t("appFeedback.usernameRuleNamePhone")}</option>
+                  <option value="random_prefix_digits">
+                    {t("appFeedback.usernameRulePrefixDigits")}
+                  </option>
+                </select>
+                <div className="account-bulk-rule-grid">
+                  <label>
+                    <span>{t("appFeedback.randomPrefixLength")}</span>
+                    <Input
+                      disabled={bulkProfileProgress.running}
+                      type="number"
+                      value={bulkProfilePrefixLength}
+                      onChange={(_, data) =>
+                        setBulkProfilePrefixLength(data.value)
+                      }
+                    />
+                  </label>
+                  <label>
+                    <span>{t("appFeedback.sequenceStart")}</span>
+                    <Input
+                      disabled={bulkProfileProgress.running}
+                      type="number"
+                      value={bulkProfileSequenceStart}
+                      onChange={(_, data) =>
+                        setBulkProfileSequenceStart(data.value)
+                      }
+                    />
+                  </label>
+                  <label>
+                    <span>{t("appFeedback.randomDigitsLength")}</span>
+                    <Input
+                      disabled={bulkProfileProgress.running}
+                      type="number"
+                      value={bulkProfileRandomDigitLength}
+                      onChange={(_, data) =>
+                        setBulkProfileRandomDigitLength(data.value)
+                      }
+                    />
+                  </label>
+                </div>
+                <BulkProgressPanel progress={bulkProfileProgress} />
+              </div>
+            </DialogContent>
+            <DialogActions>
+              <Button
+                disabled={bulkProfileProgress.running}
+                onClick={() => setBulkProfileOpen(false)}
+              >
+                {t("tgResources.close")}
+              </Button>
+              <Button
+                appearance="primary"
+                disabled={bulkProfileProgress.running}
+                onClick={() => void runBulkProfileUpdate()}
+              >
+                {bulkProfileProgress.running ? t("appFeedback.setting") : t("appFeedback.startSetting")}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+      <Dialog open={Boolean(devicesAccount)} onOpenChange={(_, data) => !data.open && setDevicesAccount(null)}>
+        <DialogSurface className="account-devices-dialog-surface">
+          <DialogBody>
+            <DialogTitle>{t("appFeedback.devicesTitle")}</DialogTitle>
+            <DialogContent>
+              <div className="account-devices-dialog">
+                <p>
+                  {t("appFeedback.currentAccount", { account: devicesAccount?.display_name || devicesAccount?.phone || "-" })}
+                </p>
+                {devicesLoading ? (
+                  <div className="empty-state">{t("appFeedback.loadingDevices")}</div>
+                ) : devicesError ? (
+                  <strong className="error-text">{devicesError}</strong>
+                ) : loginDevices.length === 0 ? (
+                  <div className="empty-state">{t("appFeedback.noDevices")}</div>
+                ) : (
+                  <div className="account-device-list">
+                    {loginDevices.map((device, index) => (
+                      <div
+                        className={
+                          device.current
+                            ? "account-device-card current"
+                            : "account-device-card"
+                        }
+                        key={`${device.api_id}-${device.ip}-${index}`}
+                      >
+                        <div className="account-device-card-top">
+                          <strong>
+                            {device.device_model ||
+                              device.app_name ||
+                              t("appFeedback.unknownDevice")}
+                          </strong>
+                          {device.current && <span>{t("appFeedback.currentSession")}</span>}
+                        </div>
+                        <p>
+                          {[
+                            device.platform,
+                            device.system_version,
+                            device.app_name,
+                            device.app_version,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ") || t("appFeedback.deviceInfoMissing")}
+                        </p>
+                        <small>
+                          IP: {device.ip || "-"} · {t("appFeedback.region")}:
+                          {[device.country, device.region]
+                            .filter(Boolean)
+                            .join(" ") || "-"}
+                        </small>
+                        <small>
+                          {t("appFeedback.created")}: {device.date_created || "-"} · {t("appFeedback.active")}:
+                          {device.date_active || "-"}
+                        </small>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </DialogContent>
+            <DialogActions>
+              <Button onClick={() => setDevicesAccount(null)}>{t("tgResources.close")}</Button>
+              <Button
+                appearance="primary"
+                disabled={!devicesAccount || devicesLoading}
+                onClick={() =>
+                  devicesAccount && void openLoginDevicesDialog(devicesAccount)
+                }
+              >
+                {t("tgResources.refresh")}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+      <Dialog open={Boolean(groupAssetsAccount)} onOpenChange={(_, data) => !data.open && setGroupAssetsAccount(null)}>
+        <DialogSurface className="account-group-assets-dialog-surface">
+          <DialogBody>
+            <DialogTitle>{t("accounts.groupAssetsTitle")}</DialogTitle>
+            <DialogContent>
+              <div className="account-group-assets-dialog">
+                <p>
+                  {t("appFeedback.currentAccount", { account: groupAssetsAccount?.display_name || groupAssetsAccount?.phone || "-" })}
+                </p>
+                {groupAssetsLoading ? (
+                  <div className="empty-state">{t("accounts.loadingGroupAssets")}</div>
+                ) : groupAssetsError ? (
+                  <strong className="error-text">{groupAssetsError}</strong>
+                ) : groupAssets.length === 0 ? (
+                  <div className="empty-state">{t("accounts.noGroupAssets")}</div>
+                ) : (
+                  <div className="account-group-assets-list">
+                    {groupAssets.map((asset, index) => (
+                      <div className="account-group-asset-card" key={`${asset.tg_chat_id}-${index}`}>
+                        <div className="account-group-asset-card-top">
+                          <strong>{asset.title || t("accounts.untitledGroup")}</strong>
+                          <span className={`status-chip group-asset-status-${asset.status}`}>
+                            {asset.status === "active" ? t("accounts.groupAssetActive") : asset.status}
+                          </span>
+                        </div>
+                        {asset.link && (
+                          <p className="account-group-asset-link">
+                            <a href={asset.link} target="_blank" rel="noopener noreferrer">{asset.link}</a>
+                          </p>
+                        )}
+                        <small>
+                          {t("accounts.groupAssetMembers")}: {asset.member_count.toLocaleString()} ·
+                          {t("accounts.groupAssetSyncedAt")}: {asset.synced_at || "-"}
+                        </small>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </DialogContent>
+            <DialogActions>
+              <Button onClick={() => setGroupAssetsAccount(null)}>{t("tgResources.close")}</Button>
+              <Button
+                appearance="primary"
+                disabled={!groupAssetsAccount || groupAssetsSyncing}
+                onClick={() => groupAssetsAccount && void syncGroupAssets(groupAssetsAccount)}
+              >
+                {groupAssetsSyncing ? t("accounts.syncing") : t("tgResources.refresh")}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+      <Dialog open={Boolean(profileAccount)} onOpenChange={(_, data) => !data.open && closeAccountProfileDialog()}>
+        <DialogSurface className="account-profile-dialog-surface">
+          <DialogBody>
+            <DialogTitle>{t("appFeedback.profileTitle")}</DialogTitle>
+            <DialogContent className="account-profile-dialog-content">
+              {profileLoading ? (
+                <div className="empty-state account-profile-loading">
+                  {t("appFeedback.loadingProfile")}
+                </div>
+              ) : (
+                <div className="account-profile-dialog">
+                  <section className="account-profile-hero compact">
+                    <input
+                      accept="image/*"
+                      hidden
+                      onChange={(event) =>
+                        void handleProfileAvatarChange(
+                          event.target.files?.[0] || null,
+                        )
+                      }
+                      ref={profileAvatarInputRef}
+                      type="file"
+                    />
+                    <button
+                      className="account-profile-avatar-button"
+                      onClick={() => profileAvatarInputRef.current?.click()}
+                      type="button"
+                    >
+                      <div className="account-profile-avatar-preview large">
+                        {profileDraft.avatarPreviewUrl ? (
+                          <img
+                            alt={t("appFeedback.avatarPreview")}
+                            src={profileDraft.avatarPreviewUrl}
+                          />
+                        ) : (
+                          <span>{t("appFeedback.noAvatar")}</span>
+                        )}
+                      </div>
+                    </button>
+                    {profileAvatarProcessing ? (
+                      <small className="account-profile-avatar-hint">
+                        {t("appFeedback.avatarProcessing")}
+                      </small>
+                    ) : profileDraft.avatarFile ? (
+                      <small className="account-profile-avatar-hint">
+                        {t("appFeedback.avatarProcessedHint")}
+                      </small>
+                    ) : (
+                      <small className="account-profile-avatar-hint">
+                        {t("appFeedback.avatarAutoHint")}
+                      </small>
+                    )}
+                    {profileDraft.avatarFile ? (
+                      <button
+                        className="account-profile-reset-avatar"
+                        onClick={() => void handleProfileAvatarChange(null)}
+                        type="button"
+                      >
+                        {t("appFeedback.restoreAvatar")}
+                      </button>
+                    ) : null}
+                    <div className="account-profile-hero-copy">
+                      <h3>
+                        {profileDraft.full_name ||
+                          profileAccount?.display_name ||
+                          profileAccount?.phone ||
+                          t("appFeedback.unnamedAccount")}
+                      </h3>
+                      <p>
+                        {profileAccount
+                          ? profileAccount.status === "online"
+                            ? t("appFeedback.online")
+                            : formatAccountStatus(profileAccount.status || "")
+                          : "-"}
+                      </p>
+                    </div>
+                  </section>
+                  <section className="account-profile-field-list">
+                    <label className="account-profile-inline-field">
+                      <span>{t("appFeedback.bio")}</span>
+                      <textarea
+                        className="account-profile-bio"
+                        value={profileDraft.bio}
+                        onChange={(event) =>
+                          setProfileDraft((current) => ({
+                            ...current,
+                            bio: event.target.value,
+                          }))
+                        }
+                      />
+                    </label>
+                    <label className="account-profile-inline-field">
+                      <span>{t("appFeedback.fullName")}</span>
+                      <Input
+                        value={profileDraft.full_name}
+                        onChange={(_, data) =>
+                          setProfileDraft((current) => ({
+                            ...current,
+                            full_name: data.value,
+                          }))
+                        }
+                      />
+                    </label>
+                    <div className="account-profile-inline-field readonly">
+                      <span>{t("appFeedback.phoneLabel")}</span>
+                      <div className="account-profile-field-value">
+                        {profileAccount?.phone || "-"}
+                      </div>
+                    </div>
+                    <label className="account-profile-inline-field">
+                      <span>{t("appFeedback.username")}</span>
+                      <Input
+                        placeholder="username"
+                        value={profileDraft.username}
+                        onChange={(_, data) =>
+                          setProfileDraft((current) => ({
+                            ...current,
+                            username: data.value.replace(/^@+/, ""),
+                          }))
+                        }
+                      />
+                    </label>
+                  </section>
+                </div>
+              )}
+              {profileError ? (
+                <strong className="error-text">{profileError}</strong>
+              ) : null}
+            </DialogContent>
+            <DialogActions>
+              <Button onClick={closeAccountProfileDialog}>{t("common.cancel")}</Button>
+              <Button
+                appearance="primary"
+                disabled={
+                  profileLoading ||
+                  profileSaving ||
+                  profileAvatarProcessing ||
+                  !profileAccount
+                }
+                onClick={() => void saveAccountProfile()}
+              >
+                {profileSaving ? t("appFeedback.saving") : t("appFeedback.saveProfile")}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+      {draggingSelectedAccounts && dragPointer ? (
+        <div
+          className="account-bulk-drag-ghost"
+          style={{ left: dragPointer.x, top: dragPointer.y }}
+        >
+          {t("accounts.moveGhost", { count: selectedCount })}
+        </div>
+      ) : null}
     </div>
   );
 }
 
 function BulkProgressPanel({ progress }: { progress: BulkProgress }) {
-  if (!progress.total && !progress.message && progress.errors.length === 0) return null;
-  const percent = progress.total ? Math.round((progress.done / progress.total) * 100) : 0;
+  const { t } = useI18n();
+  if (!progress.total && !progress.message && progress.errors.length === 0)
+    return null;
+  const percent = progress.total
+    ? Math.round((progress.done / progress.total) * 100)
+    : 0;
   return (
     <div className="account-bulk-progress-panel">
       <div className="bulk-progress-overview">
-        <div className="bulk-progress-bar-head"><span>{progress.message || "等待开始"}</span><strong>{progress.done} / {progress.total}</strong></div>
-        <div className="bulk-progress-track"><div className="bulk-progress-fill" style={{ width: `${percent}%` }} /></div>
-        <div className="bulk-progress-percent">{percent}%{progress.current ? ` · 当前：${progress.current}` : ""}</div>
+        <div className="bulk-progress-bar-head">
+          <span>{progress.message || t("appFeedback.progressWaiting")}</span>
+          <strong>
+            {progress.done} / {progress.total}
+          </strong>
+        </div>
+        <div className="bulk-progress-track">
+          <div
+            className="bulk-progress-fill"
+            style={{ width: `${percent}%` }}
+          />
+        </div>
+        <div className="bulk-progress-percent">
+          {percent}%
+          {progress.current
+            ? ` · ${t("appFeedback.progressCurrent", { value: progress.current })}`
+            : ""}
+        </div>
       </div>
-      <div className="bulk-progress-stats-grid"><div><span>成功</span><strong>{progress.success}</strong></div><div><span>失败</span><strong>{progress.failed}</strong></div></div>
-      {progress.errors.length > 0 ? <div className="account-bulk-error-list">{progress.errors.map((item, index) => <div key={`${item}-${index}`}>{item}</div>)}</div> : null}
+      <div className="bulk-progress-stats-grid">
+        <div>
+          <span>{t("appFeedback.progressSuccess")}</span>
+          <strong>{progress.success}</strong>
+        </div>
+        <div>
+          <span>{t("appFeedback.progressFailed")}</span>
+          <strong>{progress.failed}</strong>
+        </div>
+      </div>
+      {progress.errors.length > 0 ? (
+        <div className="account-bulk-error-list">
+          {progress.errors.map((item, index) => (
+            <div key={`${item}-${index}`}>{item}</div>
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 }
 
-function AccountGroupCard({ apiName = "未设置", count, description = "查看所有账号", dragActive = false, groupId, name, onClick, onDelete, onEdit, proxyName = "未设置", riskPolicy = "-", selected = false }: { apiName?: string; count: number; description?: string; dragActive?: boolean; groupId: number; name: string; onClick: () => void; onDelete?: (event: React.MouseEvent) => void; onEdit?: (event: React.MouseEvent) => void; proxyName?: string; riskPolicy?: string; selected?: boolean }) {
-  const riskPolicyLabel = riskPolicy || "无风控";
-  return <div className={dragActive ? selected ? "account-group-card selected drag-active" : "account-group-card drag-active" : selected ? "account-group-card selected" : "account-group-card"} data-account-group-id={String(groupId)} onClick={onClick}><div className="account-group-topbar"><strong className="account-group-title">{name}</strong>{(onEdit || onDelete) && <div className="account-group-actions">{onEdit && <button className="task-icon-button edit" onClick={onEdit} title="编辑" type="button"><EditTaskIcon /></button>}{onDelete && <button className="task-icon-button delete" onClick={onDelete} title="删除" type="button"><DeleteTaskIcon /></button>}</div>}</div><div className="account-group-body"><div className="account-group-info-block"><span className="account-group-info-line">代理配置：{proxyName || "未设置"}</span><span className="account-group-info-line muted">API配置：{apiName || "未设置"}</span><span className="account-group-info-line muted">风控模板：{riskPolicyLabel}</span></div><div className={selected ? "account-group-corner-status selected" : "account-group-corner-status"}><strong>{count}</strong></div></div></div>;
+function AccountGroupCard({
+  apiName = "",
+  count,
+  description = "",
+  dragActive = false,
+  groupId,
+  name,
+  onClick,
+  onDelete,
+  onEdit,
+  proxyName = "",
+  riskPolicy = "-",
+  selected = false,
+}: {
+  apiName?: string;
+  count: number;
+  description?: string;
+  dragActive?: boolean;
+  groupId: number;
+  name: string;
+  onClick: () => void;
+  onDelete?: (event: React.MouseEvent) => void;
+  onEdit?: (event: React.MouseEvent) => void;
+  proxyName?: string;
+  riskPolicy?: string;
+  selected?: boolean;
+}) {
+  void description;
+  const { t } = useI18n();
+  const unset = t("accounts.unconfigured");
+  const riskPolicyLabel = riskPolicy || t("accounts.noRisk");
+  return (
+    <div
+      className={
+        dragActive
+          ? selected
+            ? "account-group-card selected drag-active"
+            : "account-group-card drag-active"
+          : selected
+            ? "account-group-card selected"
+            : "account-group-card"
+      }
+      data-account-group-id={String(groupId)}
+      onClick={onClick}
+    >
+      <div className="account-group-topbar">
+        <strong className="account-group-title">{name}</strong>
+        {(onEdit || onDelete) && (
+          <div className="account-group-actions">
+            {onEdit && (
+              <button
+                className="task-icon-button edit"
+                onClick={onEdit}
+                title={t("accounts.edit")}
+                type="button"
+              >
+                <EditTaskIcon />
+              </button>
+            )}
+            {onDelete && (
+              <button
+                className="task-icon-button delete"
+                onClick={onDelete}
+                title={t("accounts.delete")}
+                type="button"
+              >
+                <DeleteTaskIcon />
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+      <div className="account-group-body">
+        <div className="account-group-info-block">
+          <span className="account-group-info-line">
+            {t("accounts.proxyConfig", { value: proxyName || unset })}
+          </span>
+          <span className="account-group-info-line muted">
+            {t("accounts.apiConfig", { value: apiName || unset })}
+          </span>
+          <span className="account-group-info-line muted">
+            {t("accounts.riskTemplate", { value: riskPolicyLabel })}
+          </span>
+        </div>
+        <div
+          className={
+            selected
+              ? "account-group-corner-status selected"
+              : "account-group-corner-status"
+          }
+        >
+          <strong>{count}</strong>
+        </div>
+      </div>
+    </div>
+  );
 }
 
-function LoginAccountDialog({ accountGroups, apiProfiles, onChange, onClose, onConfirmCode, onConfirmPassword, onSave, onStart, open, proxies, proxySubscriptions, value }: { accountGroups: AccountGroup[]; apiProfiles: ApiProfile[]; onChange: (value: LoginAccountDraft) => void; onClose: () => void; onConfirmCode: () => void; onConfirmPassword: () => void; onSave: () => void; onStart: () => void; open: boolean; proxies: ProxyRow[]; proxySubscriptions: ProxySubscriptionRow[]; value: LoginAccountDraft }) {
+function LoginAccountDialog({
+  accountGroups,
+  apiProfiles,
+  onChange,
+  onClose,
+  onConfirmCode,
+  onConfirmPassword,
+  onResendCode,
+  onSave,
+  onStart,
+  open,
+  proxies,
+  proxySubscriptions,
+  value,
+}: {
+  accountGroups: AccountGroup[];
+  apiProfiles: ApiProfile[];
+  onChange: (value: LoginAccountDraft) => void;
+  onClose: () => void;
+  onConfirmCode: () => void;
+  onConfirmPassword: () => void;
+  onResendCode: () => void;
+  onSave: () => void;
+  onStart: () => void;
+  open: boolean;
+  proxies: ProxyRow[];
+  proxySubscriptions: ProxySubscriptionRow[];
+  value: LoginAccountDraft;
+}) {
+  const { t } = useI18n();
   const proxyOptions = splitProxyOptions(proxies);
-  const visibleProxies = value.proxy_source === "subscription" ? proxyOptions.subscription : proxyOptions.manual;
-  const loginApiProfiles = apiProfiles.filter((profile) => profile.name === "Web Z" || profile.name === "Desktop");
-  return <Dialog open={open}><DialogSurface><DialogBody><DialogTitle>登录新增账号</DialogTitle><DialogContent><div className="dialog-form"><p className="required-hint">先选分组、API 和代理，再发送验证码；登录成功后才能保存账号。</p><Label>手机号 <span className="required-mark">*</span></Label><div className="account-session-row"><Input className="account-session-input" disabled={Boolean(value.login_id) || value.loading} placeholder="例如 +8613800000000" value={value.phone} onChange={(_, data) => onChange({ ...value, phone: data.value })} /><Button appearance="primary" disabled={value.loading || Boolean(value.login_id)} onClick={onStart}>{value.login_id ? "已发送" : "发送验证码"}</Button></div><Label>所属分组</Label><select disabled={Boolean(value.login_id) && !value.authorized} value={value.group_id} onChange={(event) => onChange({ ...value, group_id: event.target.value })}><option value="">未分组</option>{accountGroups.map((group) => <option key={group.id} value={String(group.id)}>{group.name}</option>)}</select><Label>账号 API 配置</Label><select disabled={Boolean(value.login_id) && !value.authorized} value={value.api_profile_id} onChange={(event) => onChange({ ...value, api_profile_id: event.target.value })}><option value="">默认跟随分组</option>{loginApiProfiles.map((profile) => <option key={profile.id} value={String(profile.id)}>{profile.name}</option>)}</select><Label>代理</Label><label className="account-proxy-field"><div className="account-proxy-picker-grid"><select disabled={Boolean(value.login_id) && !value.authorized} value={value.proxy_source} onChange={(event) => onChange({ ...value, proxy_source: event.target.value as LoginAccountDraft["proxy_source"], proxy_id: "" })}><option value="inherit">跟随分组</option><option value="subscription">机场订阅</option><option value="manual">手动代理</option></select><select disabled={(value.proxy_source === "inherit" || (Boolean(value.login_id) && !value.authorized))} value={value.proxy_id} onChange={(event) => onChange({ ...value, proxy_id: event.target.value })}><option value="">{value.proxy_source === "inherit" ? "跟随分组设置" : "请选择具体代理"}</option>{visibleProxies.map((proxy) => <option key={proxy.id} value={String(proxy.id)}>{proxyOptionLabel(proxy, proxySubscriptions)}</option>)}</select></div><small className="account-proxy-field-hint">发送验证码时使用这里选定的 API 和代理。</small></label>{value.login_id && !value.authorized ? <><Label>验证码 <span className="required-mark">*</span></Label><div className="account-session-row"><Input className="account-session-input" disabled={value.loading || value.password_required} value={value.code} onChange={(_, data) => onChange({ ...value, code: data.value })} /><Button appearance="primary" disabled={value.loading || value.password_required} onClick={onConfirmCode}>登录</Button></div></> : null}{value.password_required && !value.authorized ? <><Label>二级密码 <span className="required-mark">*</span></Label><div className="account-session-row"><Input className="account-session-input" disabled={value.loading} type="password" value={value.password} onChange={(_, data) => onChange({ ...value, password: data.value })} /><Button appearance="primary" disabled={value.loading} onClick={onConfirmPassword}>确认二级密码</Button></div></> : null}{value.authorized ? <><strong className="success-text">登录成功，请补充账号备注后保存</strong><Label>账号备注</Label><Input value={value.display_name} onChange={(_, data) => onChange({ ...value, display_name: data.value })} /><Label>Session 路径</Label><Input readOnly value={value.session_path} /></> : null}{value.message ? <small className="account-dialog-hint">{value.message}</small> : null}</div></DialogContent><DialogActions><Button disabled={value.loading} onClick={onClose}>取消</Button><Button appearance="primary" disabled={!value.authorized || value.loading} onClick={onSave}>保存账号</Button></DialogActions></DialogBody></DialogSurface></Dialog>;
-}
-
-function AccountDialogs({ accountDeleteOpen, accountDraft, accountEditing, accountGroups, accountOpen, apiProfiles, groupDeleteOpen, groupDraft, groupEditing, groupOpen, onAccountChange, onAccountSave, onCloseAccount, onCloseAccountDelete, onCloseGroup, onCloseGroupDelete, onConfirmAccountDelete, onConfirmGroupDelete, onGroupChange, onGroupSave, proxies, riskTemplates }: { accountDeleteOpen: boolean; accountDraft: AccountDraft; accountEditing: boolean; accountGroups: AccountGroup[]; accountOpen: boolean; apiProfiles: ApiProfile[]; groupDeleteOpen: boolean; groupDraft: { name: string; description: string; api_profile_id: string; default_proxy_id: string; risk_policy: string }; groupEditing: boolean; groupOpen: boolean; onAccountChange: (draft: AccountDraft) => void; onAccountSave: () => void; onCloseAccount: () => void; onCloseAccountDelete: () => void; onCloseGroup: () => void; onCloseGroupDelete: () => void; onConfirmAccountDelete: () => void; onConfirmGroupDelete: () => void; onGroupChange: (draft: { name: string; description: string; api_profile_id: string; default_proxy_id: string; risk_policy: string }) => void; onGroupSave: () => void; proxies: ProxyRow[]; riskTemplates: RiskRow[] }) {
-  async function chooseSessionFile() {
-    const sessionPath = await window.pywebview?.api?.choose_session?.();
-    if (sessionPath) onAccountChange({ ...accountDraft, session_path: sessionPath });
-  }
-
-  const selectedGroupName = accountGroups.find((group) => String(group.id) === accountDraft.group_id)?.name ?? "未分组";
-
-  return <><Dialog open={groupOpen}><DialogSurface><DialogBody><DialogTitle>{groupEditing ? "编辑分组" : "新增分组"}</DialogTitle><DialogContent><div className="dialog-form"><Label>分组名称</Label><Input value={groupDraft.name} onChange={(_, data) => onGroupChange({ ...groupDraft, name: data.value })} /><Label>分组说明</Label><Input value={groupDraft.description} onChange={(_, data) => onGroupChange({ ...groupDraft, description: data.value })} /><Label>API 配置</Label><select value={groupDraft.api_profile_id} onChange={(event) => onGroupChange({ ...groupDraft, api_profile_id: event.target.value })}><option value="">未设置</option>{apiProfiles.map((profile) => <option key={profile.id} value={String(profile.id)}>{profile.name}</option>)}</select><Label>默认代理</Label><select value={groupDraft.default_proxy_id} onChange={(event) => onGroupChange({ ...groupDraft, default_proxy_id: event.target.value })}><option value="">未设置</option>{proxies.map((proxy) => <option key={proxy.id} value={String(proxy.id)}>{proxy.name}</option>)}</select><Label>风控模板</Label><select value={groupDraft.risk_policy} onChange={(event) => onGroupChange({ ...groupDraft, risk_policy: event.target.value })}>{riskTemplates.map((template) => <option key={template.key} value={template.key}>{template.name}</option>)}</select></div></DialogContent><DialogActions><Button onClick={onCloseGroup}>取消</Button><Button appearance="primary" onClick={onGroupSave}>保存分组</Button></DialogActions></DialogBody></DialogSurface></Dialog><Dialog open={accountOpen}><DialogSurface><DialogBody><DialogTitle>{accountEditing ? "编辑账号" : "新增账号"}</DialogTitle><DialogContent><div className="dialog-form"><Label>手机号</Label><Input placeholder="例如 +8613800000000" value={accountDraft.phone} onChange={(_, data) => onAccountChange({ ...accountDraft, phone: data.value })} /><Label>账号备注</Label><Input value={accountDraft.display_name} onChange={(_, data) => onAccountChange({ ...accountDraft, display_name: data.value })} /><Label>API 配置</Label><select value={accountDraft.api_profile_id} onChange={(event) => onAccountChange({ ...accountDraft, api_profile_id: event.target.value })}><option value="">未设置</option>{apiProfiles.map((profile) => <option key={profile.id} value={String(profile.id)}>{profile.name}</option>)}</select><Label>代理</Label><select value={accountDraft.proxy_id} onChange={(event) => onAccountChange({ ...accountDraft, proxy_id: event.target.value })}><option value="">未设置</option>{proxies.map((proxy) => <option key={proxy.id} value={String(proxy.id)}>{proxy.name}</option>)}</select><p>所属分组：{selectedGroupName}</p></div></DialogContent><DialogActions><Button onClick={onCloseAccount}>取消</Button><Button appearance="primary" onClick={onAccountSave}>保存账号</Button></DialogActions></DialogBody></DialogSurface></Dialog><Dialog open={groupDeleteOpen}><DialogSurface><DialogBody><DialogTitle>删除分组</DialogTitle><DialogContent><p>删除后，该分组下账号会保留，但会变成未分组状态。确认继续吗？</p></DialogContent><DialogActions><Button onClick={onCloseGroupDelete}>取消</Button><Button appearance="primary" onClick={onConfirmGroupDelete}>确认删除</Button></DialogActions></DialogBody></DialogSurface></Dialog><Dialog open={accountDeleteOpen}><DialogSurface><DialogBody><DialogTitle>删除账号</DialogTitle><DialogContent><p>确认删除这个账号吗？删除后账号记录将从列表中移除。</p></DialogContent><DialogActions><Button onClick={onCloseAccountDelete}>取消</Button><Button appearance="primary" onClick={onConfirmAccountDelete}>确认删除</Button></DialogActions></DialogBody></DialogSurface></Dialog></>;
-}
-
-function ProxyDialogs({ bulkOpen, bulkText, deleteOpen, draft, editing, feedback, onBulkChange, onBulkSave, onChange, onCloseBulk, onCloseDelete, onCloseProxy, onConfirmDelete, onSave, proxyOpen }: { bulkOpen: boolean; bulkText: string; deleteOpen: boolean; draft: ProxyDraft; editing: boolean; feedback: { tone: "success" | "error"; text: string } | null; onBulkChange: (value: string) => void; onBulkSave: () => void; onChange: (draft: ProxyDraft) => void; onCloseBulk: () => void; onCloseDelete: () => void; onCloseProxy: () => void; onConfirmDelete: () => void; onSave: () => void; proxyOpen: boolean }) {
-  return <>
-    <Dialog open={proxyOpen}>
+  const visibleProxies =
+    value.proxy_source === "subscription"
+      ? proxyOptions.subscription
+      : proxyOptions.manual;
+  const loginApiProfiles = apiProfiles.filter(
+    (profile) => profile.name === "Web Z" || profile.name === "Desktop",
+  );
+  return (
+    <Dialog open={open} onOpenChange={(_, data) => !data.open && onClose()}>
       <DialogSurface>
         <DialogBody>
-          <DialogTitle>{editing ? "编辑代理" : "新增代理"}</DialogTitle>
+          <DialogTitle>{t("appFeedback.loginAddAccountTitle")}</DialogTitle>
           <DialogContent>
             <div className="dialog-form">
-              <p className="required-hint">带 <span className="required-mark">*</span> 的字段为必填项</p>
-              <Label>代理名称 <span className="required-mark">*</span></Label>
-              <Input value={draft.name} onChange={(_, data) => onChange({ ...draft, name: data.value })} />
-              <Label>代理类型 <span className="required-mark">*</span></Label>
-              <Input value="SOCKS5" readOnly />
-              <Label>服务器地址 <span className="required-mark">*</span></Label>
-              <Input placeholder="例如 127.0.0.1" value={draft.proxy_host} onChange={(_, data) => onChange({ ...draft, proxy_host: data.value })} />
-              <Label>端口 <span className="required-mark">*</span></Label>
-              <Input placeholder="例如 1080" value={draft.proxy_port} onChange={(_, data) => onChange({ ...draft, proxy_port: data.value })} />
-              <Label>用户名</Label>
-              <Input placeholder="可选" value={draft.username} onChange={(_, data) => onChange({ ...draft, username: data.value })} />
-              <Label>密码</Label>
-              <Input placeholder="可选" type="password" value={draft.password} onChange={(_, data) => onChange({ ...draft, password: data.value })} />
+              <p className="required-hint">
+                {t("appFeedback.loginAddAccountHint")}
+              </p>
+              <Label>
+                {t("appFeedback.phoneLabel")} <span className="required-mark">*</span>
+              </Label>
+              <div className="account-session-row">
+                <Input
+                  className="account-session-input"
+                  disabled={Boolean(value.login_id) || value.loading}
+                  placeholder={t("appFeedback.examplePhone")}
+                  value={value.phone}
+                  onChange={(_, data) =>
+                    onChange({ ...value, phone: data.value })
+                  }
+                />
+                <Button
+                  appearance="primary"
+                  disabled={value.loading || Boolean(value.login_id)}
+                  onClick={onStart}
+                >
+                  {value.login_id ? t("appFeedback.sent") : t("appFeedback.sendCode")}
+                </Button>
+              </div>
+              <Label>{t("appFeedback.accountGroupLabel")}</Label>
+              <select
+                disabled={Boolean(value.login_id) && !value.authorized}
+                value={value.group_id}
+                onChange={(event) =>
+                  onChange({ ...value, group_id: event.target.value })
+                }
+              >
+                <option value="">{t("appFeedback.ungrouped")}</option>
+                {accountGroups.map((group) => (
+                  <option key={group.id} value={String(group.id)}>
+                    {group.name}
+                  </option>
+                ))}
+              </select>
+              <Label>{t("appFeedback.accountApiProfile")}</Label>
+              <select
+                disabled={Boolean(value.login_id) && !value.authorized}
+                value={value.api_profile_id}
+                onChange={(event) =>
+                  onChange({ ...value, api_profile_id: event.target.value })
+                }
+              >
+                <option value="">{t("appFeedback.defaultFollowGroup")}</option>
+                {loginApiProfiles.map((profile) => (
+                  <option key={profile.id} value={String(profile.id)}>
+                    {profile.name}
+                  </option>
+                ))}
+              </select>
+              <Label>{t("appFeedback.proxyLabel")}</Label>
+              <label className="account-proxy-field">
+                <div className="account-proxy-picker-grid">
+                  <select
+                    disabled={Boolean(value.login_id) && !value.authorized}
+                    value={value.proxy_source}
+                    onChange={(event) =>
+                      onChange({
+                        ...value,
+                        proxy_source: event.target
+                          .value as LoginAccountDraft["proxy_source"],
+                        proxy_id: "",
+                      })
+                    }
+                  >
+                    <option value="inherit">{t("appFeedback.inheritGroup")}</option>
+                    <option value="subscription">{t("appFeedback.subscriptionProxy")}</option>
+                    <option value="manual">{t("appFeedback.manualProxy")}</option>
+                  </select>
+                  <select
+                    disabled={
+                      value.proxy_source === "inherit" ||
+                      (Boolean(value.login_id) && !value.authorized)
+                    }
+                    value={value.proxy_id}
+                    onChange={(event) =>
+                      onChange({ ...value, proxy_id: event.target.value })
+                    }
+                  >
+                    <option value="">
+                      {value.proxy_source === "inherit"
+                        ? t("appFeedback.followGroupSetting")
+                        : t("appFeedback.chooseProxy")}
+                    </option>
+                    {visibleProxies.map((proxy) => (
+                      <option key={proxy.id} value={String(proxy.id)}>
+                        {proxyOptionLabel(proxy, proxySubscriptions, t)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <small className="account-proxy-field-hint">
+                  {t("appFeedback.proxyPickerHint")}
+                </small>
+              </label>
+              {value.login_id && !value.authorized ? (
+                <>
+                  <Label>
+                    {t("appFeedback.codeLabel")} <span className="required-mark">*</span>
+                  </Label>
+                  <div className="account-session-row">
+                    <Input
+                      className="account-session-input"
+                      disabled={value.loading || value.password_required}
+                      value={value.code}
+                      onChange={(_, data) =>
+                        onChange({ ...value, code: data.value })
+                      }
+                    />
+                    <Button
+                      appearance="primary"
+                      disabled={value.loading || value.password_required}
+                      onClick={onConfirmCode}
+                    >
+                      {t("appFeedback.login")}
+                    </Button>
+                    <Button
+                      disabled={
+                        value.loading ||
+                        value.password_required ||
+                        value.resend_cooldown_seconds > 0
+                      }
+                      onClick={onResendCode}
+                    >
+                      {value.resend_cooldown_seconds > 0
+                        ? t("appFeedback.resendCodeCountdown", {
+                            seconds: value.resend_cooldown_seconds,
+                          })
+                        : t("appFeedback.resendCode")}
+                    </Button>
+                  </div>
+                  <small className="account-dialog-hint">
+                    {t("appFeedback.resendCodeHint")}
+                  </small>
+                </>
+              ) : null}
+              {value.password_required && !value.authorized ? (
+                <>
+                  <Label>
+                    {t("appFeedback.twoStepPasswordLabel")} <span className="required-mark">*</span>
+                  </Label>
+                  <div className="account-session-row">
+                    <Input
+                      className="account-session-input"
+                      disabled={value.loading}
+                      type="password"
+                      value={value.password}
+                      onChange={(_, data) =>
+                        onChange({ ...value, password: data.value })
+                      }
+                    />
+                    <Button
+                      appearance="primary"
+                      disabled={value.loading}
+                      onClick={onConfirmPassword}
+                    >
+                      {t("appFeedback.confirmTwoStepPassword")}
+                    </Button>
+                  </div>
+                </>
+              ) : null}
+              {value.authorized ? (
+                <>
+                  <strong className="success-text">
+                    {t("appFeedback.loginSuccessSaveHint")}
+                  </strong>
+                  <Label>{t("appFeedback.accountRemark")}</Label>
+                  <Input
+                    value={value.display_name}
+                    onChange={(_, data) =>
+                      onChange({ ...value, display_name: data.value })
+                    }
+                  />
+                  <Label>{t("appFeedback.sessionPath")}</Label>
+                  <Input readOnly value={value.session_path} />
+                </>
+              ) : null}
+              {value.message ? (
+                <small className="account-dialog-hint">{value.message}</small>
+              ) : null}
             </div>
           </DialogContent>
           <DialogActions>
-            {feedback?.text ? <div className={feedback.tone === "error" ? "dialog-inline-feedback error" : "dialog-inline-feedback success"}>{feedback.text}</div> : <div className="dialog-inline-feedback" />}
-            <Button onClick={onCloseProxy}>取消</Button>
-            <Button appearance="primary" onClick={onSave}>保存代理</Button>
+            <Button disabled={value.loading} onClick={onClose}>
+              {t("common.cancel")}
+            </Button>
+            <Button
+              appearance="primary"
+              disabled={!value.authorized || value.loading}
+              onClick={onSave}
+            >
+              {t("appFeedback.saveAccount")}
+            </Button>
           </DialogActions>
         </DialogBody>
       </DialogSurface>
     </Dialog>
-    <Dialog open={bulkOpen}>
-      <DialogSurface className="proxy-bulk-dialog-surface">
-        <DialogBody>
-          <DialogTitle>批量导入代理</DialogTitle>
-          <DialogContent>
-            <div className="dialog-form proxy-bulk-dialog-form">
-              <p>当前仅支持 SOCKS5。可带账号密码，也支持粘贴 `https://t.me/socks?...` 和 `socks5://...` 这类链接。</p>
-              <textarea value={bulkText} onChange={(event) => onBulkChange(event.target.value)} placeholder="socks5://user:pass@127.0.0.1:1080&#10;https://t.me/socks?server=43.249.174.88&port=10808&user=user&pass=user88&#10;名称,socks5,127.0.0.1,1080,user,pass" />
-            </div>
-          </DialogContent>
-          <DialogActions>
-            {feedback?.text ? <div className={feedback.tone === "error" ? "dialog-inline-feedback error" : "dialog-inline-feedback success"}>{feedback.text}</div> : <div className="dialog-inline-feedback" />}
-            <Button onClick={onCloseBulk}>取消</Button>
-            <Button appearance="primary" onClick={onBulkSave}>开始导入</Button>
-          </DialogActions>
-        </DialogBody>
-      </DialogSurface>
-    </Dialog>
-    <Dialog open={deleteOpen}>
-      <DialogSurface>
-        <DialogBody>
-          <DialogTitle>删除代理</DialogTitle>
-          <DialogContent>
-            <p>确认删除这个代理吗？</p>
-          </DialogContent>
-          <DialogActions>
-            <Button onClick={onCloseDelete}>取消</Button>
-            <Button appearance="primary" onClick={onConfirmDelete}>确认删除</Button>
-          </DialogActions>
-        </DialogBody>
-      </DialogSurface>
-    </Dialog>
-  </>;
+  );
 }
 
-function RiskDialogs({ deleteOpen, draft, editing, onChange, onCloseDelete, onCloseTemplate, onConfirmDelete, onSave, templateOpen }: { deleteOpen: boolean; draft: RiskDraft; editing: boolean; onChange: (draft: RiskDraft) => void; onCloseDelete: () => void; onCloseTemplate: () => void; onConfirmDelete: () => void; onSave: () => void; templateOpen: boolean }) {
-  const colorValue = /^#[0-9a-f]{6}$/i.test(draft.color) ? draft.color : "#0F6CBD";
-  const numberProps = { inputMode: "numeric" as const, min: 0, step: 1, type: "number" as const };
+function AccountDialogs({
+  accountDeleteOpen,
+  accountDraft,
+  accountEditing,
+  accountGroups,
+  accountOpen,
+  apiProfiles,
+  groupDeleteOpen,
+  groupDraft,
+  groupEditing,
+  groupOpen,
+  onAccountChange,
+  onAccountSave,
+  onCloseAccount,
+  onCloseAccountDelete,
+  onCloseGroup,
+  onCloseGroupDelete,
+  onConfirmAccountDelete,
+  onConfirmGroupDelete,
+  onGroupChange,
+  onGroupSave,
+  proxies,
+  riskTemplates,
+}: {
+  accountDeleteOpen: boolean;
+  accountDraft: AccountDraft;
+  accountEditing: boolean;
+  accountGroups: AccountGroup[];
+  accountOpen: boolean;
+  apiProfiles: ApiProfile[];
+  groupDeleteOpen: boolean;
+  groupDraft: {
+    name: string;
+    description: string;
+    api_profile_id: string;
+    default_proxy_id: string;
+    risk_policy: string;
+  };
+  groupEditing: boolean;
+  groupOpen: boolean;
+  onAccountChange: (draft: AccountDraft) => void;
+  onAccountSave: () => void;
+  onCloseAccount: () => void;
+  onCloseAccountDelete: () => void;
+  onCloseGroup: () => void;
+  onCloseGroupDelete: () => void;
+  onConfirmAccountDelete: () => void;
+  onConfirmGroupDelete: () => void;
+  onGroupChange: (draft: {
+    name: string;
+    description: string;
+    api_profile_id: string;
+    default_proxy_id: string;
+    risk_policy: string;
+  }) => void;
+  onGroupSave: () => void;
+  proxies: ProxyRow[];
+  riskTemplates: RiskRow[];
+}) {
+  const { t } = useI18n();
+  async function chooseSessionFile() {
+    const sessionPath = await window.pywebview?.api?.choose_session?.();
+    if (sessionPath)
+      onAccountChange({ ...accountDraft, session_path: sessionPath });
+  }
 
-  return <><Dialog open={templateOpen}><DialogSurface><DialogBody><DialogTitle>{editing ? "编辑模板" : "新增模板"}</DialogTitle><DialogContent><div className="dialog-form"><Label>模板名称</Label><Input value={draft.name} onChange={(_, data) => onChange({ ...draft, name: data.value })} /><Label>私聊每小时上限</Label><Input {...numberProps} value={draft.hour} onChange={(_, data) => onChange({ ...draft, hour: data.value })} /><Label>私聊每日上限</Label><Input {...numberProps} value={draft.day} onChange={(_, data) => onChange({ ...draft, day: data.value })} /><Label>私聊消息间隔（秒）</Label><Input {...numberProps} value={draft.dm_interval_seconds} onChange={(_, data) => onChange({ ...draft, dm_interval_seconds: data.value })} /><Label>每日加群上限</Label><Input {...numberProps} value={draft.join_day} onChange={(_, data) => onChange({ ...draft, join_day: data.value })} /><Label>群内发言每小时上限</Label><Input {...numberProps} value={draft.gmsg_hour} onChange={(_, data) => onChange({ ...draft, gmsg_hour: data.value })} /><Label>群内发言每日上限</Label><Input {...numberProps} value={draft.gmsg_day} onChange={(_, data) => onChange({ ...draft, gmsg_day: data.value })} /><Label>跨群发言时间间隔（秒）</Label><Input {...numberProps} value={draft.cross_group_message_interval_seconds} onChange={(_, data) => onChange({ ...draft, cross_group_message_interval_seconds: data.value })} /><Label>备注</Label><Input value={draft.note} onChange={(_, data) => onChange({ ...draft, note: data.value })} /><Label>标识色</Label><div className="color-picker-row"><input aria-label="标识色" type="color" value={colorValue} onChange={(event) => onChange({ ...draft, color: event.target.value })} /><Input value={draft.color} onChange={(_, data) => onChange({ ...draft, color: data.value })} /></div><label className="check-row risk-dialog-check"><input checked={draft.passive_reply_unlimited} onChange={(event) => onChange({ ...draft, passive_reply_unlimited: event.target.checked })} type="checkbox" /> <span>被动回复不受限制</span></label></div></DialogContent><DialogActions><Button onClick={onCloseTemplate}>取消</Button><Button appearance="primary" onClick={onSave}>保存</Button></DialogActions></DialogBody></DialogSurface></Dialog><Dialog open={deleteOpen}><DialogSurface><DialogBody><DialogTitle>删除模板</DialogTitle><DialogContent><p>确认删除这个模板吗？已绑定该模板的分组需要重新选择。</p></DialogContent><DialogActions><Button onClick={onCloseDelete}>取消</Button><Button appearance="primary" onClick={onConfirmDelete}>确认删除</Button></DialogActions></DialogBody></DialogSurface></Dialog></>;
+  const selectedGroupName =
+    accountGroups.find((group) => String(group.id) === accountDraft.group_id)
+      ?.name ?? t("appFeedback.ungrouped");
+
+  return (
+    <>
+      <Dialog open={groupOpen} onOpenChange={(_, data) => !data.open && onCloseGroup()}>
+        <DialogSurface>
+          <DialogBody>
+            <DialogTitle>
+              {groupEditing ? t("appFeedback.editGroup") : t("appFeedback.newGroup")}
+            </DialogTitle>
+            <DialogContent>
+              <div className="dialog-form">
+                <Label>{t("appFeedback.groupName")}</Label>
+                <Input
+                  value={groupDraft.name}
+                  onChange={(_, data) =>
+                    onGroupChange({ ...groupDraft, name: data.value })
+                  }
+                />
+                <Label>{t("appFeedback.groupDescription")}</Label>
+                <Input
+                  value={groupDraft.description}
+                  onChange={(_, data) =>
+                    onGroupChange({ ...groupDraft, description: data.value })
+                  }
+                />
+                <Label>{t("appFeedback.apiConfig")}</Label>
+                <select
+                  value={groupDraft.api_profile_id}
+                  onChange={(event) =>
+                    onGroupChange({
+                      ...groupDraft,
+                      api_profile_id: event.target.value,
+                    })
+                  }
+                >
+                  <option value="">{t("appFeedback.unset")}</option>
+                  {apiProfiles.map((profile) => (
+                    <option key={profile.id} value={String(profile.id)}>
+                      {profile.name}
+                    </option>
+                  ))}
+                </select>
+                <Label>{t("appFeedback.defaultProxy")}</Label>
+                <select
+                  value={groupDraft.default_proxy_id}
+                  onChange={(event) =>
+                    onGroupChange({
+                      ...groupDraft,
+                      default_proxy_id: event.target.value,
+                    })
+                  }
+                >
+                  <option value="">{t("appFeedback.unset")}</option>
+                  {proxies.map((proxy) => (
+                    <option key={proxy.id} value={String(proxy.id)}>
+                      {proxy.name}
+                    </option>
+                  ))}
+                </select>
+                <Label>{t("appFeedback.riskTemplate")}</Label>
+                <select
+                  value={groupDraft.risk_policy}
+                  onChange={(event) =>
+                    onGroupChange({
+                      ...groupDraft,
+                      risk_policy: event.target.value,
+                    })
+                  }
+                >
+                  {riskTemplates.map((template) => (
+                    <option key={template.key} value={template.key}>
+                      {template.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </DialogContent>
+            <DialogActions>
+              <Button onClick={onCloseGroup}>{t("common.cancel")}</Button>
+              <Button appearance="primary" onClick={onGroupSave}>
+                {t("appFeedback.saveGroup")}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+      <Dialog open={accountOpen} onOpenChange={(_, data) => !data.open && onCloseAccount()}>
+        <DialogSurface>
+          <DialogBody>
+            <DialogTitle>
+              {accountEditing ? t("appFeedback.editAccount") : t("appFeedback.newAccount")}
+            </DialogTitle>
+            <DialogContent>
+              <div className="dialog-form">
+                <Label>{t("appFeedback.phoneLabel")}</Label>
+                <Input
+                  placeholder={t("appFeedback.examplePhone")}
+                  value={accountDraft.phone}
+                  onChange={(_, data) =>
+                    onAccountChange({ ...accountDraft, phone: data.value })
+                  }
+                />
+                <Label>{t("appFeedback.accountRemark")}</Label>
+                <Input
+                  value={accountDraft.display_name}
+                  onChange={(_, data) =>
+                    onAccountChange({
+                      ...accountDraft,
+                      display_name: data.value,
+                    })
+                  }
+                />
+                <Label>{t("appFeedback.apiConfig")}</Label>
+                <select
+                  value={accountDraft.api_profile_id}
+                  onChange={(event) =>
+                    onAccountChange({
+                      ...accountDraft,
+                      api_profile_id: event.target.value,
+                    })
+                  }
+                >
+                  <option value="">{t("appFeedback.unset")}</option>
+                  {apiProfiles.map((profile) => (
+                    <option key={profile.id} value={String(profile.id)}>
+                      {profile.name}
+                    </option>
+                  ))}
+                </select>
+                <Label>{t("appFeedback.proxyLabel")}</Label>
+                <select
+                  value={accountDraft.proxy_id}
+                  onChange={(event) =>
+                    onAccountChange({
+                      ...accountDraft,
+                      proxy_id: event.target.value,
+                    })
+                  }
+                >
+                  <option value="">{t("appFeedback.unset")}</option>
+                  {proxies.map((proxy) => (
+                    <option key={proxy.id} value={String(proxy.id)}>
+                      {proxy.name}
+                    </option>
+                  ))}
+                </select>
+                <p>{t("appFeedback.currentGroup", { group: selectedGroupName })}</p>
+              </div>
+            </DialogContent>
+            <DialogActions>
+              <Button onClick={onCloseAccount}>{t("common.cancel")}</Button>
+              <Button appearance="primary" onClick={onAccountSave}>
+                {t("appFeedback.saveAccount")}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+      <Dialog open={groupDeleteOpen} onOpenChange={(_, data) => !data.open && onCloseGroupDelete()}>
+        <DialogSurface>
+          <DialogBody>
+            <DialogTitle>{t("appFeedback.deleteGroupTitle")}</DialogTitle>
+            <DialogContent>
+              <p>{t("appFeedback.deleteGroupConfirm")}</p>
+            </DialogContent>
+            <DialogActions>
+              <Button onClick={onCloseGroupDelete}>{t("common.cancel")}</Button>
+              <Button appearance="primary" onClick={onConfirmGroupDelete}>
+                {t("common.confirmDelete")}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+      <Dialog open={accountDeleteOpen} onOpenChange={(_, data) => !data.open && onCloseAccountDelete()}>
+        <DialogSurface>
+          <DialogBody>
+            <DialogTitle>{t("appFeedback.deleteAccountTitle")}</DialogTitle>
+            <DialogContent>
+              <p>{t("appFeedback.deleteAccountConfirm")}</p>
+            </DialogContent>
+            <DialogActions>
+              <Button onClick={onCloseAccountDelete}>{t("common.cancel")}</Button>
+              <Button appearance="primary" onClick={onConfirmAccountDelete}>
+                {t("common.confirmDelete")}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+    </>
+  );
 }
 
-function ApiProfileDialogs({ deleteOpen, draft, editing, onChange, onCloseDelete, onCloseProfile, onConfirmDelete, onSave, profileOpen }: { deleteOpen: boolean; draft: ApiProfileDraft; editing: boolean; onChange: (draft: ApiProfileDraft) => void; onCloseDelete: () => void; onCloseProfile: () => void; onConfirmDelete: () => void; onSave: () => void; profileOpen: boolean }) {
-  return <><Dialog open={profileOpen}><DialogSurface><DialogBody><DialogTitle>{editing ? "编辑 API 配置" : "新增 API 配置"}</DialogTitle><DialogContent><div className="dialog-form"><Label>配置名称</Label><Input value={draft.name} onChange={(_, data) => onChange({ ...draft, name: data.value })} /><Label>API ID</Label><Input value={draft.api_id} onChange={(_, data) => onChange({ ...draft, api_id: data.value })} /><Label>API Hash</Label><Input value={draft.api_hash} onChange={(_, data) => onChange({ ...draft, api_hash: data.value })} /><Label>环境机型</Label><Input placeholder="例如 iPhone 13 Pro Max" value={draft.device_model} onChange={(_, data) => onChange({ ...draft, device_model: data.value })} /><Label>系统版本</Label><Input placeholder="例如 iOS 17.0" value={draft.system_version} onChange={(_, data) => onChange({ ...draft, system_version: data.value })} /><Label>App 版本</Label><Input placeholder="例如 8.4" value={draft.app_version} onChange={(_, data) => onChange({ ...draft, app_version: data.value })} /><Label>Lang Code</Label><Input placeholder="例如 en" value={draft.lang_code} onChange={(_, data) => onChange({ ...draft, lang_code: data.value })} /><Label>System Lang</Label><Input placeholder="例如 en-US" value={draft.system_lang_code} onChange={(_, data) => onChange({ ...draft, system_lang_code: data.value })} /><Label>Lang Pack</Label><Input placeholder="例如 android" value={draft.lang_pack} onChange={(_, data) => onChange({ ...draft, lang_pack: data.value })} /><Label>备注</Label><Input value={draft.description} onChange={(_, data) => onChange({ ...draft, description: data.value })} /><label className="check-row risk-dialog-check"><input checked={Boolean(draft.is_default)} onChange={(event) => onChange({ ...draft, is_default: event.target.checked })} type="checkbox" /> <span>设为默认配置</span></label></div></DialogContent><DialogActions><Button onClick={onCloseProfile}>取消</Button><Button appearance="primary" onClick={onSave}>保存配置</Button></DialogActions></DialogBody></DialogSurface></Dialog><Dialog open={deleteOpen}><DialogSurface><DialogBody><DialogTitle>删除 API 配置</DialogTitle><DialogContent><p>确认删除这组 API 配置吗？如果账号或分组仍在使用它，相关选择将失效。</p></DialogContent><DialogActions><Button onClick={onCloseDelete}>取消</Button><Button appearance="primary" onClick={onConfirmDelete}>确认删除</Button></DialogActions></DialogBody></DialogSurface></Dialog></>;
+function ProxyDialogs({
+  bulkOpen,
+  bulkText,
+  deleteOpen,
+  draft,
+  editing,
+  feedback,
+  onBulkChange,
+  onBulkSave,
+  onChange,
+  onCloseBulk,
+  onCloseDelete,
+  onCloseProxy,
+  onConfirmDelete,
+  onSave,
+  proxyOpen,
+}: {
+  bulkOpen: boolean;
+  bulkText: string;
+  deleteOpen: boolean;
+  draft: ProxyDraft;
+  editing: boolean;
+  feedback: { tone: "success" | "error"; text: string } | null;
+  onBulkChange: (value: string) => void;
+  onBulkSave: () => void;
+  onChange: (draft: ProxyDraft) => void;
+  onCloseBulk: () => void;
+  onCloseDelete: () => void;
+  onCloseProxy: () => void;
+  onConfirmDelete: () => void;
+  onSave: () => void;
+  proxyOpen: boolean;
+}) {
+  const { t } = useI18n();
+  return (
+    <>
+      <Dialog open={proxyOpen} onOpenChange={(_, data) => !data.open && onCloseProxy()}>
+        <DialogSurface>
+          <DialogBody>
+            <DialogTitle>{editing ? t("proxies.editProxyTitle") : t("proxies.newProxyTitle")}</DialogTitle>
+            <DialogContent>
+              <div className="dialog-form">
+                <p className="required-hint">
+                  {t("accounts.requiredFieldsHint")}
+                </p>
+                <Label>
+                  {t("proxies.proxyNameLabel")} <span className="required-mark">*</span>
+                </Label>
+                <Input
+                  value={draft.name}
+                  onChange={(_, data) =>
+                    onChange({ ...draft, name: data.value })
+                  }
+                />
+                <Label>
+                  {t("proxies.proxyTypeLabel")} <span className="required-mark">*</span>
+                </Label>
+                <Input value="SOCKS5" readOnly />
+                <Label>
+                  {t("proxies.proxyHostLabel")} <span className="required-mark">*</span>
+                </Label>
+                <Input
+                  placeholder={t("proxies.proxyHostPlaceholder")}
+                  value={draft.proxy_host}
+                  onChange={(_, data) =>
+                    onChange({ ...draft, proxy_host: data.value })
+                  }
+                />
+                <Label>
+                  {t("proxies.proxyPortLabel")} <span className="required-mark">*</span>
+                </Label>
+                <Input
+                  placeholder={t("proxies.proxyPortPlaceholder")}
+                  value={draft.proxy_port}
+                  onChange={(_, data) =>
+                    onChange({ ...draft, proxy_port: data.value })
+                  }
+                />
+                <Label>{t("proxies.proxyUsernameLabel")}</Label>
+                <Input
+                  placeholder={t("proxies.optionalPlaceholder")}
+                  value={draft.username}
+                  onChange={(_, data) =>
+                    onChange({ ...draft, username: data.value })
+                  }
+                />
+                <Label>{t("proxies.proxyPasswordLabel")}</Label>
+                <Input
+                  placeholder={t("proxies.optionalPlaceholder")}
+                  type="password"
+                  value={draft.password}
+                  onChange={(_, data) =>
+                    onChange({ ...draft, password: data.value })
+                  }
+                />
+              </div>
+            </DialogContent>
+            <DialogActions>
+              {feedback?.text ? (
+                <div
+                  className={
+                    feedback.tone === "error"
+                      ? "dialog-inline-feedback error"
+                      : "dialog-inline-feedback success"
+                  }
+                >
+                  {feedback.text}
+                </div>
+              ) : (
+                <div className="dialog-inline-feedback" />
+              )}
+              <Button onClick={onCloseProxy}>{t("common.cancel")}</Button>
+              <Button appearance="primary" onClick={onSave}>
+                {t("proxies.saveProxy")}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+      <Dialog open={bulkOpen} onOpenChange={(_, data) => !data.open && onCloseBulk()}>
+        <DialogSurface className="proxy-bulk-dialog-surface">
+          <DialogBody>
+            <DialogTitle>{t("proxies.bulkImportTitle")}</DialogTitle>
+            <DialogContent>
+              <div className="dialog-form proxy-bulk-dialog-form">
+                <p>
+                  {t("proxies.bulkImportHint")}
+                </p>
+                <textarea
+                  value={bulkText}
+                  onChange={(event) => onBulkChange(event.target.value)}
+                  placeholder={t("proxies.bulkImportPlaceholder")}
+                />
+              </div>
+            </DialogContent>
+            <DialogActions>
+              {feedback?.text ? (
+                <div
+                  className={
+                    feedback.tone === "error"
+                      ? "dialog-inline-feedback error"
+                      : "dialog-inline-feedback success"
+                  }
+                >
+                  {feedback.text}
+                </div>
+              ) : (
+                <div className="dialog-inline-feedback" />
+              )}
+              <Button onClick={onCloseBulk}>{t("common.cancel")}</Button>
+              <Button appearance="primary" onClick={onBulkSave}>
+                {t("proxies.startImport")}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+      <Dialog open={deleteOpen} onOpenChange={(_, data) => !data.open && onCloseDelete()}>
+        <DialogSurface>
+          <DialogBody>
+            <DialogTitle>{t("proxies.deleteTitle")}</DialogTitle>
+            <DialogContent>
+              <p>{t("proxies.deleteConfirm")}</p>
+            </DialogContent>
+            <DialogActions>
+              <Button onClick={onCloseDelete}>{t("common.cancel")}</Button>
+              <Button appearance="primary" onClick={onConfirmDelete}>
+                {t("common.confirmDelete")}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+    </>
+  );
+}
+
+function RiskDialogs({
+  deleteOpen,
+  draft,
+  editing,
+  onChange,
+  onCloseDelete,
+  onCloseTemplate,
+  onConfirmDelete,
+  onSave,
+  templateOpen,
+}: {
+  deleteOpen: boolean;
+  draft: RiskDraft;
+  editing: boolean;
+  onChange: (draft: RiskDraft) => void;
+  onCloseDelete: () => void;
+  onCloseTemplate: () => void;
+  onConfirmDelete: () => void;
+  onSave: () => void;
+  templateOpen: boolean;
+}) {
+  const { t } = useI18n();
+  const colorValue = /^#[0-9a-f]{6}$/i.test(draft.color)
+    ? draft.color
+    : "#0F6CBD";
+  const numberProps = {
+    inputMode: "numeric" as const,
+    min: 0,
+    step: 1,
+    type: "number" as const,
+  };
+
+  return (
+    <>
+      <Dialog open={templateOpen} onOpenChange={(_, data) => !data.open && onCloseTemplate()}>
+        <DialogSurface>
+          <DialogBody>
+            <DialogTitle>{editing ? t("appFeedback.editTemplate") : t("appFeedback.newTemplate")}</DialogTitle>
+            <DialogContent>
+              <div className="dialog-form">
+                <Label>{t("appFeedback.templateName")}</Label>
+                <Input
+                  value={draft.name}
+                  onChange={(_, data) =>
+                    onChange({ ...draft, name: data.value })
+                  }
+                />
+                <Label>{t("appFeedback.dmHourlyLimit")}</Label>
+                <Input
+                  {...numberProps}
+                  value={draft.hour}
+                  onChange={(_, data) =>
+                    onChange({ ...draft, hour: data.value })
+                  }
+                />
+                <Label>{t("appFeedback.dmDailyLimit")}</Label>
+                <Input
+                  {...numberProps}
+                  value={draft.day}
+                  onChange={(_, data) =>
+                    onChange({ ...draft, day: data.value })
+                  }
+                />
+                <Label>{t("appFeedback.dmIntervalSeconds")}</Label>
+                <Input
+                  {...numberProps}
+                  value={draft.dm_interval_seconds}
+                  onChange={(_, data) =>
+                    onChange({ ...draft, dm_interval_seconds: data.value })
+                  }
+                />
+                <Label>{t("appFeedback.joinDailyLimit")}</Label>
+                <Input
+                  {...numberProps}
+                  value={draft.join_day}
+                  onChange={(_, data) =>
+                    onChange({ ...draft, join_day: data.value })
+                  }
+                />
+                <Label>{t("appFeedback.groupMessageHourlyLimit")}</Label>
+                <Input
+                  {...numberProps}
+                  value={draft.gmsg_hour}
+                  onChange={(_, data) =>
+                    onChange({ ...draft, gmsg_hour: data.value })
+                  }
+                />
+                <Label>{t("appFeedback.groupMessageDailyLimit")}</Label>
+                <Input
+                  {...numberProps}
+                  value={draft.gmsg_day}
+                  onChange={(_, data) =>
+                    onChange({ ...draft, gmsg_day: data.value })
+                  }
+                />
+                <Label>{t("appFeedback.crossGroupMessageInterval")}</Label>
+                <Input
+                  {...numberProps}
+                  value={draft.cross_group_message_interval_seconds}
+                  onChange={(_, data) =>
+                    onChange({
+                      ...draft,
+                      cross_group_message_interval_seconds: data.value,
+                    })
+                  }
+                />
+                <Label>{t("appFeedback.notes")}</Label>
+                <Input
+                  value={draft.note}
+                  onChange={(_, data) =>
+                    onChange({ ...draft, note: data.value })
+                  }
+                />
+                <Label>{t("appFeedback.markerColor")}</Label>
+                <div className="color-picker-row">
+                  <input
+                    aria-label={t("appFeedback.markerColor")}
+                    type="color"
+                    value={colorValue}
+                    onChange={(event) =>
+                      onChange({ ...draft, color: event.target.value })
+                    }
+                  />
+                  <Input
+                    value={draft.color}
+                    onChange={(_, data) =>
+                      onChange({ ...draft, color: data.value })
+                    }
+                  />
+                </div>
+                <label className="check-row risk-dialog-check">
+                  <input
+                    checked={draft.passive_reply_unlimited}
+                    onChange={(event) =>
+                      onChange({
+                        ...draft,
+                        passive_reply_unlimited: event.target.checked,
+                      })
+                    }
+                    type="checkbox"
+                  />{" "}
+                  <span>{t("appFeedback.passiveReplyUnlimited")}</span>
+                </label>
+              </div>
+            </DialogContent>
+            <DialogActions>
+              <Button onClick={onCloseTemplate}>{t("common.cancel")}</Button>
+              <Button appearance="primary" onClick={onSave}>
+                {t("tgResources.save")}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+      <Dialog open={deleteOpen} onOpenChange={(_, data) => !data.open && onCloseDelete()}>
+        <DialogSurface>
+          <DialogBody>
+            <DialogTitle>{t("appFeedback.deleteTemplate")}</DialogTitle>
+            <DialogContent>
+              <p>{t("appFeedback.deleteTemplateConfirm")}</p>
+            </DialogContent>
+            <DialogActions>
+              <Button onClick={onCloseDelete}>{t("common.cancel")}</Button>
+              <Button appearance="primary" onClick={onConfirmDelete}>
+                {t("common.confirmDelete")}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+    </>
+  );
+}
+
+function ApiProfileDialogs({
+  deleteOpen,
+  draft,
+  editing,
+  onChange,
+  onCloseDelete,
+  onCloseProfile,
+  onConfirmDelete,
+  onSave,
+  profileOpen,
+}: {
+  deleteOpen: boolean;
+  draft: ApiProfileDraft;
+  editing: boolean;
+  onChange: (draft: ApiProfileDraft) => void;
+  onCloseDelete: () => void;
+  onCloseProfile: () => void;
+  onConfirmDelete: () => void;
+  onSave: () => void;
+  profileOpen: boolean;
+}) {
+  const { t } = useI18n();
+  return (
+    <>
+      <Dialog open={profileOpen} onOpenChange={(_, data) => !data.open && onCloseProfile()}>
+        <DialogSurface>
+          <DialogBody>
+            <DialogTitle>
+              {editing ? t("appFeedback.editApiProfile") : t("appFeedback.newApiProfile")}
+            </DialogTitle>
+            <DialogContent>
+              <div className="dialog-form">
+                <Label>{t("appFeedback.profileName")}</Label>
+                <Input
+                  value={draft.name}
+                  onChange={(_, data) =>
+                    onChange({ ...draft, name: data.value })
+                  }
+                />
+                <Label>API ID</Label>
+                <Input
+                  value={draft.api_id}
+                  onChange={(_, data) =>
+                    onChange({ ...draft, api_id: data.value })
+                  }
+                />
+                <Label>API Hash</Label>
+                <Input
+                  value={draft.api_hash}
+                  onChange={(_, data) =>
+                    onChange({ ...draft, api_hash: data.value })
+                  }
+                />
+                <Label>{t("appFeedback.deviceModel")}</Label>
+                <Input
+                  placeholder={t("appFeedback.exampleDeviceModel")}
+                  value={draft.device_model}
+                  onChange={(_, data) =>
+                    onChange({ ...draft, device_model: data.value })
+                  }
+                />
+                <Label>{t("appFeedback.systemVersion")}</Label>
+                <Input
+                  placeholder={t("appFeedback.exampleSystemVersion")}
+                  value={draft.system_version}
+                  onChange={(_, data) =>
+                    onChange({ ...draft, system_version: data.value })
+                  }
+                />
+                <Label>{t("appFeedback.appVersion")}</Label>
+                <Input
+                  placeholder={t("appFeedback.exampleAppVersion")}
+                  value={draft.app_version}
+                  onChange={(_, data) =>
+                    onChange({ ...draft, app_version: data.value })
+                  }
+                />
+                <Label>Lang Code</Label>
+                <Input
+                  placeholder={t("appFeedback.exampleLangCode")}
+                  value={draft.lang_code}
+                  onChange={(_, data) =>
+                    onChange({ ...draft, lang_code: data.value })
+                  }
+                />
+                <Label>System Lang</Label>
+                <Input
+                  placeholder={t("appFeedback.exampleSystemLang")}
+                  value={draft.system_lang_code}
+                  onChange={(_, data) =>
+                    onChange({ ...draft, system_lang_code: data.value })
+                  }
+                />
+                <Label>Lang Pack</Label>
+                <Input
+                  placeholder={t("appFeedback.exampleLangPack")}
+                  value={draft.lang_pack}
+                  onChange={(_, data) =>
+                    onChange({ ...draft, lang_pack: data.value })
+                  }
+                />
+                <Label>{t("appFeedback.notes")}</Label>
+                <Input
+                  value={draft.description}
+                  onChange={(_, data) =>
+                    onChange({ ...draft, description: data.value })
+                  }
+                />
+                <label className="check-row risk-dialog-check">
+                  <input
+                    checked={Boolean(draft.is_default)}
+                    onChange={(event) =>
+                      onChange({ ...draft, is_default: event.target.checked })
+                    }
+                    type="checkbox"
+                  />{" "}
+                  <span>{t("appFeedback.setDefaultProfile")}</span>
+                </label>
+              </div>
+            </DialogContent>
+            <DialogActions>
+              <Button onClick={onCloseProfile}>{t("common.cancel")}</Button>
+              <Button appearance="primary" onClick={onSave}>
+                {t("appFeedback.saveConfig")}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+      <Dialog open={deleteOpen} onOpenChange={(_, data) => !data.open && onCloseDelete()}>
+        <DialogSurface>
+          <DialogBody>
+            <DialogTitle>{t("appFeedback.deleteApiProfile")}</DialogTitle>
+            <DialogContent>
+              <p>
+                {t("appFeedback.deleteApiProfileConfirm")}
+              </p>
+            </DialogContent>
+            <DialogActions>
+              <Button onClick={onCloseDelete}>{t("common.cancel")}</Button>
+              <Button appearance="primary" onClick={onConfirmDelete}>
+                {t("common.confirmDelete")}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+    </>
+  );
 }
 
 function countCommaLines(value: string) {
-  return value.split(/[,，\n]+/).map((item) => item.trim()).filter(Boolean).length;
+  return value
+    .split(/[,，\n]+/)
+    .map((item) => item.trim())
+    .filter(Boolean).length;
 }
 
 function countLines(value: string) {
-  return value.split(/\n+/).map((item) => item.trim()).filter(Boolean).length;
+  return value
+    .split(/\n+/)
+    .map((item) => item.trim())
+    .filter(Boolean).length;
 }
 
-function inferGroupName(groupLink: string) {
+function inferGroupName(groupLink: string, fallback = "Unnamed Group") {
   const cleaned = normalizeTaskGroupLink(groupLink);
-  return cleaned || "未命名群";
+  return cleaned || fallback;
 }
 
 function AccountPickerIcon() {
   return (
-    <svg aria-hidden="true" fill="none" height="18" viewBox="0 0 24 24" width="18">
-      <path d="M15.5 15.5L21 21" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" />
+    <svg
+      aria-hidden="true"
+      fill="none"
+      height="18"
+      viewBox="0 0 24 24"
+      width="18"
+    >
+      <path
+        d="M15.5 15.5L21 21"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeWidth="1.8"
+      />
       <circle cx="10" cy="10" r="5.5" stroke="currentColor" strokeWidth="1.8" />
-      <path d="M4.5 21C5.6 18.9 7.6 17.8 10 17.8" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" />
+      <path
+        d="M4.5 21C5.6 18.9 7.6 17.8 10 17.8"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeWidth="1.8"
+      />
     </svg>
   );
 }
 
-function LegacyTaskDialogsUnused({ accounts, accountGroups, draft, editing, onChange, onClose, onPreviewFirstReplies, onSave, open }: { accounts: Account[]; accountGroups: AccountGroup[]; draft: TaskDraft; editing: boolean; onChange: (draft: TaskDraft) => void; onClose: () => void; onPreviewFirstReplies: () => void; onSave: (nextStatus?: TaskDraft["status"]) => void; open: boolean }) {
+function LegacyTaskDialogsUnused({
+  accounts,
+  accountGroups,
+  draft,
+  editing,
+  onChange,
+  onClose,
+  onPreviewFirstReplies,
+  onSave,
+  open,
+}: {
+  accounts: Account[];
+  accountGroups: AccountGroup[];
+  draft: TaskDraft;
+  editing: boolean;
+  onChange: (draft: TaskDraft) => void;
+  onClose: () => void;
+  onPreviewFirstReplies: () => void;
+  onSave: (nextStatus?: TaskDraft["status"]) => void;
+  open: boolean;
+}) {
+  const { t } = useI18n();
   const isNurture = draft.category === "nurture";
   const isForward = !isNurture && draft.behavior_mode === "forward";
-  const selectedAccounts = accounts.filter((account) => draft.task_groups.flatMap((item) => item.account_ids).includes(account.id));
+  const selectedAccounts = accounts.filter((account) =>
+    draft.task_groups.flatMap((item) => item.account_ids).includes(account.id),
+  );
+  const monitorLabel = t("tasksConsole.monitorTask");
+  const nurtureLabel = t("tasksConsole.accountNurture");
+  const forwardLabel = t("legacyTaskDialog.forward");
+  const dmLabel = t("legacyTaskDialog.directMessage");
+  const templateLabel = isForward
+    ? t("legacyTaskDialog.forwardTarget")
+    : t("legacyTaskDialog.firstReplyOrPrompt");
   const summary = [
-    `任务：${draft.name.trim() || "未命名"}`,
-    `分类 ${draft.category === "monitor" ? "监控任务" : "养号任务"}`,
-    `行为 ${isForward ? "转发" : "私聊"}`,
-    `关键词 ${countCommaLines(draft.keywords)} 个`,
-    `${isForward ? "转发目标" : "首句模板"} ${countLines(draft.first_reply_templates)} 条`,
-    `已选群 ${draft.task_groups.length} 个`,
-    `账号 ${new Set(draft.task_groups.flatMap((item) => item.account_ids)).size} 个`,
-    `策略 ${isForward ? "转发" : draft.ai_followup_enabled ? "AI续聊" : "人工接管"}`,
+    t("legacyTaskDialog.taskSummary", {
+      name: draft.name.trim() || t("legacyTaskDialog.unnamed"),
+    }),
+    t("legacyTaskDialog.categorySummary", {
+      category: draft.category === "monitor" ? monitorLabel : nurtureLabel,
+    }),
+    t("legacyTaskDialog.behaviorSummary", {
+      behavior: isForward ? forwardLabel : dmLabel,
+    }),
+    t("legacyTaskDialog.keywordSummary", {
+      count: countCommaLines(draft.keywords),
+    }),
+    t("legacyTaskDialog.templateSummary", {
+      label: templateLabel,
+      count: countLines(draft.first_reply_templates),
+    }),
+    t("legacyTaskDialog.selectedGroupsSummary", {
+      count: draft.task_groups.length,
+    }),
+    t("legacyTaskDialog.accountsSummary", {
+      count: new Set(draft.task_groups.flatMap((item) => item.account_ids)).size,
+    }),
+    t("legacyTaskDialog.strategySummary", {
+      strategy: isForward
+        ? forwardLabel
+        : draft.ai_followup_enabled
+          ? t("legacyTaskDialog.aiFollowup")
+          : t("tasksConsole.manualHandoff"),
+    }),
   ].join(" · ");
   const groupedAccounts = accountGroups
-    .map((group) => ({ group, items: accounts.filter((account) => account.group_id === group.id) }))
+    .map((group) => ({
+      group,
+      items: accounts.filter((account) => account.group_id === group.id),
+    }))
     .filter((entry) => entry.items.length > 0);
-  const ungroupedAccounts = accounts.filter((account) => account.group_id == null);
+  const ungroupedAccounts = accounts.filter(
+    (account) => account.group_id == null,
+  );
   const [pendingGroupLink, setPendingGroupLink] = useState("");
   const [pendingAccountIds, setPendingAccountIds] = useState<number[]>([]);
   const [accountPickerOpen, setAccountPickerOpen] = useState(false);
@@ -4123,7 +11784,7 @@ function LegacyTaskDialogsUnused({ accounts, accountGroups, draft, editing, onCh
       ...draft.task_groups,
       {
         group_link: groupLink,
-        group_name: inferGroupName(groupLink),
+        group_name: inferGroupName(groupLink, t("appFeedback.unnamedGroup")),
         member_count: 0,
         account_ids: pendingAccountIds,
       },
@@ -4131,203 +11792,1227 @@ function LegacyTaskDialogsUnused({ accounts, accountGroups, draft, editing, onCh
     update({
       task_groups: nextGroups,
       group_links: nextGroups.map((item) => item.group_link),
-      account_ids: Array.from(new Set(nextGroups.flatMap((item) => item.account_ids))),
+      account_ids: Array.from(
+        new Set(nextGroups.flatMap((item) => item.account_ids)),
+      ),
     });
     setPendingGroupLink("");
     setPendingAccountIds([]);
   }
 
   function removeTaskGroup(index: number) {
-    const nextGroups = draft.task_groups.filter((_, itemIndex) => itemIndex !== index);
+    const nextGroups = draft.task_groups.filter(
+      (_, itemIndex) => itemIndex !== index,
+    );
     update({
       task_groups: nextGroups,
       group_links: nextGroups.map((item) => item.group_link),
-      account_ids: Array.from(new Set(nextGroups.flatMap((item) => item.account_ids))),
+      account_ids: Array.from(
+        new Set(nextGroups.flatMap((item) => item.account_ids)),
+      ),
     });
   }
 
-  return <Dialog open={open}><DialogSurface className="task-dialog-surface"><DialogBody><DialogTitle>{editing ? "编辑任务" : "新建任务"}</DialogTitle><DialogContent className="task-dialog-content"><div className="task-dialog-layout"><section className="task-form-card"><div className="task-summary-banner">{summary}</div><div className="task-form-section"><div><h3>任务配置</h3></div><div className="task-form-grid top"><label><select value={draft.category} onChange={(event) => update({ category: event.target.value, behavior_mode: event.target.value === "nurture" ? "dm" : draft.behavior_mode })}><option value="monitor">监控任务</option><option value="nurture">养号任务</option></select></label><label><select disabled={isNurture} value={draft.behavior_mode} onChange={(event) => update({ behavior_mode: event.target.value })}><option value="dm">私聊</option><option value="forward">转发</option></select></label><label><Input placeholder="任务名称" value={draft.name} onChange={(_, data) => update({ name: data.value })} /></label><label className="span-2"><Input disabled={isNurture} placeholder="多个关键词用换行分隔" value={draft.keywords} onChange={(_, data) => update({ keywords: data.value })} /></label></div></div><div className="task-form-section"><div className="task-section-head inline"><div><h3>{isForward ? "转发目标" : "首句模板 / AI 提示词"}</h3></div>{!isForward && !isNurture && <div className="task-toggle-row"><label className="check-row"><input checked={draft.ai_followup_enabled} onChange={(event) => update({ ai_followup_enabled: event.target.checked })} type="checkbox" /> <span>AI续聊</span></label><label className="check-row"><input checked={draft.ai_prompt_enabled} onChange={(event) => update({ ai_prompt_enabled: event.target.checked })} type="checkbox" /> <span>AI首句生成</span></label>{draft.ai_prompt_enabled && <Button appearance="secondary" className="task-preview-button" onClick={onPreviewFirstReplies}>预测生成效果</Button>}</div>}</div><label><textarea placeholder={isForward ? "每行一个目标" : "每行一条；可以是固定话术，也可以写成 AI 生成提示词。"} rows={6} value={draft.first_reply_templates} onChange={(event) => update({ first_reply_templates: event.target.value })} /></label></div><div className="task-form-section"><div className="task-section-head"><div><h3>监控群与账号</h3></div></div><div className="task-group-input-row"><Input placeholder="群链接" value={pendingGroupLink} onChange={(_, data) => setPendingGroupLink(data.value)} /><Input placeholder="监控账号" value={pendingAccountIds.map((accountId) => accounts.find((account) => account.id === accountId)?.phone || accountId).join("，")} readOnly /><Button appearance="secondary" onClick={addTaskGroup}>确认添加</Button></div><div className="task-group-table"><div className="task-group-table-header"><span>群链接</span><span>群名称</span><span>群人数</span><span>已分配监控账号</span><span>操作</span></div>{draft.task_groups.length === 0 ? <div className="task-group-table-empty">暂无监控群，点击“确认添加”添加第一条。</div> : draft.task_groups.map((item, index) => <div className="task-group-table-row" key={`${item.group_link}-${index}`}><span title={item.group_link}>{item.group_link}</span><strong>{item.group_name || inferGroupName(item.group_link)}</strong><span>{item.member_count || 0}</span><span>{item.account_ids.map((accountId) => accounts.find((account) => account.id === accountId)?.phone || accountId).join("，") || "未分配"}</span><div className="row-actions"><Button appearance="subtle" onClick={() => removeTaskGroup(index)}>删除</Button></div></div>)}</div><div className="task-account-panel"><strong>监控账号</strong><div className="task-account-groups">{groupedAccounts.map(({ group, items }) => <div className="task-account-group" key={group.id}><div className="task-account-group-title">{group.name}</div>{items.map((account) => <label className="task-account-option" key={account.id}><input checked={pendingAccountIds.includes(account.id)} onChange={(event) => toggleAccount(account.id, event.target.checked)} type="checkbox" /> <span>{account.phone || "-"}</span><small>{account.display_name || account.group_name || "未命名账号"}</small></label>)}</div>)}{ungroupedAccounts.length > 0 && <div className="task-account-group"><div className="task-account-group-title">未分组</div>{ungroupedAccounts.map((account) => <label className="task-account-option" key={account.id}><input checked={pendingAccountIds.includes(account.id)} onChange={(event) => toggleAccount(account.id, event.target.checked)} type="checkbox" /> <span>{account.phone || "-"}</span><small>{account.display_name || "未命名账号"}</small></label>)}</div>}</div></div></div></section></div></DialogContent><DialogActions><Button onClick={onClose}>取消</Button><Button appearance="secondary" onClick={() => onSave("draft")}>保存草稿</Button><Button appearance="primary" onClick={() => onSave("running")}>保存并启动</Button></DialogActions></DialogBody></DialogSurface></Dialog>;
+  return (
+    <Dialog open={open} onOpenChange={(_, data) => !data.open && onClose()}>
+      <DialogSurface className="task-dialog-surface">
+        <DialogBody>
+          <DialogTitle>
+            {editing
+              ? t("legacyTaskDialog.editTask")
+              : t("legacyTaskDialog.newTask")}
+          </DialogTitle>
+          <DialogContent className="task-dialog-content">
+            <div className="task-dialog-layout">
+              <section className="task-form-card">
+                <div className="task-summary-banner">{summary}</div>
+                <div className="task-form-section">
+                  <div>
+                    <h3>{t("legacyTaskDialog.config")}</h3>
+                  </div>
+                  <div className="task-form-grid top">
+                    <label>
+                      <select
+                        value={draft.category}
+                        onChange={(event) =>
+                          update({
+                            category: event.target.value,
+                            behavior_mode:
+                              event.target.value === "nurture"
+                                ? "dm"
+                                : draft.behavior_mode,
+                          })
+                        }
+                      >
+                        <option value="monitor">{monitorLabel}</option>
+                        <option value="nurture">{nurtureLabel}</option>
+                      </select>
+                    </label>
+                    <label>
+                      <select
+                        disabled={isNurture}
+                        value={draft.behavior_mode}
+                        onChange={(event) =>
+                          update({ behavior_mode: event.target.value })
+                        }
+                      >
+                        <option value="dm">{dmLabel}</option>
+                        <option value="forward">{forwardLabel}</option>
+                      </select>
+                    </label>
+                    <label>
+                      <Input
+                        placeholder={t("legacyTaskDialog.taskName")}
+                        value={draft.name}
+                        onChange={(_, data) => update({ name: data.value })}
+                      />
+                    </label>
+                    <label className="span-2">
+                      <Input
+                        disabled={isNurture}
+                        placeholder={t("legacyTaskDialog.keywordsPlaceholder")}
+                        value={draft.keywords}
+                        onChange={(_, data) => update({ keywords: data.value })}
+                      />
+                    </label>
+                  </div>
+                </div>
+                <div className="task-form-section">
+                  <div className="task-section-head inline">
+                    <div>
+                      <h3>{templateLabel}</h3>
+                    </div>
+                    {!isForward && !isNurture && (
+                      <div className="task-toggle-row">
+                        <label className="check-row">
+                          <input
+                            checked={draft.ai_followup_enabled}
+                            onChange={(event) =>
+                              update({
+                                ai_followup_enabled: event.target.checked,
+                              })
+                            }
+                            type="checkbox"
+                          />{" "}
+                          <span>{t("legacyTaskDialog.aiFollowup")}</span>
+                        </label>
+                        <label className="check-row">
+                          <input
+                            checked={draft.ai_prompt_enabled}
+                            onChange={(event) =>
+                              update({
+                                ai_prompt_enabled: event.target.checked,
+                              })
+                            }
+                            type="checkbox"
+                          />{" "}
+                          <span>{t("legacyTaskDialog.aiFirstReply")}</span>
+                        </label>
+                        {draft.ai_prompt_enabled && (
+                          <Button
+                            appearance="secondary"
+                            className="task-preview-button"
+                            onClick={onPreviewFirstReplies}
+                          >
+                            {t("legacyTaskDialog.preview")}
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  <label>
+                    <textarea
+                      placeholder={
+                        isForward
+                          ? t("legacyTaskDialog.targetPlaceholder")
+                          : t("legacyTaskDialog.templatePlaceholder")
+                      }
+                      rows={6}
+                      value={draft.first_reply_templates}
+                      onChange={(event) =>
+                        update({ first_reply_templates: event.target.value })
+                      }
+                    />
+                  </label>
+                </div>
+                <div className="task-form-section">
+                  <div className="task-section-head">
+                    <div>
+                      <h3>{t("legacyTaskDialog.monitorGroupsAccounts")}</h3>
+                    </div>
+                  </div>
+                  <div className="task-group-input-row">
+                    <Input
+                      placeholder={t("legacyTaskDialog.groupLink")}
+                      value={pendingGroupLink}
+                      onChange={(_, data) => setPendingGroupLink(data.value)}
+                    />
+                    <Input
+                      placeholder={t("legacyTaskDialog.monitorAccount")}
+                      value={pendingAccountIds
+                        .map(
+                          (accountId) =>
+                            accounts.find((account) => account.id === accountId)
+                              ?.phone || accountId,
+                        )
+                        .join("，")}
+                      readOnly
+                    />
+                    <Button appearance="secondary" onClick={addTaskGroup}>
+                      {t("legacyTaskDialog.confirmAdd")}
+                    </Button>
+                  </div>
+                  <div className="task-group-table">
+                    <div className="task-group-table-header">
+                      <span>{t("legacyTaskDialog.groupLink")}</span>
+                      <span>{t("legacyTaskDialog.groupName")}</span>
+                      <span>{t("legacyTaskDialog.memberCount")}</span>
+                      <span>{t("legacyTaskDialog.assignedAccounts")}</span>
+                      <span>{t("settings.actions")}</span>
+                    </div>
+                    {draft.task_groups.length === 0 ? (
+                      <div className="task-group-table-empty">
+                        {t("legacyTaskDialog.noMonitorGroups")}
+                      </div>
+                    ) : (
+                      draft.task_groups.map((item, index) => (
+                        <div
+                          className="task-group-table-row"
+                          key={`${item.group_link}-${index}`}
+                        >
+                          <span title={item.group_link}>{item.group_link}</span>
+                          <strong>
+                            {item.group_name || inferGroupName(item.group_link, t("appFeedback.unnamedGroup"))}
+                          </strong>
+                          <span>{item.member_count || 0}</span>
+                          <span>
+                            {item.account_ids
+                              .map(
+                                (accountId) =>
+                                  accounts.find(
+                                    (account) => account.id === accountId,
+                                  )?.phone || accountId,
+                              )
+                              .join("，") || t("legacyTaskDialog.unassigned")}
+                          </span>
+                          <div className="row-actions">
+                            <Button
+                              appearance="subtle"
+                              onClick={() => removeTaskGroup(index)}
+                            >
+                              {t("common.delete")}
+                            </Button>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                  <div className="task-account-panel">
+                    <strong>{t("legacyTaskDialog.monitorAccount")}</strong>
+                    <div className="task-account-groups">
+                      {groupedAccounts.map(({ group, items }) => (
+                        <div className="task-account-group" key={group.id}>
+                          <div className="task-account-group-title">
+                            {group.name}
+                          </div>
+                          {items.map((account) => (
+                            <label
+                              className="task-account-option"
+                              key={account.id}
+                            >
+                              <input
+                                checked={pendingAccountIds.includes(account.id)}
+                                onChange={(event) =>
+                                  toggleAccount(
+                                    account.id,
+                                    event.target.checked,
+                                  )
+                                }
+                                type="checkbox"
+                              />{" "}
+                              <span>{account.phone || "-"}</span>
+                              <small>
+                                {account.display_name ||
+                                  account.group_name ||
+                                  t("appFeedback.unnamedAccount")}
+                              </small>
+                            </label>
+                          ))}
+                        </div>
+                      ))}
+                      {ungroupedAccounts.length > 0 && (
+                        <div className="task-account-group">
+                          <div className="task-account-group-title">{t("appFeedback.ungrouped")}</div>
+                          {ungroupedAccounts.map((account) => (
+                            <label
+                              className="task-account-option"
+                              key={account.id}
+                            >
+                              <input
+                                checked={pendingAccountIds.includes(account.id)}
+                                onChange={(event) =>
+                                  toggleAccount(
+                                    account.id,
+                                    event.target.checked,
+                                  )
+                                }
+                                type="checkbox"
+                              />{" "}
+                              <span>{account.phone || "-"}</span>
+                              <small>
+                                {account.display_name || t("appFeedback.unnamedAccount")}
+                              </small>
+                            </label>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </DialogContent>
+          <DialogActions>
+            <Button onClick={onClose}>{t("common.cancel")}</Button>
+            <Button appearance="secondary" onClick={() => onSave("draft")}>
+              {t("legacyTaskDialog.saveDraft")}
+            </Button>
+            <Button appearance="primary" onClick={() => onSave("running")}>
+              {t("legacyTaskDialog.saveAndStart")}
+            </Button>
+          </DialogActions>
+        </DialogBody>
+      </DialogSurface>
+    </Dialog>
+  );
 }
 
-function SessionImportDialogs({ accountGroups, apiProfiles, onChange, onClose, onSave, open, proxies, proxySubscriptions, value }: { accountGroups: AccountGroup[]; apiProfiles: ApiProfile[]; onChange: (value: { directory: string; group_id: string; api_profile_id: string; proxy_source: "inherit" | "manual" | "subscription"; proxy_id: string }) => void; onClose: () => void; onSave: () => void; open: boolean; proxies: ProxyRow[]; proxySubscriptions: ProxySubscriptionRow[]; value: { directory: string; group_id: string; api_profile_id: string; proxy_source: "inherit" | "manual" | "subscription"; proxy_id: string } }) {
+function SessionImportDialogs({
+  accountGroups,
+  apiProfiles,
+  onChange,
+  onClose,
+  onSave,
+  open,
+  proxies,
+  proxySubscriptions,
+  value,
+}: {
+  accountGroups: AccountGroup[];
+  apiProfiles: ApiProfile[];
+  onChange: (value: {
+    directory: string;
+    group_id: string;
+    api_profile_id: string;
+    proxy_source: "inherit" | "manual" | "subscription";
+    proxy_id: string;
+    harden_after_import: boolean;
+  }) => void;
+  onClose: () => void;
+  onSave: () => void;
+  open: boolean;
+  proxies: ProxyRow[];
+  proxySubscriptions: ProxySubscriptionRow[];
+  value: {
+    directory: string;
+    group_id: string;
+    api_profile_id: string;
+    proxy_source: "inherit" | "manual" | "subscription";
+    proxy_id: string;
+    harden_after_import: boolean;
+  };
+}) {
+  const { t } = useI18n();
   const proxyOptions = splitProxyOptions(proxies);
-  const visibleImportProxies = value.proxy_source === "subscription" ? proxyOptions.subscription : proxyOptions.manual;
-  return <Dialog open={open}><DialogSurface><DialogBody><DialogTitle>导入 Session</DialogTitle><DialogContent><div className="dialog-form"><Label>Session 目录</Label><Input value={value.directory} onChange={(_, data) => onChange({ ...value, directory: data.value })} /><Label>所在分组</Label><select value={value.group_id} onChange={(event) => onChange({ ...value, group_id: event.target.value })}><option value="">未分组</option>{accountGroups.map((group) => <option key={group.id} value={String(group.id)}>{group.name}</option>)}</select><Label>API 配置</Label><select value={value.api_profile_id} onChange={(event) => onChange({ ...value, api_profile_id: event.target.value })}><option value="">默认跟随分组</option>{apiProfiles.map((profile) => <option key={profile.id} value={String(profile.id)}>{profile.name}</option>)}</select><Label>代理</Label><label className="account-proxy-field"><div className="account-proxy-picker-grid"><select value={value.proxy_source} onChange={(event) => onChange({ ...value, proxy_source: event.target.value as "inherit" | "manual" | "subscription", proxy_id: "" })}><option value="inherit">跟随分组</option><option value="subscription">机场订阅</option><option value="manual">手动代理</option></select><select disabled={value.proxy_source === "inherit"} value={value.proxy_id} onChange={(event) => onChange({ ...value, proxy_id: event.target.value })}><option value="">{value.proxy_source === "inherit" ? "跟随分组设置" : "请选择具体代理"}</option>{visibleImportProxies.map((proxy) => <option key={proxy.id} value={String(proxy.id)}>{proxyOptionLabel(proxy, proxySubscriptions)}</option>)}</select></div><small className="account-proxy-field-hint">一级先选代理来源，二级再选具体代理；选项后缀会直接显示该代理当前测速结果。</small></label><p>会递归扫描所选目录及所有子目录中的 .session 文件。</p></div></DialogContent><DialogActions><Button onClick={onClose}>取消</Button><Button appearance="primary" onClick={onSave}>扫描并导入</Button></DialogActions></DialogBody></DialogSurface></Dialog>;
+  const visibleImportProxies =
+    value.proxy_source === "subscription"
+      ? proxyOptions.subscription
+      : proxyOptions.manual;
+  return (
+    <Dialog open={open} onOpenChange={(_, data) => !data.open && onClose()}>
+      <DialogSurface>
+        <DialogBody>
+          <DialogTitle>{t("appFeedback.importSessionTitle")}</DialogTitle>
+          <DialogContent>
+            <div className="dialog-form">
+              <Label>{t("appFeedback.sessionDirectory")}</Label>
+              <Input
+                value={value.directory}
+                onChange={(_, data) =>
+                  onChange({ ...value, directory: data.value })
+                }
+              />
+              <Label>{t("appFeedback.accountGroupLabel")}</Label>
+              <select
+                value={value.group_id}
+                onChange={(event) =>
+                  onChange({ ...value, group_id: event.target.value })
+                }
+              >
+                <option value="">{t("appFeedback.ungrouped")}</option>
+                {accountGroups.map((group) => (
+                  <option key={group.id} value={String(group.id)}>
+                    {group.name}
+                  </option>
+                ))}
+              </select>
+              <Label>{t("appFeedback.apiConfig")}</Label>
+              <select
+                value={value.api_profile_id}
+                onChange={(event) =>
+                  onChange({ ...value, api_profile_id: event.target.value })
+                }
+              >
+                <option value="">{t("appFeedback.defaultFollowGroup")}</option>
+                {apiProfiles.map((profile) => (
+                  <option key={profile.id} value={String(profile.id)}>
+                    {profile.name}
+                  </option>
+                ))}
+              </select>
+              <Label>{t("appFeedback.proxyLabel")}</Label>
+              <label className="account-proxy-field">
+                <div className="account-proxy-picker-grid">
+                  <select
+                    value={value.proxy_source}
+                    onChange={(event) =>
+                      onChange({
+                        ...value,
+                        proxy_source: event.target.value as
+                          | "inherit"
+                          | "manual"
+                          | "subscription",
+                        proxy_id: "",
+                      })
+                    }
+                  >
+                    <option value="inherit">{t("appFeedback.inheritGroup")}</option>
+                    <option value="subscription">{t("appFeedback.subscriptionProxy")}</option>
+                    <option value="manual">{t("appFeedback.manualProxy")}</option>
+                  </select>
+                  <select
+                    disabled={value.proxy_source === "inherit"}
+                    value={value.proxy_id}
+                    onChange={(event) =>
+                      onChange({ ...value, proxy_id: event.target.value })
+                    }
+                  >
+                    <option value="">
+                      {value.proxy_source === "inherit"
+                        ? t("appFeedback.followGroupSetting")
+                        : t("appFeedback.chooseProxy")}
+                    </option>
+                    {visibleImportProxies.map((proxy) => (
+                      <option key={proxy.id} value={String(proxy.id)}>
+                        {proxyOptionLabel(proxy, proxySubscriptions, t)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <small className="account-proxy-field-hint">
+                  {t("appFeedback.proxyPickerHint")}
+                </small>
+              </label>
+              <label className="account-proxy-field">
+                <span>
+                  <input
+                    checked={value.harden_after_import}
+                    onChange={(event) =>
+                      onChange({ ...value, harden_after_import: event.target.checked })
+                    }
+                    type="checkbox"
+                  />{" "}
+                  {t("appFeedback.hardenAfterImport")}
+                </span>
+                <small className="account-proxy-field-hint">
+                  {t("appFeedback.hardenAfterImportHint")}
+                </small>
+              </label>
+              <p>{t("appFeedback.importSessionRecursive")}</p>
+            </div>
+          </DialogContent>
+          <DialogActions>
+            <Button onClick={onClose}>{t("common.cancel")}</Button>
+            <Button appearance="primary" onClick={onSave}>
+              {t("appFeedback.scanAndImport")}
+            </Button>
+          </DialogActions>
+        </DialogBody>
+      </DialogSurface>
+    </Dialog>
+  );
 }
 
-function ProxySubscriptionDialogs({ draft, editing, onChange, onClose, onSave, open }: { draft: ProxySubscriptionDraft; editing: boolean; onChange: (draft: ProxySubscriptionDraft) => void; onClose: () => void; onSave: () => void; open: boolean }) {
-  return <Dialog open={open}><DialogSurface><DialogBody><DialogTitle>{editing ? "编辑订阅" : "新建订阅"}</DialogTitle><DialogContent><div className="dialog-form"><p>只需要填写订阅地址即可导入。名称可选，留空会自动根据链接生成。</p><Label>订阅名称（可选）</Label><Input placeholder="例如 我的主订阅" value={draft.name} onChange={(_, data) => onChange({ ...draft, name: data.value })} /><Label>订阅地址</Label><Input placeholder="https://example.com/subscribe" value={draft.subscription_url} onChange={(_, data) => onChange({ ...draft, subscription_url: data.value })} /></div></DialogContent><DialogActions><Button onClick={onClose}>取消</Button><Button appearance="primary" onClick={onSave}>{editing ? "保存并刷新" : "导入订阅"}</Button></DialogActions></DialogBody></DialogSurface></Dialog>;
-}
-
-function SettingsView({ apiProfiles, draft, onAddApi, onChange, onDeleteApi, onEditApi, onSave, onToggleApiDefault }: { apiProfiles: ApiProfile[]; draft: Settings | null; onAddApi: () => void; onChange: (settings: Settings) => void; onDeleteApi: (id: number) => void; onEditApi: (profile: ApiProfile) => void; onSave: () => void; onToggleApiDefault: (profile: ApiProfile, isDefault: boolean) => void }) {
-  return <SettingsViewV2 apiProfiles={apiProfiles} draft={draft} onAddApi={onAddApi} onChange={onChange} onDeleteApi={onDeleteApi} onEditApi={onEditApi} onSave={onSave} onToggleApiDefault={onToggleApiDefault} />;
-  const value = draft ?? { session_dir: "backend/data/sessions", tdata_dir: "backend/data/tdata", log_dir: "backend/data/logs", socks5_port_start: 11001, socks5_port_end: 11999, debug_mode: true, ai_mode: "builtin", ai_provider: "openai", ai_api_key: "", ai_model_name: "", ai_base_url: "" };
-  const providerOptions = [...Object.entries(AI_PROVIDER_DEFAULTS).map(([key, item]) => ({ value: key, label: item.label })), { value: "custom", label: "自定义" }];
-  const selectedProviderDefault = AI_PROVIDER_DEFAULTS[value.ai_provider];
-  const isCustomAiProvider = value.ai_provider === "custom";
-  useEffect(() => {
-    const addressInput = document.querySelector(".settings-ai-grid label:nth-child(4) input");
-    if (addressInput instanceof HTMLInputElement) {
-      addressInput.readOnly = !isCustomAiProvider;
-    }
-    if (!isCustomAiProvider && selectedProviderDefault && value.ai_base_url !== selectedProviderDefault.baseUrl) {
-      onChange({ ...value, ai_base_url: selectedProviderDefault.baseUrl });
-    }
-  }, [isCustomAiProvider, onChange, selectedProviderDefault, value]);
-  const update = (patch: Partial<Settings>) => onChange({ ...value, ...patch });
-  const apiColumns: TableColumnDefinition<ApiProfile>[] = [
-    createTableColumn<ApiProfile>({ columnId: "name", renderHeaderCell: () => "配置名称", renderCell: (profile) => <strong>{profile.name}</strong> }),
-    createTableColumn<ApiProfile>({ columnId: "apiId", renderHeaderCell: () => "API ID", renderCell: (profile) => profile.api_id }),
-    createTableColumn<ApiProfile>({ columnId: "apiHash", renderHeaderCell: () => "API Hash", renderCell: (profile) => profile.api_hash }),
-    createTableColumn<ApiProfile>({ columnId: "environment", renderHeaderCell: () => "环境", renderCell: (profile) => formatApiEnvironment(profile) }),
-    createTableColumn<ApiProfile>({ columnId: "description", renderHeaderCell: () => "备注", renderCell: (profile) => profile.description || "-" }),
-    createTableColumn<ApiProfile>({ columnId: "default", renderHeaderCell: () => "默认", renderCell: (profile) => <button className={Boolean(profile.is_default) ? "account-online-switch on" : "account-online-switch"} onClick={() => onToggleApiDefault(profile, !profile.is_default)} title={Boolean(profile.is_default) ? "取消默认" : "设为默认"} type="button"><span /></button> }),
-    createTableColumn<ApiProfile>({ columnId: "actions", renderHeaderCell: () => "操作", renderCell: (profile) => <div className="account-row-actions"><button className="account-action-icon edit" onClick={() => onEditApi(profile)} title="编辑" type="button"><EditTaskIcon /></button><button className="account-action-icon delete" onClick={() => onDeleteApi(profile.id)} title="删除" type="button"><DeleteTaskIcon /></button></div> }),
-  ];
-  return <div className="settings-stack"><section className="panel settings-panel settings-basic-panel"><h2>基础设置</h2><div className="form-grid settings-basic-grid"><label>Session 目录<input value={value.session_dir} onChange={(event) => update({ session_dir: event.target.value })} /></label><label>TData 目录<input value={value.tdata_dir} onChange={(event) => update({ tdata_dir: event.target.value })} /></label><label>日志目录<input value={value.log_dir} onChange={(event) => update({ log_dir: event.target.value })} /></label><Button appearance="primary" className="settings-save-button" onClick={onSave}>保存设置</Button></div></section><section className="panel settings-panel settings-ai-panel"><div className="table-toolbar"><div><h2>AI 配置</h2><p>选择主流 AI 提供商后填写 KEY 即可，模型 ID 可选；自定义提供商需填写接口地址、KEY 和模型 ID。<a className="settings-inline-link" href="https://aihop.org" rel="noreferrer" target="_blank">推荐中转站 https://aihop.org</a></p></div><span className="status-pill">已读取</span></div><div className="form-grid settings-ai-grid"><label>模型提供商<select value={value.ai_provider} onChange={(event) => update({ ai_provider: event.target.value })}>{providerOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label><label>API Key<input value="" placeholder="未显示" readOnly /></label><label>模型 ID<input value={value.ai_model_name} onChange={(event) => update({ ai_model_name: event.target.value })} /></label><label>接口地址<input value={value.ai_base_url} onChange={(event) => update({ ai_base_url: event.target.value })} /></label><Button appearance="primary" className="settings-save-button" onClick={onSave}>保存 AI 配置</Button></div></section><section className="panel settings-panel"><div className="table-toolbar"><h2>API管理</h2><Button appearance="primary" onClick={onAddApi}>新增 API 配置</Button></div><div className="api-profile-list">{apiProfiles.length === 0 && <div className="module-row"><span>还没有 API 配置</span><strong>点击新增 API 配置创建第一条</strong></div>}{apiProfiles.map((profile) => <div className="module-row" key={profile.id}><span>{profile.name} | {profile.api_id}</span><div className="row-actions"><Button size="small" onClick={() => onEditApi(profile)}>编辑</Button><Button size="small" onClick={() => onDeleteApi(profile.id)}>删除</Button></div></div>)}</div></section></div>;
-}
-
-function SettingsViewV2({ apiProfiles, draft, onAddApi, onChange, onDeleteApi, onEditApi, onSave, onToggleApiDefault }: { apiProfiles: ApiProfile[]; draft: Settings | null; onAddApi: () => void; onChange: (settings: Settings) => void; onDeleteApi: (id: number) => void; onEditApi: (profile: ApiProfile) => void; onSave: () => void; onToggleApiDefault: (profile: ApiProfile, isDefault: boolean) => void }) {
-  const value = draft ?? { session_dir: "backend/data/sessions", tdata_dir: "backend/data/tdata", log_dir: "backend/data/logs", socks5_port_start: 11001, socks5_port_end: 11999, debug_mode: true, ai_mode: "builtin", ai_provider: "openai", ai_api_key: "", ai_model_name: "", ai_base_url: "" };
-  useEffect(() => {
-    const frame = window.requestAnimationFrame(() => {
-      document.querySelectorAll(".settings-ai-panel input[type='password']").forEach((node) => {
-        if (node instanceof HTMLInputElement) node.type = "text";
-      });
-    });
-    return () => window.cancelAnimationFrame(frame);
-  });
-  const providerOptions = [
-    { value: "openai", label: "OpenAI" },
-    { value: "deepseek", label: "DeepSeek" },
-    { value: "kimi", label: "Kimi" },
-    { value: "qwen", label: "通义千问" },
-    { value: "doubao", label: "豆包" },
-    { value: "zhipu", label: "智谱 AI" },
-    { value: "gemini", label: "Gemini" },
-    { value: "custom", label: "中转站（自定义）" },
-  ];
-  const update = (patch: Partial<Settings>) => onChange({ ...value, ...patch });
-  const apiColumns: TableColumnDefinition<ApiProfile>[] = [
-    createTableColumn<ApiProfile>({ columnId: "name", renderHeaderCell: () => "配置名称", renderCell: (profile) => <strong>{profile.name}</strong> }),
-    createTableColumn<ApiProfile>({ columnId: "apiId", renderHeaderCell: () => "API ID", renderCell: (profile) => profile.api_id }),
-    createTableColumn<ApiProfile>({ columnId: "apiHash", renderHeaderCell: () => "API Hash", renderCell: (profile) => profile.api_hash }),
-    createTableColumn<ApiProfile>({ columnId: "environment", renderHeaderCell: () => "环境", renderCell: (profile) => formatApiEnvironment(profile) }),
-    createTableColumn<ApiProfile>({ columnId: "description", renderHeaderCell: () => "备注", renderCell: (profile) => profile.description || "-" }),
-    createTableColumn<ApiProfile>({ columnId: "default", renderHeaderCell: () => "默认", renderCell: (profile) => <button className={Boolean(profile.is_default) ? "account-online-switch on" : "account-online-switch"} onClick={() => onToggleApiDefault(profile, !profile.is_default)} title={Boolean(profile.is_default) ? "取消默认" : "设为默认"} type="button"><span /></button> }),
-    createTableColumn<ApiProfile>({ columnId: "actions", renderHeaderCell: () => "操作", renderCell: (profile) => <div className="account-row-actions"><button className="account-action-icon edit" onClick={() => onEditApi(profile)} title="编辑" type="button"><EditTaskIcon /></button><button className="account-action-icon delete" onClick={() => onDeleteApi(profile.id)} title="删除" type="button"><DeleteTaskIcon /></button></div> }),
-  ];
-
-  return <div className="settings-stack"><section className="panel settings-panel settings-basic-panel"><h2>基础设置</h2><div className="form-grid settings-basic-grid"><label>Session 目录<input value={value.session_dir} onChange={(event) => update({ session_dir: event.target.value })} /></label><label>TData 目录<input value={value.tdata_dir} onChange={(event) => update({ tdata_dir: event.target.value })} /></label><label>日志目录<input value={value.log_dir} onChange={(event) => update({ log_dir: event.target.value })} /></label><label>SOCKS5 起始端口<input value={String(value.socks5_port_start)} onChange={(event) => update({ socks5_port_start: Number(event.target.value) || 0 })} /></label><label>SOCKS5 结束端口<input value={String(value.socks5_port_end)} onChange={(event) => update({ socks5_port_end: Number(event.target.value) || 0 })} /></label><Button appearance="primary" className="settings-save-button" onClick={onSave}>保存设置</Button></div></section><section className="panel settings-panel settings-ai-panel"><div className="table-toolbar"><div><h2>AI 配置</h2><p>选择主流 AI 提供商后填写 KEY 即可，模型 ID 可选；自定义提供商需填写接口地址、KEY 和模型 ID。<a className="settings-inline-link" href="https://aihop.org" rel="noreferrer" target="_blank">推荐中转站 https://aihop.org</a></p></div><span className="status-pill">已读取</span></div><div className="form-grid settings-ai-grid"><label>模型提供商<select value={value.ai_provider} onChange={(event) => update({ ai_provider: event.target.value })}>{providerOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label><label className="settings-api-key-field">API Key<input autoComplete="off" value={value.ai_api_key} onChange={(event) => update({ ai_api_key: event.target.value })} placeholder="填写 AI API Key" type="password" /></label><label>模型 ID<input value={value.ai_model_name} onChange={(event) => update({ ai_model_name: event.target.value })} /></label><label>接口地址<input value={value.ai_base_url} onChange={(event) => update({ ai_base_url: event.target.value })} /></label><Button appearance="primary" className="settings-save-button" onClick={onSave}>保存 AI 配置</Button></div></section><section className="panel settings-panel"><div className="table-toolbar"><h2>API管理</h2><div className="hero-actions"><Button appearance="primary" onClick={onAddApi}>新增 API 配置</Button></div></div><ResponsiveGrid className="api-profile-grid-wrap" items={apiProfiles} columns={apiColumns} getRowId={(profile) => profile.id} emptyText="还没有 API 配置" /></section></div>;
-
-  return <div className="settings-stack"><section className="panel settings-panel settings-basic-panel"><h2>基础设置</h2><div className="form-grid settings-basic-grid"><label>Session 目录<input value={value.session_dir} onChange={(event) => update({ session_dir: event.target.value })} /></label><label>TData 目录<input value={value.tdata_dir} onChange={(event) => update({ tdata_dir: event.target.value })} /></label><label>日志目录<input value={value.log_dir} onChange={(event) => update({ log_dir: event.target.value })} /></label><Button appearance="primary" className="settings-save-button" onClick={onSave}>保存设置</Button></div></section><section className="panel settings-panel settings-ai-panel"><div className="table-toolbar"><div><h2>AI 配置</h2><p>选择主流 AI 提供商后填写 KEY 即可，模型 ID 可选；自定义提供商需填写接口地址、KEY 和模型 ID。<a className="settings-inline-link" href="https://aihop.org" rel="noreferrer" target="_blank">推荐中转站 https://aihop.org</a></p></div><span className="status-pill">已读取</span></div><div className="form-grid settings-ai-grid"><label>模型提供商<select value={value.ai_provider} onChange={(event) => update({ ai_provider: event.target.value })}>{providerOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label><label className="settings-api-key-field">API Key<input autoComplete="off" value={value.ai_api_key} onChange={(event) => update({ ai_api_key: event.target.value })} placeholder="填写 AI API Key" type="password" /></label><label>模型 ID<input value={value.ai_model_name} onChange={(event) => update({ ai_model_name: event.target.value })} /></label><label>接口地址<input value={value.ai_base_url} onChange={(event) => update({ ai_base_url: event.target.value })} /></label><Button appearance="primary" className="settings-save-button" onClick={onSave}>保存 AI 配置</Button></div></section><section className="panel settings-panel"><div className="table-toolbar"><h2>API管理</h2><div className="hero-actions"><Button appearance="primary" onClick={onAddApi}>新增 API 配置</Button></div></div><ResponsiveGrid className="api-profile-grid-wrap" items={apiProfiles} columns={apiColumns} getRowId={(profile) => profile.id} emptyText="暂无 API 配置，点击新增 API 配置创建第一条。" /></section></div>;
+function ProxySubscriptionDialogs({
+  draft,
+  editing,
+  onChange,
+  onClose,
+  onSave,
+  open,
+}: {
+  draft: ProxySubscriptionDraft;
+  editing: boolean;
+  onChange: (draft: ProxySubscriptionDraft) => void;
+  onClose: () => void;
+  onSave: () => void;
+  open: boolean;
+}) {
+  const { t } = useI18n();
+  return (
+    <Dialog open={open} onOpenChange={(_, data) => !data.open && onClose()}>
+      <DialogSurface>
+        <DialogBody>
+          <DialogTitle>{editing ? t("proxies.editSubscription") : t("proxies.newSubscription")}</DialogTitle>
+          <DialogContent>
+            <div className="dialog-form">
+              <p>
+                {t("proxies.subscriptionHint")}
+              </p>
+              <Label>{t("proxies.subscriptionName")}</Label>
+              <Input
+                placeholder={t("proxies.subscriptionNamePlaceholder")}
+                value={draft.name}
+                onChange={(_, data) => onChange({ ...draft, name: data.value })}
+              />
+              <Label>{t("proxies.subscriptionUrl")}</Label>
+              <Input
+                placeholder="https://example.com/subscribe"
+                value={draft.subscription_url}
+                onChange={(_, data) =>
+                  onChange({ ...draft, subscription_url: data.value })
+                }
+              />
+            </div>
+          </DialogContent>
+          <DialogActions>
+            <Button onClick={onClose}>{t("common.cancel")}</Button>
+            <Button appearance="primary" onClick={onSave}>
+              {editing ? t("proxies.saveAndRefresh") : t("proxies.importSubscription")}
+            </Button>
+          </DialogActions>
+        </DialogBody>
+      </DialogSurface>
+    </Dialog>
+  );
 }
 
 function formatApiEnvironment(profile: ApiProfile) {
-  return [profile.device_model, profile.system_version, profile.app_version].filter(Boolean).join(" / ") || "-";
+  return (
+    [profile.device_model, profile.system_version, profile.app_version]
+      .filter(Boolean)
+      .join(" / ") || "-"
+  );
 }
 
-function SettingsViewClean({ aiTesting, apiBase, apiProfiles, draft, riskTemplates, onAddApi, onAddRisk, onChange, onCopyRisk, onDeleteApi, onDeleteRisk, onEditApi, onEditRisk, onSave, onShowFeedback, onTestAi, onLicenseChanged, onToggleApiDefault }: { aiTesting: boolean; apiBase: string; apiProfiles: ApiProfile[]; draft: Settings | null; riskTemplates: RiskRow[]; onAddApi: () => void; onAddRisk: () => void; onChange: (settings: Settings) => void; onCopyRisk: (key: string) => void; onDeleteApi: (id: number) => void; onDeleteRisk: (key: string) => void; onEditApi: (profile: ApiProfile) => void; onEditRisk: (item: RiskRow) => void; onSave: () => void; onShowFeedback: (tone: "success" | "error", text: string) => void; onTestAi: () => void; onLicenseChanged: (state: LicenseState) => void; onToggleApiDefault: (profile: ApiProfile, isDefault: boolean) => void }) {
-  const value = draft ?? { session_dir: "backend/data/sessions", tdata_dir: "backend/data/tdata", log_dir: "backend/data/logs", socks5_port_start: 11001, socks5_port_end: 11999, debug_mode: true, ai_mode: "builtin", ai_provider: "openai", ai_api_key: "", ai_model_name: "", ai_base_url: "" };
+function SettingsViewClean({
+  aiTesting,
+  apiBase,
+  apiProfiles,
+  draft,
+  languageDraft,
+  riskTemplates,
+  onAddApi,
+  onAddRisk,
+  onChange,
+  onCopyRisk,
+  onDeleteApi,
+  onDeleteRisk,
+  onEditApi,
+  onEditRisk,
+  onLanguageChange,
+  onSave,
+  onShowFeedback,
+  onTestAi,
+  onLicenseChanged,
+  onToggleApiDefault,
+}: {
+  aiTesting: boolean;
+  apiBase: string;
+  apiProfiles: ApiProfile[];
+  draft: Settings | null;
+  languageDraft: AppLanguage;
+  riskTemplates: RiskRow[];
+  onAddApi: () => void;
+  onAddRisk: () => void;
+  onChange: (settings: Settings) => void;
+  onCopyRisk: (key: string) => void;
+  onDeleteApi: (id: number) => void;
+  onDeleteRisk: (key: string) => void;
+  onEditApi: (profile: ApiProfile) => void;
+  onEditRisk: (item: RiskRow) => void;
+  onLanguageChange: (language: AppLanguage) => void;
+  onSave: () => void;
+  onShowFeedback: (tone: "success" | "error", text: string) => void;
+  onTestAi: () => void;
+  onLicenseChanged: (state: LicenseState) => void;
+  onToggleApiDefault: (profile: ApiProfile, isDefault: boolean) => void;
+}) {
+  const { t } = useI18n();
+  const value = draft ?? {
+    session_dir: "backend/data/sessions",
+    tdata_dir: "backend/data/tdata",
+    log_dir: "backend/data/logs",
+    socks5_port_start: 11001,
+    socks5_port_end: 11999,
+    debug_mode: true,
+    ai_mode: "builtin",
+    ai_provider: "openai",
+    ai_api_key: "",
+    ai_model_name: "",
+    ai_base_url: "",
+  };
   const update = (patch: Partial<Settings>) => onChange({ ...value, ...patch });
-  const providerOptions = [...Object.entries(AI_PROVIDER_DEFAULTS).map(([key, item]) => ({ value: key, label: item.label })), { value: "custom", label: "自定义" }];
+  const providerOptions = [
+    ...Object.entries(AI_PROVIDER_DEFAULTS).map(([key, item]) => ({
+      value: key,
+      label: item.label,
+    })),
+    { value: "custom", label: t("settings.customProvider") },
+  ];
   const selectedProviderDefault = AI_PROVIDER_DEFAULTS[value.ai_provider];
   const isCustomAiMode = value.ai_mode === "custom";
   const isCustomAiProvider = value.ai_provider === "custom";
   const updateProvider = (provider: string) => {
     const defaults = AI_PROVIDER_DEFAULTS[provider];
-    update({ ai_provider: provider, ai_base_url: defaults ? defaults.baseUrl : value.ai_base_url });
+    update({
+      ai_provider: provider,
+      ai_base_url: defaults ? defaults.baseUrl : value.ai_base_url,
+    });
   };
   const apiColumns: TableColumnDefinition<ApiProfile>[] = [
-    createTableColumn<ApiProfile>({ columnId: "name", renderHeaderCell: () => "配置名称", renderCell: (profile) => <strong>{profile.name}</strong> }),
-    createTableColumn<ApiProfile>({ columnId: "apiId", renderHeaderCell: () => "API ID", renderCell: (profile) => profile.api_id }),
-    createTableColumn<ApiProfile>({ columnId: "apiHash", renderHeaderCell: () => "API Hash", renderCell: (profile) => profile.api_hash }),
-    createTableColumn<ApiProfile>({ columnId: "environment", renderHeaderCell: () => "环境", renderCell: (profile) => formatApiEnvironment(profile) }),
-    createTableColumn<ApiProfile>({ columnId: "description", renderHeaderCell: () => "备注", renderCell: (profile) => profile.description || "-" }),
-    createTableColumn<ApiProfile>({ columnId: "default", renderHeaderCell: () => "默认", renderCell: (profile) => <button className={Boolean(profile.is_default) ? "account-online-switch on" : "account-online-switch"} onClick={() => onToggleApiDefault(profile, !profile.is_default)} title={Boolean(profile.is_default) ? "取消默认" : "设为默认"} type="button"><span /></button> }),
-    createTableColumn<ApiProfile>({ columnId: "actions", renderHeaderCell: () => "操作", renderCell: (profile) => <div className="account-row-actions"><button className="account-action-icon edit" onClick={() => onEditApi(profile)} title="编辑" type="button"><EditTaskIcon /></button><button className="account-action-icon delete" onClick={() => onDeleteApi(profile.id)} title="删除" type="button"><DeleteTaskIcon /></button></div> }),
+    createTableColumn<ApiProfile>({
+      columnId: "name",
+      renderHeaderCell: () => t("settings.profileName"),
+      renderCell: (profile) => <strong>{profile.name}</strong>,
+    }),
+    createTableColumn<ApiProfile>({
+      columnId: "apiId",
+      renderHeaderCell: () => "API ID",
+      renderCell: (profile) => profile.api_id,
+    }),
+    createTableColumn<ApiProfile>({
+      columnId: "apiHash",
+      renderHeaderCell: () => "API Hash",
+      renderCell: (profile) => profile.api_hash,
+    }),
+    createTableColumn<ApiProfile>({
+      columnId: "environment",
+      renderHeaderCell: () => t("settings.environment"),
+      renderCell: (profile) => formatApiEnvironment(profile),
+    }),
+    createTableColumn<ApiProfile>({
+      columnId: "description",
+      renderHeaderCell: () => t("settings.notes"),
+      renderCell: (profile) => profile.description || "-",
+    }),
+    createTableColumn<ApiProfile>({
+      columnId: "default",
+      renderHeaderCell: () => t("settings.default"),
+      renderCell: (profile) => (
+        <button
+          className={
+            Boolean(profile.is_default)
+              ? "account-online-switch on"
+              : "account-online-switch"
+          }
+          onClick={() => onToggleApiDefault(profile, !profile.is_default)}
+          title={
+            Boolean(profile.is_default)
+              ? t("settings.unsetDefault")
+              : t("settings.setDefault")
+          }
+          type="button"
+        >
+          <span />
+        </button>
+      ),
+    }),
+    createTableColumn<ApiProfile>({
+      columnId: "actions",
+      renderHeaderCell: () => t("settings.actions"),
+      renderCell: (profile) => (
+        <div className="account-row-actions">
+          <button
+            className="account-action-icon edit"
+            onClick={() => onEditApi(profile)}
+            title={t("settings.edit")}
+            type="button"
+          >
+            <EditTaskIcon />
+          </button>
+          <button
+            className="account-action-icon delete"
+            onClick={() => onDeleteApi(profile.id)}
+            title={t("settings.delete")}
+            type="button"
+          >
+            <DeleteTaskIcon />
+          </button>
+        </div>
+      ),
+    }),
   ];
-  return <div className="settings-stack">
-    <LicensePanel apiBase={apiBase} onShowFeedback={onShowFeedback} onLicenseChanged={onLicenseChanged} />
-    <section className="panel settings-panel settings-basic-panel">
-      <div className="settings-basic-header"><h2>基础设置</h2><div className="settings-links"><a href="https://xinghe.aihop.org" rel="noreferrer" target="_blank">官网</a><a href="https://t.me/xinghe_9527" rel="noreferrer" target="_blank">交流群</a></div></div>
-      <div className="form-grid settings-basic-grid">
-        <label className="settings-path-field">Session 目录<input value={value.session_dir} onChange={(event) => update({ session_dir: event.target.value })} /></label>
-        <label className="settings-path-field">TData 目录<input value={value.tdata_dir} onChange={(event) => update({ tdata_dir: event.target.value })} /></label>
-        <label className="settings-path-field">日志目录<input value={value.log_dir} onChange={(event) => update({ log_dir: event.target.value })} /></label>
-        <label className="settings-port-field">SOCKS5 起始端口<input inputMode="numeric" min="1" step="1" type="number" value={String(value.socks5_port_start)} onChange={(event) => update({ socks5_port_start: Number(event.target.value) || 0 })} /></label>
-        <label className="settings-port-field">SOCKS5 结束端口<input inputMode="numeric" min="1" step="1" type="number" value={String(value.socks5_port_end)} onChange={(event) => update({ socks5_port_end: Number(event.target.value) || 0 })} /></label>
-        <Button appearance="primary" className="settings-save-button settings-save-button-compact" onClick={onSave}>保存设置</Button>
-      </div>
-    </section>
-    <section className="panel settings-panel settings-ai-panel">
-      <div className="table-toolbar"><h2>AI 配置</h2></div>
-      <div className="settings-ai-card-actions"><label className="settings-ai-mode-switch"><span>AI 模式</span><Select value={value.ai_mode || "builtin"} onChange={(_, data) => update({ ai_mode: data.value })}><option value="builtin">内置 AI</option><option value="custom">自定义 AI</option></Select></label><Button appearance="secondary" className="settings-test-button" disabled={aiTesting} onClick={onTestAi}>{aiTesting ? "测试中..." : isCustomAiMode ? "测试自定义 AI" : "测试内置 AI"}</Button></div>
-      {isCustomAiMode && <div className="form-grid settings-ai-grid settings-ai-custom-grid">
-        <label>模型提供商<select value={value.ai_provider} onChange={(event) => updateProvider(event.target.value)}>{providerOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
-        <label>接口地址<input readOnly={!isCustomAiProvider} value={isCustomAiProvider ? value.ai_base_url : selectedProviderDefault?.baseUrl || value.ai_base_url} onChange={(event) => update({ ai_base_url: event.target.value })} /></label>
-        <label className="settings-api-key-field">API Key<input autoComplete="off" value={value.ai_api_key} onChange={(event) => update({ ai_api_key: event.target.value })} placeholder="填写自己的 AI API Key" type="password" /></label>
-        <label>模型 ID<input placeholder={selectedProviderDefault?.model || ""} value={value.ai_model_name} onChange={(event) => update({ ai_model_name: event.target.value })} /></label>
-        <div className="settings-ai-actions"><Button appearance="primary" className="settings-save-button" onClick={onSave}>保存自定义 AI</Button></div>
-      </div>}
-    </section>
-    <section className="panel settings-panel"><div className="table-toolbar"><h2>API管理</h2><div className="hero-actions"><Button appearance="primary" onClick={onAddApi}>新增 API 配置</Button></div></div><ResponsiveGrid className="api-profile-grid-wrap" items={apiProfiles} columns={apiColumns} getRowId={(profile) => profile.id} emptyText="还没有 API 配置" /></section>
-    <section className="panel settings-panel"><div className="table-toolbar"><div><h2>风控模板</h2><p>可新增、编辑、复制、删除模板；分组在账号管理里绑定。</p></div><div className="hero-actions"><Button appearance="primary" onClick={onAddRisk}>新增风控模板</Button></div></div><RiskTemplateTable items={riskTemplates} onCopy={onCopyRisk} onDelete={onDeleteRisk} onEdit={onEditRisk} /></section>
-  </div>;
+  return (
+    <div className="settings-stack">
+      <LicensePanel
+        apiBase={apiBase}
+        onShowFeedback={onShowFeedback}
+        onLicenseChanged={onLicenseChanged}
+      />
+      <section className="panel settings-panel settings-basic-panel">
+        <div className="settings-basic-header">
+          <h2>{t("settings.basic")}</h2>
+          <div className="settings-links">
+            <a href="https://xinghe.aihop.org" rel="noreferrer" target="_blank">
+              {t("settings.officialSite")}
+            </a>
+            <a href="https://t.me/xinghe_9527" rel="noreferrer" target="_blank">
+              {t("settings.community")}
+            </a>
+          </div>
+        </div>
+        <div className="form-grid settings-basic-grid">
+          <label className="settings-path-field">
+            {t("settings.sessionDir")}
+            <input
+              value={value.session_dir}
+              onChange={(event) => update({ session_dir: event.target.value })}
+            />
+          </label>
+          <label className="settings-path-field">
+            {t("settings.tdataDir")}
+            <input
+              value={value.tdata_dir}
+              onChange={(event) => update({ tdata_dir: event.target.value })}
+            />
+          </label>
+          <label className="settings-path-field">
+            {t("settings.logDir")}
+            <input
+              value={value.log_dir}
+              onChange={(event) => update({ log_dir: event.target.value })}
+            />
+          </label>
+          <label className="settings-port-field">
+            {t("settings.socksStart")}
+            <input
+              inputMode="numeric"
+              min="1"
+              step="1"
+              type="number"
+              value={String(value.socks5_port_start)}
+              onChange={(event) =>
+                update({ socks5_port_start: Number(event.target.value) || 0 })
+              }
+            />
+          </label>
+          <label className="settings-port-field">
+            {t("settings.socksEnd")}
+            <input
+              inputMode="numeric"
+              min="1"
+              step="1"
+              type="number"
+              value={String(value.socks5_port_end)}
+              onChange={(event) =>
+                update({ socks5_port_end: Number(event.target.value) || 0 })
+              }
+            />
+          </label>
+          <label className="settings-language-field">
+            {t("language.label")}
+            <select
+              value={languageDraft}
+              onChange={(event) =>
+                onLanguageChange(event.target.value as AppLanguage)
+              }
+            >
+              <option value="zh-CN">{t("language.zhCN")}</option>
+              <option value="en-US">{t("language.enUS")}</option>
+            </select>
+          </label>
+          <Button
+            appearance="primary"
+            className="settings-save-button settings-save-button-compact"
+            onClick={onSave}
+          >
+            {t("settings.saveSettings")}
+          </Button>
+        </div>
+      </section>
+      <section className="panel settings-panel settings-ai-panel">
+        <div className="table-toolbar">
+          <h2>{t("settings.aiConfig")}</h2>
+        </div>
+        <div className="settings-ai-card-actions">
+          <label className="settings-ai-mode-switch">
+            <span>{t("settings.aiMode")}</span>
+            <Select
+              value={value.ai_mode || "builtin"}
+              onChange={(_, data) => update({ ai_mode: data.value })}
+            >
+              <option value="builtin">{t("settings.builtinAi")}</option>
+              <option value="custom">{t("settings.customAi")}</option>
+            </Select>
+          </label>
+          <Button
+            appearance="secondary"
+            className="settings-test-button"
+            disabled={aiTesting}
+            onClick={onTestAi}
+          >
+            {aiTesting
+              ? t("settings.testing")
+              : isCustomAiMode
+                ? t("settings.testCustomAi")
+                : t("settings.testBuiltinAi")}
+          </Button>
+        </div>
+        {isCustomAiMode && (
+          <div className="form-grid settings-ai-grid settings-ai-custom-grid">
+            <label>
+              {t("settings.provider")}
+              <select
+                value={value.ai_provider}
+                onChange={(event) => updateProvider(event.target.value)}
+              >
+                {providerOptions.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              {t("settings.endpoint")}
+              <input
+                readOnly={!isCustomAiProvider}
+                value={
+                  isCustomAiProvider
+                    ? value.ai_base_url
+                    : selectedProviderDefault?.baseUrl || value.ai_base_url
+                }
+                onChange={(event) =>
+                  update({ ai_base_url: event.target.value })
+                }
+              />
+            </label>
+            <label className="settings-api-key-field">
+              API Key
+              <input
+                autoComplete="off"
+                value={value.ai_api_key}
+                onChange={(event) => update({ ai_api_key: event.target.value })}
+                placeholder={t("settings.aiKeyPlaceholder")}
+                type="password"
+              />
+            </label>
+            <label>
+              {t("settings.modelId")}
+              <input
+                placeholder={selectedProviderDefault?.model || ""}
+                value={value.ai_model_name}
+                onChange={(event) =>
+                  update({ ai_model_name: event.target.value })
+                }
+              />
+            </label>
+            <div className="settings-ai-actions">
+              <Button
+                appearance="primary"
+                className="settings-save-button"
+                onClick={onSave}
+              >
+                {t("settings.saveCustomAi")}
+              </Button>
+            </div>
+          </div>
+        )}
+      </section>
+      <section className="panel settings-panel">
+        <div className="table-toolbar">
+          <h2>{t("settings.apiManagement")}</h2>
+          <div className="hero-actions">
+            <Button appearance="primary" onClick={onAddApi}>
+              {t("settings.addApi")}
+            </Button>
+          </div>
+        </div>
+        <ResponsiveGrid
+          className="api-profile-grid-wrap"
+          items={apiProfiles}
+          columns={apiColumns}
+          getRowId={(profile) => profile.id}
+          emptyText={t("settings.noApiProfiles")}
+        />
+      </section>
+      <section className="panel settings-panel">
+        <div className="table-toolbar">
+          <div>
+            <h2>{t("settings.riskTemplates")}</h2>
+            <p>{t("settings.riskDescription")}</p>
+          </div>
+          <div className="hero-actions">
+            <Button appearance="primary" onClick={onAddRisk}>
+              {t("settings.addRiskTemplate")}
+            </Button>
+          </div>
+        </div>
+        <RiskTemplateTable
+          items={riskTemplates}
+          onCopy={onCopyRisk}
+          onDelete={onDeleteRisk}
+          onEdit={onEditRisk}
+        />
+      </section>
+    </div>
+  );
 }
 
-function SettingsViewCompact({ aiTesting, apiProfiles, draft, onAddApi, onChange, onDeleteApi, onEditApi, onSave, onTestAi, onToggleApiDefault }: { aiTesting: boolean; apiProfiles: ApiProfile[]; draft: Settings | null; onAddApi: () => void; onChange: (settings: Settings) => void; onDeleteApi: (id: number) => void; onEditApi: (profile: ApiProfile) => void; onSave: () => void; onTestAi: () => void; onToggleApiDefault: (profile: ApiProfile, isDefault: boolean) => void }) {
-  const value = draft ?? { session_dir: "backend/data/sessions", tdata_dir: "backend/data/tdata", log_dir: "backend/data/logs", socks5_port_start: 11001, socks5_port_end: 11999, debug_mode: true, ai_mode: "builtin", ai_provider: "openai", ai_api_key: "", ai_model_name: "", ai_base_url: "" };
-  const providerOptions = [...Object.entries(AI_PROVIDER_DEFAULTS).map(([key, item]) => ({ value: key, label: item.label })), { value: "custom", label: "自定义" }];
+function SettingsViewCompact({
+  aiTesting,
+  apiProfiles,
+  draft,
+  onAddApi,
+  onChange,
+  onDeleteApi,
+  onEditApi,
+  onSave,
+  onTestAi,
+  onToggleApiDefault,
+}: {
+  aiTesting: boolean;
+  apiProfiles: ApiProfile[];
+  draft: Settings | null;
+  onAddApi: () => void;
+  onChange: (settings: Settings) => void;
+  onDeleteApi: (id: number) => void;
+  onEditApi: (profile: ApiProfile) => void;
+  onSave: () => void;
+  onTestAi: () => void;
+  onToggleApiDefault: (profile: ApiProfile, isDefault: boolean) => void;
+}) {
+  const { t } = useI18n();
+  const value = draft ?? {
+    session_dir: "backend/data/sessions",
+    tdata_dir: "backend/data/tdata",
+    log_dir: "backend/data/logs",
+    socks5_port_start: 11001,
+    socks5_port_end: 11999,
+    debug_mode: true,
+    ai_mode: "builtin",
+    ai_provider: "openai",
+    ai_api_key: "",
+    ai_model_name: "",
+    ai_base_url: "",
+  };
+  const providerOptions = [
+    ...Object.entries(AI_PROVIDER_DEFAULTS).map(([key, item]) => ({
+      value: key,
+      label: item.label,
+    })),
+    { value: "custom", label: t("settings.customProvider") },
+  ];
   const selectedProviderDefault = AI_PROVIDER_DEFAULTS[value.ai_provider];
   const isCustomAiProvider = value.ai_provider === "custom";
   useEffect(() => {
-    const addressInput = document.querySelector(".settings-ai-grid label:nth-child(4) input");
+    const addressInput = document.querySelector(
+      ".settings-ai-grid label:nth-child(4) input",
+    );
     if (addressInput instanceof HTMLInputElement) {
       addressInput.readOnly = !isCustomAiProvider;
     }
-    if (!isCustomAiProvider && selectedProviderDefault && value.ai_base_url !== selectedProviderDefault.baseUrl) {
+    if (
+      !isCustomAiProvider &&
+      selectedProviderDefault &&
+      value.ai_base_url !== selectedProviderDefault.baseUrl
+    ) {
       onChange({ ...value, ai_base_url: selectedProviderDefault.baseUrl });
     }
   }, [isCustomAiProvider, onChange, selectedProviderDefault, value]);
   const update = (patch: Partial<Settings>) => onChange({ ...value, ...patch });
   const apiColumns: TableColumnDefinition<ApiProfile>[] = [
-    createTableColumn<ApiProfile>({ columnId: "name", renderHeaderCell: () => "配置名称", renderCell: (profile) => <strong>{profile.name}</strong> }),
-    createTableColumn<ApiProfile>({ columnId: "apiId", renderHeaderCell: () => "API ID", renderCell: (profile) => profile.api_id }),
-    createTableColumn<ApiProfile>({ columnId: "apiHash", renderHeaderCell: () => "API Hash", renderCell: (profile) => profile.api_hash }),
-    createTableColumn<ApiProfile>({ columnId: "environment", renderHeaderCell: () => "环境", renderCell: (profile) => formatApiEnvironment(profile) }),
-    createTableColumn<ApiProfile>({ columnId: "description", renderHeaderCell: () => "备注", renderCell: (profile) => profile.description || "-" }),
-    createTableColumn<ApiProfile>({ columnId: "default", renderHeaderCell: () => "默认", renderCell: (profile) => <button className={Boolean(profile.is_default) ? "account-online-switch on" : "account-online-switch"} onClick={() => onToggleApiDefault(profile, !profile.is_default)} title={Boolean(profile.is_default) ? "取消默认" : "设为默认"} type="button"><span /></button> }),
-    createTableColumn<ApiProfile>({ columnId: "actions", renderHeaderCell: () => "操作", renderCell: (profile) => <div className="account-row-actions"><button className="account-action-icon edit" onClick={() => onEditApi(profile)} title="编辑" type="button"><EditTaskIcon /></button><button className="account-action-icon delete" onClick={() => onDeleteApi(profile.id)} title="删除" type="button"><DeleteTaskIcon /></button></div> }),
+    createTableColumn<ApiProfile>({
+      columnId: "name",
+      renderHeaderCell: () => t("settings.profileName"),
+      renderCell: (profile) => <strong>{profile.name}</strong>,
+    }),
+    createTableColumn<ApiProfile>({
+      columnId: "apiId",
+      renderHeaderCell: () => "API ID",
+      renderCell: (profile) => profile.api_id,
+    }),
+    createTableColumn<ApiProfile>({
+      columnId: "apiHash",
+      renderHeaderCell: () => "API Hash",
+      renderCell: (profile) => profile.api_hash,
+    }),
+    createTableColumn<ApiProfile>({
+      columnId: "environment",
+      renderHeaderCell: () => t("settings.environment"),
+      renderCell: (profile) => formatApiEnvironment(profile),
+    }),
+    createTableColumn<ApiProfile>({
+      columnId: "description",
+      renderHeaderCell: () => t("settings.notes"),
+      renderCell: (profile) => profile.description || "-",
+    }),
+    createTableColumn<ApiProfile>({
+      columnId: "default",
+      renderHeaderCell: () => t("settings.default"),
+      renderCell: (profile) => (
+        <button
+          className={
+            Boolean(profile.is_default)
+              ? "account-online-switch on"
+              : "account-online-switch"
+          }
+          onClick={() => onToggleApiDefault(profile, !profile.is_default)}
+          title={
+            Boolean(profile.is_default)
+              ? t("settings.unsetDefault")
+              : t("settings.setDefault")
+          }
+          type="button"
+        >
+          <span />
+        </button>
+      ),
+    }),
+    createTableColumn<ApiProfile>({
+      columnId: "actions",
+      renderHeaderCell: () => t("settings.actions"),
+      renderCell: (profile) => (
+        <div className="account-row-actions">
+          <button
+            className="account-action-icon edit"
+            onClick={() => onEditApi(profile)}
+            title={t("settings.edit")}
+            type="button"
+          >
+            <EditTaskIcon />
+          </button>
+          <button
+            className="account-action-icon delete"
+            onClick={() => onDeleteApi(profile.id)}
+            title={t("settings.delete")}
+            type="button"
+          >
+            <DeleteTaskIcon />
+          </button>
+        </div>
+      ),
+    }),
   ];
 
-  return <div className="settings-stack"><section className="panel settings-panel settings-basic-panel"><div className="settings-basic-header"><h2>基础设置</h2><div className="settings-links"><a href="https://xinghe.aihop.org" rel="noreferrer" target="_blank">官网</a><a href="https://t.me/xinghe_9527" rel="noreferrer" target="_blank">交流群</a></div></div><div className="form-grid settings-basic-grid"><label className="settings-path-field">Session 目录<input value={value.session_dir} onChange={(event) => update({ session_dir: event.target.value })} /></label><label className="settings-path-field">TData 目录<input value={value.tdata_dir} onChange={(event) => update({ tdata_dir: event.target.value })} /></label><label className="settings-path-field">日志目录<input value={value.log_dir} onChange={(event) => update({ log_dir: event.target.value })} /></label><label className="settings-port-field">SOCKS5 起始端口<input inputMode="numeric" min="1" step="1" type="number" value={String(value.socks5_port_start)} onChange={(event) => update({ socks5_port_start: Number(event.target.value) || 0 })} /></label><label className="settings-port-field">SOCKS5 结束端口<input inputMode="numeric" min="1" step="1" type="number" value={String(value.socks5_port_end)} onChange={(event) => update({ socks5_port_end: Number(event.target.value) || 0 })} /></label><Button appearance="primary" className="settings-save-button settings-save-button-compact" onClick={onSave}>保存设置</Button></div></section><section className="panel settings-panel settings-ai-panel"><div className="table-toolbar"><div><h2>AI 配置</h2><p>选择主流 AI 提供商后填写 KEY 即可，模型 ID 可选；自定义提供商需填写接口地址、KEY 和模型 ID。<a className="settings-inline-link" href="https://aihop.org" rel="noreferrer" target="_blank">推荐中转站 https://aihop.org</a></p></div><span className="status-pill">已读取</span></div><div className="form-grid settings-ai-grid"><label>模型提供商<select value={value.ai_provider} onChange={(event) => update({ ai_provider: event.target.value })}>{providerOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label><label className="settings-api-key-field">API Key<input autoComplete="off" value={value.ai_api_key} onChange={(event) => update({ ai_api_key: event.target.value })} placeholder="填写 AI API Key" type="password" /></label><label>模型 ID<input value={value.ai_model_name} onChange={(event) => update({ ai_model_name: event.target.value })} /></label><label>接口地址<input value={value.ai_base_url} onChange={(event) => update({ ai_base_url: event.target.value })} /></label><Button appearance="primary" className="settings-save-button" onClick={onSave}>保存 AI 配置</Button></div></section><section className="panel settings-panel"><div className="table-toolbar"><h2>API管理</h2><div className="hero-actions"><Button appearance="primary" onClick={onAddApi}>新增 API 配置</Button></div></div><ResponsiveGrid className="api-profile-grid-wrap" items={apiProfiles} columns={apiColumns} getRowId={(profile) => profile.id} emptyText="还没有 API 配置" /></section></div>;
+  return (
+    <div className="settings-stack">
+      <section className="panel settings-panel settings-basic-panel">
+        <div className="settings-basic-header">
+          <h2>{t("settings.basic")}</h2>
+          <div className="settings-links">
+            <a href="https://xinghe.aihop.org" rel="noreferrer" target="_blank">
+              {t("settings.officialSite")}
+            </a>
+            <a href="https://t.me/xinghe_9527" rel="noreferrer" target="_blank">
+              {t("settings.community")}
+            </a>
+          </div>
+        </div>
+        <div className="form-grid settings-basic-grid">
+          <label className="settings-path-field">
+            {t("settings.sessionDir")}
+            <input
+              value={value.session_dir}
+              onChange={(event) => update({ session_dir: event.target.value })}
+            />
+          </label>
+          <label className="settings-path-field">
+            {t("settings.tdataDir")}
+            <input
+              value={value.tdata_dir}
+              onChange={(event) => update({ tdata_dir: event.target.value })}
+            />
+          </label>
+          <label className="settings-path-field">
+            {t("settings.logDir")}
+            <input
+              value={value.log_dir}
+              onChange={(event) => update({ log_dir: event.target.value })}
+            />
+          </label>
+          <label className="settings-port-field">
+            {t("settings.socksStart")}
+            <input
+              inputMode="numeric"
+              min="1"
+              step="1"
+              type="number"
+              value={String(value.socks5_port_start)}
+              onChange={(event) =>
+                update({ socks5_port_start: Number(event.target.value) || 0 })
+              }
+            />
+          </label>
+          <label className="settings-port-field">
+            {t("settings.socksEnd")}
+            <input
+              inputMode="numeric"
+              min="1"
+              step="1"
+              type="number"
+              value={String(value.socks5_port_end)}
+              onChange={(event) =>
+                update({ socks5_port_end: Number(event.target.value) || 0 })
+              }
+            />
+          </label>
+          <Button
+            appearance="primary"
+            className="settings-save-button settings-save-button-compact"
+            onClick={onSave}
+          >
+            {t("settings.saveSettings")}
+          </Button>
+        </div>
+      </section>
+      <section className="panel settings-panel settings-ai-panel">
+        <div className="table-toolbar">
+          <div>
+            <h2>{t("settings.aiConfig")}</h2>
+            <p>
+              {t("settings.customAiDescription")}
+              <a
+                className="settings-inline-link"
+                href="https://aihop.org"
+                rel="noreferrer"
+                target="_blank"
+              >
+                {t("settings.recommendedRelay")}
+              </a>
+            </p>
+          </div>
+          <span className="status-pill">{t("settings.loaded")}</span>
+        </div>
+        <div className="form-grid settings-ai-grid">
+          <label>
+            {t("settings.provider")}
+            <select
+              value={value.ai_provider}
+              onChange={(event) => update({ ai_provider: event.target.value })}
+            >
+              {providerOptions.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="settings-api-key-field">
+            API Key
+            <input
+              autoComplete="off"
+              value={value.ai_api_key}
+              onChange={(event) => update({ ai_api_key: event.target.value })}
+              placeholder={t("settings.aiKeyPlaceholder")}
+              type="password"
+            />
+          </label>
+          <label>
+            {t("settings.modelId")}
+            <input
+              value={value.ai_model_name}
+              onChange={(event) =>
+                update({ ai_model_name: event.target.value })
+              }
+            />
+          </label>
+          <label>
+            {t("settings.endpoint")}
+            <input
+              value={value.ai_base_url}
+              onChange={(event) => update({ ai_base_url: event.target.value })}
+            />
+          </label>
+          <Button
+            appearance="primary"
+            className="settings-save-button"
+            onClick={onSave}
+          >
+            {t("settings.saveCustomAi")}
+          </Button>
+        </div>
+      </section>
+      <section className="panel settings-panel">
+        <div className="table-toolbar">
+          <h2>{t("settings.apiManagement")}</h2>
+          <div className="hero-actions">
+            <Button appearance="primary" onClick={onAddApi}>
+              {t("settings.addApi")}
+            </Button>
+          </div>
+        </div>
+        <ResponsiveGrid
+          className="api-profile-grid-wrap"
+          items={apiProfiles}
+          columns={apiColumns}
+          getRowId={(profile) => profile.id}
+          emptyText={t("settings.noApiProfiles")}
+        />
+      </section>
+    </div>
+  );
 }
 
-function renderProxyTestResult(row: ProxyRow) {
+function renderProxyTestResult(
+  row: ProxyRow,
+  t: (key: string, params?: Record<string, string | number>) => string,
+) {
   const text = (row.last_test_result || "").trim();
-  if (!text && row.last_tested_at) return <span className="proxy-test-chip error">失败</span>;
-  if (!text) return <span className="proxy-test-chip idle">未测试</span>;
+  if (!text && row.last_tested_at)
+    return <span className="proxy-test-chip error">{t("proxies.failed")}</span>;
+  if (!text)
+    return (
+      <span className="proxy-test-chip idle">
+        {t("proxies.manualUntested")}
+      </span>
+    );
 
   const latencyMatch = text.match(/(\d+)ms/i);
-  if (row.is_valid && latencyMatch) return <span className="proxy-test-chip success">{latencyMatch[1]}ms</span>;
-  if (row.is_valid) return <span className="proxy-test-chip success">可用</span>;
+  if (row.is_valid && latencyMatch)
+    return <span className="proxy-test-chip success">{latencyMatch[1]}ms</span>;
+  if (row.is_valid)
+    return (
+      <span className="proxy-test-chip success">{t("proxies.available")}</span>
+    );
 
   const normalized = text.toLowerCase();
-  let label = "异常";
+  let label = t("proxies.error");
   let tone = "error";
 
-  if (normalized.includes("authentication failed")) label = "认证失败";
-  else if (normalized.includes("timed out") || normalized.includes("timeout")) label = "超时";
-  else if (normalized.includes("refused")) label = "被拒绝";
-  else if (normalized.includes("closed") || normalized.includes("reset")) label = "已断开";
-  else if (normalized.includes("not found")) label = "不存在";
-  else if (normalized.includes("rejected")) label = "已拒绝";
-  else if (normalized.includes("version") || normalized.includes("protocol") || normalized.includes("method")) {
-    label = "协议错";
+  if (normalized.includes("authentication failed"))
+    label = t("proxies.authFailed");
+  else if (normalized.includes("timed out") || normalized.includes("timeout"))
+    label = t("proxies.timeout");
+  else if (normalized.includes("refused")) label = t("proxies.refused");
+  else if (normalized.includes("closed") || normalized.includes("reset"))
+    label = t("proxies.disconnected");
+  else if (normalized.includes("not found")) label = t("proxies.notFound");
+  else if (normalized.includes("rejected")) label = t("proxies.rejected");
+  else if (
+    normalized.includes("version") ||
+    normalized.includes("protocol") ||
+    normalized.includes("method")
+  ) {
+    label = t("proxies.protocolError");
     tone = "warning";
-  } else if (normalized.includes("unreachable") || normalized.includes("host") || normalized.includes("network")) {
-    label = "网络异常";
+  } else if (
+    normalized.includes("unreachable") ||
+    normalized.includes("host") ||
+    normalized.includes("network")
+  ) {
+    label = t("proxies.networkError");
     tone = "warning";
   }
 
@@ -4348,9 +13033,14 @@ function nodeFlag(name: string) {
   return "--";
 }
 
-function renderNodeLatency(node: ProxySubscriptionNodePreview) {
+function renderNodeLatency(
+  node: ProxySubscriptionNodePreview,
+  t: (key: string, params?: Record<string, string | number>) => string,
+) {
   if (node.test_status === "ok" && typeof node.latency_ms === "number") {
-    return <strong className="proxy-node-latency ok">{node.latency_ms} ms</strong>;
+    return (
+      <strong className="proxy-node-latency ok">{node.latency_ms} ms</strong>
+    );
   }
   if (node.test_status === "timeout") {
     return <strong className="proxy-node-latency error">Timeout</strong>;
@@ -4358,66 +13048,128 @@ function renderNodeLatency(node: ProxySubscriptionNodePreview) {
   if (node.test_status === "error") {
     return <strong className="proxy-node-latency error">Failed</strong>;
   }
-  return <strong className="proxy-node-latency idle">未测速</strong>;
+  return (
+    <strong className="proxy-node-latency idle">{t("proxies.untested")}</strong>
+  );
 }
 
-function renderProxyRuntimeSummary(status: ProxyRuntimeStatus | null) {
-  if (!status) return "代理核心状态未读取";
-  if (status.running) return `代理核心运行中 · ${status.enabled_node_count || 0} 节点 · PID ${status.pid ?? "-"}`;
-  if (status.missing_binary) return "代理核心缺少 sing-box 可执行文件";
-  if (!status.ok || status.last_error) return "代理核心异常，请查看日志";
-  return status.message || "代理核心未运行";
+function renderProxyRuntimeSummary(
+  status: ProxyRuntimeStatus | null,
+  t: (key: string, params?: Record<string, string | number>) => string,
+) {
+  if (!status) return t("proxyRuntime.unread");
+  if (status.running)
+    return t("proxyRuntime.running", {
+      count: status.enabled_node_count || 0,
+      pid: status.pid ?? "-",
+    });
+  if (status.missing_binary) return t("proxyRuntime.missingBinary");
+  if (!status.ok || status.last_error) return t("proxyRuntime.error");
+  return status.message || t("proxyRuntime.stopped");
 }
 
-function renderUpdateNoticeText(notice: UpdateNotice) {
-  if (notice.status === "available") return `发现新版本 v${notice.version ?? ""}，点击更新`;
-  if (notice.status === "downloading") return typeof notice.progress === "number" ? `正在下载更新 ${notice.progress}%` : "正在下载更新...";
-  if (notice.status === "installing") return "正在安装更新...";
+function renderUpdateNoticeText(
+  notice: UpdateNotice,
+  t: (key: string, params?: Record<string, string | number>) => string,
+) {
+  if (notice.status === "available")
+    return t("update.available", { version: notice.version ?? "" });
+  if (notice.status === "downloading")
+    return typeof notice.progress === "number"
+      ? t("update.downloading", { progress: notice.progress })
+      : t("update.downloadingUnknown");
+  if (notice.status === "installing") return t("update.installing");
   return "";
 }
 
 function splitProxyOptions(proxies: ProxyRow[]) {
-  const manual = proxies.filter((proxy) => proxy.source_type !== "subscription");
-  const subscription = proxies.filter((proxy) => proxy.source_type === "subscription");
+  const manual = proxies.filter(
+    (proxy) => proxy.source_type !== "subscription",
+  );
+  const subscription = proxies.filter(
+    (proxy) => proxy.source_type === "subscription",
+  );
   return { manual, subscription };
 }
 
-function proxyOptionLabel(proxy: ProxyRow, proxySubscriptions: ProxySubscriptionRow[]) {
-  // 在所有代理下拉中显示端口，避免同名代理难以区分
+function proxyOptionLabel(
+  proxy: ProxyRow,
+  proxySubscriptions: ProxySubscriptionRow[],
+  t: (key: string, params?: Record<string, string | number>) => string,
+) {
   const portSuffix = proxy.proxy_port > 0 ? `:${proxy.proxy_port}` : "";
   const displayName = `${proxy.name}${portSuffix}`;
 
   if (proxy.source_type === "subscription" && proxy.source_subscription_id) {
-    const subscription = proxySubscriptions.find((item) => item.id === proxy.source_subscription_id);
-    const node = subscription?.nodes?.find((item) => subscriptionNodeKey(item) === (proxy.source_node_key || ""))
-      ?? subscription?.preview_nodes?.find((item) => subscriptionNodeKey(item) === (proxy.source_node_key || ""));
+    const subscription = proxySubscriptions.find(
+      (item) => item.id === proxy.source_subscription_id,
+    );
+    const node =
+      subscription?.nodes?.find(
+        (item) => subscriptionNodeKey(item) === (proxy.source_node_key || ""),
+      ) ??
+      subscription?.preview_nodes?.find(
+        (item) => subscriptionNodeKey(item) === (proxy.source_node_key || ""),
+      );
     if (node) {
-      if (node.test_status === "ok" && typeof node.latency_ms === "number") return `${displayName} · ${node.latency_ms}ms`;
-      if (node.test_status === "timeout") return `${displayName} · 超时`;
-      if (node.test_status === "error") return `${displayName} · 异常`;
-      return `${displayName} · 未测速`;
+      if (node.test_status === "ok" && typeof node.latency_ms === "number")
+        return `${displayName} · ${node.latency_ms}ms`;
+      if (node.test_status === "timeout") return `${displayName} · ${t("proxies.timeout")}`;
+      if (node.test_status === "error") return `${displayName} · ${t("proxies.error")}`;
+      return `${displayName} · ${t("proxies.untested")}`;
     }
   }
   const test = (proxy.last_test_result || "").trim();
-  if (!test) return `${displayName} · 未测试`;
+  if (!test) return `${displayName} · ${t("proxies.manualUntested")}`;
   if (proxy.is_valid) {
     const latencyMatch = test.match(/(\d+)ms/i);
-    return `${displayName} · ${latencyMatch ? `${latencyMatch[1]}ms` : "可用"}`;
+    return `${displayName} · ${latencyMatch ? `${latencyMatch[1]}ms` : t("proxies.available")}`;
   }
   const normalized = test.toLowerCase();
-  if (normalized.includes("timed out") || normalized.includes("timeout")) return `${displayName} · 超时`;
-  if (normalized.includes("refused")) return `${displayName} · 被拒绝`;
-  if (normalized.includes("authentication failed")) return `${displayName} · 认证失败`;
-  return `${displayName} · 异常`;
+  if (normalized.includes("timed out") || normalized.includes("timeout"))
+    return `${displayName} · ${t("proxies.timeout")}`;
+  if (normalized.includes("refused")) return `${displayName} · ${t("proxies.refused")}`;
+  if (normalized.includes("authentication failed"))
+    return `${displayName} · ${t("proxies.authFailed")}`;
+  return `${displayName} · ${t("proxies.error")}`;
 }
 
 function subscriptionNodeKey(node: ProxySubscriptionNodePreview) {
   if (node.node_key) return node.node_key;
-  return [node.name || "", node.type || "", node.server || "", String(node.port || 0), String(Math.max(0, Number(node._node_index ?? 0) || 0))].join("|");
+  return [
+    node.name || "",
+    node.type || "",
+    node.server || "",
+    String(node.port || 0),
+    String(Math.max(0, Number(node._node_index ?? 0) || 0)),
+  ].join("|");
 }
 
-function SubscriptionProxyPanel({ items, onAdd, onDelete, onRefresh, onRestartRuntime, onSpeedTest, onSpeedTestAll, onStopRuntime, onToggleEnabled }: { items: ProxySubscriptionRow[]; onAdd: () => void; onDelete: (id: number) => void; onRefresh: (id: number) => void; onRestartRuntime: () => void; onSpeedTest: (id: number) => void; onSpeedTestAll: () => void; onStopRuntime: () => void; onToggleEnabled: (id: number, enabled: boolean) => void }) {
-  const [collapsedIds, setCollapsedIds] = useState<Set<number>>(() => new Set());
+function SubscriptionProxyPanel({
+  items,
+  onAdd,
+  onDelete,
+  onRefresh,
+  onRestartRuntime,
+  onSpeedTest,
+  onSpeedTestAll,
+  onStopRuntime,
+  onToggleEnabled,
+}: {
+  items: ProxySubscriptionRow[];
+  onAdd: () => void;
+  onDelete: (id: number) => void;
+  onRefresh: (id: number) => void;
+  onRestartRuntime: () => void;
+  onSpeedTest: (id: number) => void;
+  onSpeedTestAll: () => void;
+  onStopRuntime: () => void;
+  onToggleEnabled: (id: number, enabled: boolean) => void;
+}) {
+  const { t } = useI18n();
+  const [collapsedIds, setCollapsedIds] = useState<Set<number>>(
+    () => new Set(),
+  );
 
   const toggleCollapsed = (id: number) => {
     setCollapsedIds((current) => {
@@ -4428,154 +13180,640 @@ function SubscriptionProxyPanel({ items, onAdd, onDelete, onRefresh, onRestartRu
     });
   };
 
-  return <section className="proxy-subscription-panel">
-    <div className="table-toolbar proxy-subscription-toolbar">
-      <div className="hero-actions">
-        <Button appearance="primary" onClick={onAdd}>新建订阅</Button>
-        <Button onClick={onSpeedTestAll}>全部测速</Button>
-        <Button onClick={onStopRuntime}>停止核心</Button>
-        <Button appearance="primary" onClick={onRestartRuntime}>重启核心</Button>
+  return (
+    <section className="proxy-subscription-panel">
+      <div className="table-toolbar proxy-subscription-toolbar">
+        <div className="hero-actions">
+          <Button appearance="primary" onClick={onAdd}>
+            {t("proxies.newSubscription")}
+          </Button>
+          <Button onClick={onSpeedTestAll}>{t("proxies.speedTestAll")}</Button>
+          <Button onClick={onStopRuntime}>{t("proxies.stopCore")}</Button>
+          <Button appearance="primary" onClick={onRestartRuntime}>
+            {t("proxies.restartCore")}
+          </Button>
+        </div>
       </div>
-    </div>
 
-    <div className="proxy-subscription-list">
-      {items.length === 0 ? <div className="proxy-subscription-empty"><strong>当前还没有订阅</strong><span>点击“新建订阅”导入第一条机场订阅，保存后系统会自动解析节点。</span></div> : items.map((item) => {
-        const visibleNodes = (item.nodes && item.nodes.length > 0 ? item.nodes : item.preview_nodes) || [];
-        const collapsed = collapsedIds.has(item.id);
-        return <section className="proxy-subscription-section" key={item.id}><div className="proxy-subscription-divider"><span>{item.name}</span><div className="proxy-subscription-divider-line" /><div className="account-row-actions"><button aria-label={collapsed ? "展开节点" : "折叠节点"} className="account-action-icon collapse" onClick={() => toggleCollapsed(item.id)} title={collapsed ? "展开节点" : "折叠节点"} type="button"><CollapseChevronIcon collapsed={collapsed} /></button><button className={Boolean(item.enabled) ? "account-online-switch on" : "account-online-switch"} onClick={() => onToggleEnabled(item.id, !Boolean(item.enabled))} title={Boolean(item.enabled) ? "停用" : "启用"} type="button"><span /></button><button className="account-action-icon validate" onClick={() => onRefresh(item.id)} title="刷新订阅" type="button"><TestProxyIcon /></button><button className="account-action-icon speed" onClick={() => onSpeedTest(item.id)} title="测速" type="button"><WifiProxyIcon /></button><button className="account-action-icon delete" onClick={() => onDelete(item.id)} title="删除" type="button"><DeleteTaskIcon /></button></div></div><div className="proxy-subscription-meta-row"><span title={item.subscription_url}>{item.subscription_url}</span><small>{item.node_count ? `节点数 ${item.node_count}` : "未解析"}{item.node_summary ? ` · ${item.node_summary}` : ""}{item.last_error ? ` · ${item.last_error}` : item.last_refresh_at ? ` · ${item.last_refresh_at}` : ""}</small></div>{collapsed ? null : <div className="proxy-node-grid">{visibleNodes.map((node, index) => <div className="proxy-node-card" key={`${item.id}-${index}-${node.name}`}><div className="proxy-node-flag">{nodeFlag(node.name)}</div><strong className="proxy-node-name">{node.name}</strong><span className="proxy-node-type">{node.type || "-"}</span>{node.assigned_port ? <span className="proxy-node-port">:{node.assigned_port}</span> : null}{renderNodeLatency(node)}</div>)}</div>}</section>;
-      })}
-    </div>
-  </section>;
+      <div className="proxy-subscription-list">
+        {items.length === 0 ? (
+          <div className="proxy-subscription-empty">
+            <strong>{t("proxies.emptySubscriptionTitle")}</strong>
+            <span>{t("proxies.emptySubscriptionText")}</span>
+          </div>
+        ) : (
+          items.map((item) => {
+            const visibleNodes =
+              (item.nodes && item.nodes.length > 0
+                ? item.nodes
+                : item.preview_nodes) || [];
+            const collapsed = collapsedIds.has(item.id);
+            return (
+              <section className="proxy-subscription-section" key={item.id}>
+                <div className="proxy-subscription-divider">
+                  <span>{item.name}</span>
+                  <div className="proxy-subscription-divider-line" />
+                  <div className="account-row-actions">
+                    <button
+                      aria-label={
+                        collapsed
+                          ? t("proxies.expandNodes")
+                          : t("proxies.collapseNodes")
+                      }
+                      className="account-action-icon collapse"
+                      onClick={() => toggleCollapsed(item.id)}
+                      title={
+                        collapsed
+                          ? t("proxies.expandNodes")
+                          : t("proxies.collapseNodes")
+                      }
+                      type="button"
+                    >
+                      <CollapseChevronIcon collapsed={collapsed} />
+                    </button>
+                    <button
+                      className={
+                        Boolean(item.enabled)
+                          ? "account-online-switch on"
+                          : "account-online-switch"
+                      }
+                      onClick={() =>
+                        onToggleEnabled(item.id, !Boolean(item.enabled))
+                      }
+                      title={
+                        Boolean(item.enabled)
+                          ? t("proxies.disable")
+                          : t("proxies.enable")
+                      }
+                      type="button"
+                    >
+                      <span />
+                    </button>
+                    <button
+                      className="account-action-icon validate"
+                      onClick={() => onRefresh(item.id)}
+                      title={t("proxies.refreshSubscription")}
+                      type="button"
+                    >
+                      <TestProxyIcon />
+                    </button>
+                    <button
+                      className="account-action-icon speed"
+                      onClick={() => onSpeedTest(item.id)}
+                      title={t("proxies.speedTest")}
+                      type="button"
+                    >
+                      <WifiProxyIcon />
+                    </button>
+                    <button
+                      className="account-action-icon delete"
+                      onClick={() => onDelete(item.id)}
+                      title={t("proxies.delete")}
+                      type="button"
+                    >
+                      <DeleteTaskIcon />
+                    </button>
+                  </div>
+                </div>
+                <div className="proxy-subscription-meta-row">
+                  <span title={item.subscription_url}>
+                    {item.subscription_url}
+                  </span>
+                  <small>
+                    {item.node_count
+                      ? t("proxies.nodeCount", { count: item.node_count })
+                      : t("proxies.notParsed")}
+                    {item.node_summary ? ` · ${item.node_summary}` : ""}
+                    {item.last_error
+                      ? ` · ${item.last_error}`
+                      : item.last_refresh_at
+                        ? ` · ${item.last_refresh_at}`
+                        : ""}
+                  </small>
+                </div>
+                {collapsed ? null : (
+                  <div className="proxy-node-grid">
+                    {visibleNodes.map((node, index) => (
+                      <div
+                        className="proxy-node-card"
+                        key={`${item.id}-${index}-${node.name}`}
+                      >
+                        <div className="proxy-node-flag">
+                          {nodeFlag(node.name)}
+                        </div>
+                        <strong className="proxy-node-name">{node.name}</strong>
+                        <span className="proxy-node-type">
+                          {node.type || "-"}
+                        </span>
+                        {node.assigned_port ? (
+                          <span className="proxy-node-port">
+                            :{node.assigned_port}
+                          </span>
+                        ) : null}
+                        {renderNodeLatency(node, t)}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            );
+          })
+        )}
+      </div>
+    </section>
+  );
 }
 
-function ProxiesView({ proxies, proxySubscriptions, selectedProxyIds, onAdd, onBulkDelete, onBulkImport, onBulkTest, onRefresh, onRestartProxyRuntime, onSelectProxies, onStopProxyRuntime, onToggleEnabled, onTest, onDelete, onEdit, onProxySubscriptionAdd, onProxySubscriptionDelete, onProxySubscriptionRefresh, onProxySubscriptionSpeedTest, onProxySubscriptionSpeedTestAll, onProxySubscriptionToggleEnabled }: { proxies: ProxyRow[]; proxySubscriptions: ProxySubscriptionRow[]; selectedProxyIds: Set<number>; onAdd: () => void; onBulkDelete: () => void; onBulkImport: () => void; onBulkTest: () => void; onRefresh: () => void; onRestartProxyRuntime: () => void; onSelectProxies: (proxyIds: Set<number>) => void; onStopProxyRuntime: () => void; onToggleEnabled: (id: number, enabled: boolean) => void; onTest: (id: number) => void; onDelete: (id: number) => void; onEdit: (proxy: ProxyRow) => void; onProxySubscriptionAdd: () => void; onProxySubscriptionDelete: (id: number) => void; onProxySubscriptionRefresh: (id: number) => void; onProxySubscriptionSpeedTest: (id: number) => void; onProxySubscriptionSpeedTestAll: () => void; onProxySubscriptionToggleEnabled: (id: number, enabled: boolean) => void }) {
-  const [proxyTab, setProxyTab] = useState<"manual" | "subscription">("subscription");
-  const manualProxies = proxies.filter((proxy) => proxy.source_type !== "subscription");
+function ProxiesView({
+  proxies,
+  proxySubscriptions,
+  selectedProxyIds,
+  onAdd,
+  onBulkDelete,
+  onBulkImport,
+  onBulkTest,
+  onRefresh,
+  onRestartProxyRuntime,
+  onSelectProxies,
+  onStopProxyRuntime,
+  onToggleEnabled,
+  onTest,
+  onDelete,
+  onEdit,
+  onProxySubscriptionAdd,
+  onProxySubscriptionDelete,
+  onProxySubscriptionRefresh,
+  onProxySubscriptionSpeedTest,
+  onProxySubscriptionSpeedTestAll,
+  onProxySubscriptionToggleEnabled,
+}: {
+  proxies: ProxyRow[];
+  proxySubscriptions: ProxySubscriptionRow[];
+  selectedProxyIds: Set<number>;
+  onAdd: () => void;
+  onBulkDelete: () => void;
+  onBulkImport: () => void;
+  onBulkTest: () => void;
+  onRefresh: () => void;
+  onRestartProxyRuntime: () => void;
+  onSelectProxies: (proxyIds: Set<number>) => void;
+  onStopProxyRuntime: () => void;
+  onToggleEnabled: (id: number, enabled: boolean) => void;
+  onTest: (id: number) => void;
+  onDelete: (id: number) => void;
+  onEdit: (proxy: ProxyRow) => void;
+  onProxySubscriptionAdd: () => void;
+  onProxySubscriptionDelete: (id: number) => void;
+  onProxySubscriptionRefresh: (id: number) => void;
+  onProxySubscriptionSpeedTest: (id: number) => void;
+  onProxySubscriptionSpeedTestAll: () => void;
+  onProxySubscriptionToggleEnabled: (id: number, enabled: boolean) => void;
+}) {
+  const { t } = useI18n();
+  const [proxyTab, setProxyTab] = useState<"manual" | "subscription">(
+    "subscription",
+  );
+  const manualProxies = proxies.filter(
+    (proxy) => proxy.source_type !== "subscription",
+  );
   const columns: TableColumnDefinition<ProxyRow>[] = [
-    createTableColumn<ProxyRow>({ columnId: "select", renderHeaderCell: () => "勾选", renderCell: (row) => <input checked={selectedProxyIds.has(row.id)} onChange={(event) => { const next = new Set(selectedProxyIds); if (event.target.checked) next.add(row.id); else next.delete(row.id); onSelectProxies(next); }} type="checkbox" /> }),
-    createTableColumn<ProxyRow>({ columnId: "name", renderHeaderCell: () => "名称", renderCell: (row) => row.name }),
-    createTableColumn<ProxyRow>({ columnId: "endpoint", renderHeaderCell: () => "链接信息", renderCell: (row) => `${row.proxy_host || "-"}:${row.proxy_port || "-"}${row.username ? " / 账号密码" : ""}` }),
-    createTableColumn<ProxyRow>({ columnId: "protocol", renderHeaderCell: () => "类型", renderCell: (row) => row.proxy_type.toUpperCase() }),
-    createTableColumn<ProxyRow>({ columnId: "test", renderHeaderCell: () => "测试结果", renderCell: (row) => renderProxyTestResult(row) }),
-    createTableColumn<ProxyRow>({ columnId: "testedAt", renderHeaderCell: () => "最后测试时间", renderCell: (row) => row.last_tested_at || "-" }),
-    createTableColumn<ProxyRow>({ columnId: "actions", renderHeaderCell: () => "操作", renderCell: (row) => <div className="account-row-actions"><button className={row.enabled ? "account-online-switch on" : "account-online-switch"} disabled={row.source_type === "subscription"} onClick={() => onToggleEnabled(row.id, !row.enabled)} title={row.source_type === "subscription" ? "请在机场订阅中统一启停" : row.enabled ? "停用" : "启用"} type="button"><span /></button><button className="account-action-icon validate" onClick={() => onTest(row.id)} title="测试" type="button"><TestProxyIcon /></button><button className="account-action-icon edit" disabled={row.source_type === "subscription"} onClick={() => onEdit(row)} title={row.source_type === "subscription" ? "订阅同步代理不可编辑" : "编辑"} type="button"><EditTaskIcon /></button><button className="account-action-icon delete" disabled={row.source_type === "subscription"} onClick={() => onDelete(row.id)} title={row.source_type === "subscription" ? "订阅同步代理不可删除" : "删除"} type="button"><DeleteTaskIcon /></button></div> }),
+    createTableColumn<ProxyRow>({
+      columnId: "select",
+      renderHeaderCell: () => t("proxies.select"),
+      renderCell: (row) => (
+        <input
+          checked={selectedProxyIds.has(row.id)}
+          onChange={(event) => {
+            const next = new Set(selectedProxyIds);
+            if (event.target.checked) next.add(row.id);
+            else next.delete(row.id);
+            onSelectProxies(next);
+          }}
+          type="checkbox"
+        />
+      ),
+    }),
+    createTableColumn<ProxyRow>({
+      columnId: "name",
+      renderHeaderCell: () => t("proxies.name"),
+      renderCell: (row) => row.name,
+    }),
+    createTableColumn<ProxyRow>({
+      columnId: "endpoint",
+      renderHeaderCell: () => t("proxies.endpoint"),
+      renderCell: (row) =>
+        `${row.proxy_host || "-"}:${row.proxy_port || "-"}${row.username ? ` / ${t("proxies.credential")}` : ""}`,
+    }),
+    createTableColumn<ProxyRow>({
+      columnId: "protocol",
+      renderHeaderCell: () => t("proxies.type"),
+      renderCell: (row) => row.proxy_type.toUpperCase(),
+    }),
+    createTableColumn<ProxyRow>({
+      columnId: "test",
+      renderHeaderCell: () => t("proxies.testResult"),
+      renderCell: (row) => renderProxyTestResult(row, t),
+    }),
+    createTableColumn<ProxyRow>({
+      columnId: "testedAt",
+      renderHeaderCell: () => t("proxies.lastTestedAt"),
+      renderCell: (row) => row.last_tested_at || "-",
+    }),
+    createTableColumn<ProxyRow>({
+      columnId: "actions",
+      renderHeaderCell: () => t("proxies.actions"),
+      renderCell: (row) => (
+        <div className="account-row-actions">
+          <button
+            className={
+              row.enabled ? "account-online-switch on" : "account-online-switch"
+            }
+            disabled={row.source_type === "subscription"}
+            onClick={() => onToggleEnabled(row.id, !row.enabled)}
+            title={
+              row.source_type === "subscription"
+                ? t("proxies.manageInSubscription")
+                : row.enabled
+                  ? t("proxies.disable")
+                  : t("proxies.enable")
+            }
+            type="button"
+          >
+            <span />
+          </button>
+          <button
+            className="account-action-icon validate"
+            onClick={() => onTest(row.id)}
+            title={t("proxies.test")}
+            type="button"
+          >
+            <TestProxyIcon />
+          </button>
+          <button
+            className="account-action-icon edit"
+            disabled={row.source_type === "subscription"}
+            onClick={() => onEdit(row)}
+            title={
+              row.source_type === "subscription"
+                ? t("proxies.subscriptionProxyEditDisabled")
+                : t("proxies.edit")
+            }
+            type="button"
+          >
+            <EditTaskIcon />
+          </button>
+          <button
+            className="account-action-icon delete"
+            disabled={row.source_type === "subscription"}
+            onClick={() => onDelete(row.id)}
+            title={
+              row.source_type === "subscription"
+                ? t("proxies.subscriptionProxyDeleteDisabled")
+                : t("proxies.delete")
+            }
+            type="button"
+          >
+            <DeleteTaskIcon />
+          </button>
+        </div>
+      ),
+    }),
   ];
-  return <section className="panel table-panel proxy-panel"><div className="table-toolbar"><div><h2>代理列表</h2></div></div><TabList className="panel-tabs" selectedValue={proxyTab} onTabSelect={(_, data) => setProxyTab(data.value as "manual" | "subscription")}><Tab id="proxy-subscription" value="subscription">机场订阅</Tab><Tab id="proxy-manual" value="manual">手动代理</Tab></TabList>{proxyTab === "manual" ? <><div className="table-toolbar proxy-toolbar"><div className="hero-actions"><Button disabled={selectedProxyIds.size === 0} onClick={onBulkTest}>批量测试</Button><Button disabled={selectedProxyIds.size === 0} onClick={onBulkDelete}>批量删除</Button><Button onClick={onBulkImport}>批量导入</Button><Button onClick={onRefresh}>刷新</Button><Button appearance="primary" onClick={onAdd}>新增代理</Button></div></div><ResponsiveGrid className="proxy-grid-wrap" items={manualProxies} columns={columns} getRowId={(row) => row.id} emptyText="暂无手动代理，点击“新增代理”创建第一条。" /></> : <SubscriptionProxyPanel items={proxySubscriptions} onAdd={onProxySubscriptionAdd} onDelete={onProxySubscriptionDelete} onRefresh={onProxySubscriptionRefresh} onRestartRuntime={onRestartProxyRuntime} onSpeedTest={onProxySubscriptionSpeedTest} onSpeedTestAll={onProxySubscriptionSpeedTestAll} onStopRuntime={onStopProxyRuntime} onToggleEnabled={onProxySubscriptionToggleEnabled} />}</section>;
+  return (
+    <section className="panel table-panel proxy-panel">
+      <div className="table-toolbar">
+        <div>
+          <h2>{t("proxies.title")}</h2>
+        </div>
+      </div>
+      <TabList
+        className="panel-tabs"
+        selectedValue={proxyTab}
+        onTabSelect={(_, data) =>
+          setProxyTab(data.value as "manual" | "subscription")
+        }
+      >
+        <Tab id="proxy-subscription" value="subscription">
+          {t("proxies.subscriptionTab")}
+        </Tab>
+        <Tab id="proxy-manual" value="manual">
+          {t("proxies.manualTab")}
+        </Tab>
+      </TabList>
+      {proxyTab === "manual" ? (
+        <>
+          <div className="table-toolbar proxy-toolbar">
+            <div className="hero-actions">
+              <Button
+                disabled={selectedProxyIds.size === 0}
+                onClick={onBulkTest}
+              >
+                {t("proxies.bulkTest")}
+              </Button>
+              <Button
+                disabled={selectedProxyIds.size === 0}
+                onClick={onBulkDelete}
+              >
+                {t("proxies.bulkDelete")}
+              </Button>
+              <Button onClick={onBulkImport}>{t("proxies.bulkImport")}</Button>
+              <Button onClick={onRefresh}>{t("proxies.refresh")}</Button>
+              <Button appearance="primary" onClick={onAdd}>
+                {t("proxies.addProxy")}
+              </Button>
+            </div>
+          </div>
+          <ResponsiveGrid
+            className="proxy-grid-wrap"
+            items={manualProxies}
+            columns={columns}
+            getRowId={(row) => row.id}
+            emptyText={t("proxies.emptyManual")}
+          />
+        </>
+      ) : (
+        <SubscriptionProxyPanel
+          items={proxySubscriptions}
+          onAdd={onProxySubscriptionAdd}
+          onDelete={onProxySubscriptionDelete}
+          onRefresh={onProxySubscriptionRefresh}
+          onRestartRuntime={onRestartProxyRuntime}
+          onSpeedTest={onProxySubscriptionSpeedTest}
+          onSpeedTestAll={onProxySubscriptionSpeedTestAll}
+          onStopRuntime={onStopProxyRuntime}
+          onToggleEnabled={onProxySubscriptionToggleEnabled}
+        />
+      )}
+    </section>
+  );
 }
 
-function LogsView({ logs, onClear, onRefresh }: { logs: LogRow[]; onClear: () => void; onRefresh: () => void }) {
+function LogsView({
+  logs,
+  onClear,
+  onRefresh,
+}: {
+  logs: LogRow[];
+  onClear: () => void;
+  onRefresh: () => void;
+}) {
+  const { language, t } = useI18n();
   const [levelFilter, setLevelFilter] = useState("all");
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [eventTypeFilter, setEventTypeFilter] = useState("all");
   const [keywordFilter, setKeywordFilter] = useState("");
   const [expandedLogId, setExpandedLogId] = useState<number | null>(null);
-  const levels = Array.from(new Set(logs.map((row) => row.level.toLowerCase()).filter(Boolean))).sort();
-  const eventTypes = Array.from(new Set(logs.map((row) => row.event_type).filter(Boolean))).sort();
+  const levels = Array.from(
+    new Set(logs.map((row) => row.level.toLowerCase()).filter(Boolean)),
+  ).sort();
+  const eventTypes = Array.from(
+    new Set(logs.map((row) => row.event_type).filter(Boolean)),
+  ).sort();
   const categoryOptions = [
-    { value: "all", label: "全部大类" },
-    { value: "monitor", label: "群组信息监控" },
-    { value: "group_message", label: "群发任务" },
-    { value: "bulk_invite", label: "批量邀请建群" },
-    { value: "nurture", label: "账号养号" },
-    { value: "active_user_collect", label: "活跃用户采集" },
-    { value: "verification", label: "群验证" },
-    { value: "account", label: "账号操作" },
-    { value: "conversation", label: "私聊/会话" },
-    { value: "proxy", label: "代理/机场" },
-    { value: "resource", label: "资源库/群组资源" },
-    { value: "task", label: "任务管理" },
-    { value: "risk", label: "风控/运行准备" },
-    { value: "other", label: "系统/其它" },
+    { value: "all", label: t("logs.allCategories") },
+    { value: "monitor", label: t("logs.categoryMonitor") },
+    { value: "group_message", label: t("logs.categoryGroupMessage") },
+    { value: "bulk_invite", label: t("logs.categoryBulkInvite") },
+    { value: "nurture", label: t("logs.categoryNurture") },
+    {
+      value: "active_user_collect",
+      label: t("logs.categoryActiveUserCollect"),
+    },
+    { value: "verification", label: t("logs.categoryVerification") },
+    { value: "account", label: t("logs.categoryAccount") },
+    { value: "conversation", label: t("logs.categoryConversation") },
+    { value: "proxy", label: t("logs.categoryProxy") },
+    { value: "resource", label: t("logs.categoryResource") },
+    { value: "task", label: t("logs.categoryTask") },
+    { value: "risk", label: t("logs.categoryRisk") },
+    { value: "other", label: t("logs.categoryOther") },
   ];
   const matchesCategory = (eventType: string, category: string) => {
     if (category === "all") return true;
     const matchers: Record<string, (value: string) => boolean> = {
-      monitor: (value) => value.startsWith("task_worker_") || value.startsWith("task_group_") || value.startsWith("task_listener_") || value.startsWith("keyword_") || value.startsWith("forward_") || value.startsWith("catch_up_") || value.startsWith("pending_first_reply_"),
-      group_message: (value) => value.startsWith("group_message_"),
+      monitor: (value) =>
+        value.startsWith("task_worker_") ||
+        value.startsWith("task_group_") ||
+        value.startsWith("task_listener_") ||
+        value.startsWith("keyword_") ||
+        value.startsWith("forward_") ||
+        value.startsWith("catch_up_") ||
+        value.startsWith("pending_first_reply_"),
+      group_message: (value) =>
+        value.startsWith("group_message_") || value.startsWith("asset_group_message_"),
       bulk_invite: (value) => value.startsWith("bulk_invite_"),
       nurture: (value) => value.startsWith("nurture_"),
       active_user_collect: (value) => value.startsWith("active_user_collect_"),
-      verification: (value) => value.startsWith("group_verification_") || value.startsWith("verification_"),
-      account: (value) => value.startsWith("account_") || value.startsWith("accounts_") || value === "session_import",
-      conversation: (value) => value.startsWith("dm_") || value.startsWith("conversation_"),
-      proxy: (value) => value.startsWith("proxy_") || value.startsWith("task_proxy_warmup_"),
-      resource: (value) => value.startsWith("tg_resource_") || value.startsWith("resource_"),
-      task: (value) => value === "task_saved" || value === "task_deleted" || value === "task_status_changed",
-      risk: (value) => value === "task_account_risk_blocked" || value.startsWith("task_runtime_prepare_") || value.startsWith("task_auto_stopped_") || value.startsWith("risk_"),
+      verification: (value) =>
+        value.startsWith("group_verification_") ||
+        value.startsWith("verification_"),
+      account: (value) =>
+        value.startsWith("account_") ||
+        value.startsWith("accounts_") ||
+        value === "session_import",
+      conversation: (value) =>
+        value.startsWith("dm_") || value.startsWith("conversation_"),
+      proxy: (value) =>
+        value.startsWith("proxy_") || value.startsWith("task_proxy_warmup_"),
+      resource: (value) =>
+        value.startsWith("tg_resource_") || value.startsWith("resource_"),
+      task: (value) =>
+        value === "task_saved" ||
+        value === "task_deleted" ||
+        value === "task_status_changed",
+      risk: (value) =>
+        value === "task_account_risk_blocked" ||
+        value.startsWith("task_runtime_prepare_") ||
+        value.startsWith("task_auto_stopped_") ||
+        value.startsWith("risk_"),
     };
-    if (category === "other") return !Object.keys(matchers).some((key) => matchers[key](eventType));
+    if (category === "other")
+      return !Object.keys(matchers).some((key) => matchers[key](eventType));
     return matchers[category]?.(eventType) || false;
   };
   const visibleLogs = logs.filter((row) => {
-    if (levelFilter !== "all" && row.level.toLowerCase() !== levelFilter) return false;
+    if (levelFilter !== "all" && row.level.toLowerCase() !== levelFilter)
+      return false;
     if (!matchesCategory(row.event_type, categoryFilter)) return false;
-    if (eventTypeFilter !== "all" && row.event_type !== eventTypeFilter) return false;
+    if (eventTypeFilter !== "all" && row.event_type !== eventTypeFilter)
+      return false;
     const keyword = keywordFilter.trim().toLowerCase();
     if (keyword) {
       const label = EVENT_LABELS[row.event_type] || "";
-      const haystack = `${row.event_type} ${label} ${row.message || ""} ${row.details || ""}`.toLowerCase();
+      const haystack =
+        `${row.event_type} ${label} ${row.message || ""} ${row.details || ""}`.toLowerCase();
       if (!haystack.includes(keyword)) return false;
     }
     return true;
   });
-  
-  // 验证相关事件的中文标签映射
+
+  // Map stable event codes to localized labels while leaving backend log bodies untouched.
   const EVENT_LABELS: Record<string, string> = {
-    verification_not_detected: "🔓 未检测到验证",
-    verification_detected: "🔐 检测到验证",
-    verification_channel_follow_success: "✅ 频道关注验证成功",
-    verification_channel_follow_failed: "⚠️ 频道关注验证失败",
-    verification_button_quiz_auto: "🤖 AI 自动回答按钮验证",
-    verification_text_answer_auto: "🤖 AI 自动回答文字验证",
-    verification_needs_manual: "👤 需要人工验证",
-    verification_complex: "⚠️ 复杂验证待处理",
-    verification_pushed_to_chat: "📬 验证已推送聊天",
-    verification_handler_error: "❌ 验证处理异常",
-    group_verification_check_started: "开始检测群验证",
-    group_verification_not_detected: "未检测到群验证",
-    group_verification_detected: "检测到群验证",
-    group_verification_auto_failed: "自动处理群验证失败",
-    group_verification_manual_created: "群验证已推送人工处理",
-    group_verification_manual_completed: "人工群验证已完成",
-    // 群发任务相关
-    group_message_send_success: "✅ 群发成功",
-    group_message_send_permission_blocked: "⏭️ 加群前检测到不可发言",
-    group_message_resolve_group_failed: "❌ 准备群失败",
-    group_message_join_pending_approval: "⏳ 加群审批中",
-    group_message_send_group_forbidden: "⏭️ 群禁止发言已跳过",
-    group_message_send_group_paid: "💰 付费群已跳过",
-    group_message_send_group_not_found: "❌ 群不存在",
-    group_message_send_group_invalid_link: "❌ 群链接错误",
-    group_message_account_consecutive_failures: "⚠️ 账号连续失败",
-    group_message_task_started: "群发任务已启动",
-    group_message_task_finished: "群发任务已完成",
-    group_message_task_stopped: "群发任务已停止",
-    group_message_record_retry: "群发记录已重试",
-    group_message_failed_records_retry: "失败群发记录已重试",
-    group_message_verification_blocked: "群发被群验证阻塞",
-    bulk_invite_contact_success: "批量邀请成功",
-    bulk_invite_contact_skipped: "批量邀请已跳过",
-    bulk_invite_contact_failed: "批量邀请失败",
-    bulk_invite_contact_floodwait: "批量邀请遇限流",
-    bulk_invite_contact_error: "批量邀请异常",
-    bulk_invite_contact_preparing: "批量邀请账号准备中",
-    bulk_invite_contact_running: "批量邀请账号邀请中",
-    bulk_invite_account_states_reset: "批量邀请账号状态已重置",
-    nurture_task_initialized: "养号任务已初始化",
-    nurture_task_stopped: "养号任务已停止",
-    nurture_task_loop_error: "养号运行循环异常",
-    nurture_task_fatal_error: "养号任务致命错误",
-    active_user_collect_started: "活跃用户采集已启动",
-    active_user_collect_stopped: "活跃用户采集已停止",
-    active_user_collect_group_done: "群活跃用户采集完成",
-    active_user_collect_group_error: "群活跃用户采集异常",
-    active_user_collect_error: "活跃用户采集任务异常",
-    task_saved: "任务已保存",
-    task_deleted: "任务已删除",
-    task_status_changed: "任务状态已变更",
-    account_frozen_detected: "🥶 账号被冻结",
+    verification_not_detected: t("logs.eventVerificationNotDetected"),
+    verification_detected: t("logs.eventVerificationDetected"),
+    verification_channel_follow_success: t(
+      "logs.eventVerificationChannelFollowSuccess",
+    ),
+    verification_channel_follow_failed: t(
+      "logs.eventVerificationChannelFollowFailed",
+    ),
+    verification_button_quiz_auto: t("logs.eventVerificationButtonQuizAuto"),
+    verification_text_answer_auto: t("logs.eventVerificationTextAnswerAuto"),
+    verification_needs_manual: t("logs.eventVerificationNeedsManual"),
+    verification_complex: t("logs.eventVerificationComplex"),
+    verification_pushed_to_chat: t("logs.eventVerificationPushedToChat"),
+    verification_handler_error: t("logs.eventVerificationHandlerError"),
+    group_verification_check_started: t(
+      "logs.eventGroupVerificationCheckStarted",
+    ),
+    group_verification_not_detected: t(
+      "logs.eventGroupVerificationNotDetected",
+    ),
+    group_verification_detected: t("logs.eventGroupVerificationDetected"),
+    group_verification_auto_failed: t("logs.eventGroupVerificationAutoFailed"),
+    group_verification_manual_created: t(
+      "logs.eventGroupVerificationManualCreated",
+    ),
+    group_verification_manual_completed: t(
+      "logs.eventGroupVerificationManualCompleted",
+    ),
+    group_message_send_success: t("logs.eventGroupMessageSendSuccess"),
+    group_message_send_permission_blocked: t(
+      "logs.eventGroupMessageSendPermissionBlocked",
+    ),
+    group_message_resolve_group_failed: t(
+      "logs.eventGroupMessageResolveGroupFailed",
+    ),
+    group_message_join_pending_approval: t(
+      "logs.eventGroupMessageJoinPendingApproval",
+    ),
+    group_message_send_group_forbidden: t(
+      "logs.eventGroupMessageSendGroupForbidden",
+    ),
+    group_message_send_group_paid: t("logs.eventGroupMessageSendGroupPaid"),
+    group_message_send_group_not_found: t(
+      "logs.eventGroupMessageSendGroupNotFound",
+    ),
+    group_message_send_group_invalid_link: t(
+      "logs.eventGroupMessageSendGroupInvalidLink",
+    ),
+    group_message_account_consecutive_failures: t(
+      "logs.eventGroupMessageAccountConsecutiveFailures",
+    ),
+    group_message_task_started: t("logs.eventGroupMessageTaskStarted"),
+    group_message_task_finished: t("logs.eventGroupMessageTaskFinished"),
+    group_message_task_stopped: t("logs.eventGroupMessageTaskStopped"),
+    group_message_record_retry: t("logs.eventGroupMessageRecordRetry"),
+    group_message_failed_records_retry: t(
+      "logs.eventGroupMessageFailedRecordsRetry",
+    ),
+    group_message_verification_blocked: t(
+      "logs.eventGroupMessageVerificationBlocked",
+    ),
+    group_message_task_missing_resources: t(
+      "logs.eventGroupMessageTaskMissingResources",
+    ),
+    group_message_task_runtime_error: t(
+      "logs.eventGroupMessageTaskRuntimeError",
+    ),
+    group_message_task_scheduled_wait: t(
+      "logs.eventGroupMessageTaskScheduledWait",
+    ),
+    group_message_ai_generate_failed: t(
+      "logs.eventGroupMessageAiGenerateFailed",
+    ),
+    bulk_invite_contact_success: t("logs.eventBulkInviteContactSuccess"),
+    bulk_invite_contact_skipped: t("logs.eventBulkInviteContactSkipped"),
+    bulk_invite_contact_failed: t("logs.eventBulkInviteContactFailed"),
+    bulk_invite_contact_floodwait: t("logs.eventBulkInviteContactFloodwait"),
+    bulk_invite_contact_error: t("logs.eventBulkInviteContactError"),
+    bulk_invite_contact_preparing: t("logs.eventBulkInviteContactPreparing"),
+    bulk_invite_contact_running: t("logs.eventBulkInviteContactRunning"),
+    bulk_invite_account_states_reset: t(
+      "logs.eventBulkInviteAccountStatesReset",
+    ),
+    bulk_invite_contact_admin_cleanup_success: t(
+      "logs.eventBulkInviteAdminCleanupSuccess",
+    ),
+    bulk_invite_contact_admin_cleanup_skipped: t(
+      "logs.eventBulkInviteAdminCleanupSkipped",
+    ),
+    bulk_invite_contact_admin_cleanup_error: t(
+      "logs.eventBulkInviteAdminCleanupError",
+    ),
+    bulk_invite_admin_cleanup_started: t(
+      "logs.eventBulkInviteAdminCleanupStarted",
+    ),
+    bulk_invite_stop_finished: t("logs.eventBulkInviteStopFinished"),
+    bulk_invite_admin_cleanup_failed: t(
+      "logs.eventBulkInviteAdminCleanupError",
+    ),
+    nurture_task_initialized: t("logs.eventNurtureTaskInitialized"),
+    nurture_task_stopped: t("logs.eventNurtureTaskStopped"),
+    nurture_task_loop_error: t("logs.eventNurtureTaskLoopError"),
+    nurture_task_fatal_error: t("logs.eventNurtureTaskFatalError"),
+    active_user_collect_started: t("logs.eventActiveUserCollectStarted"),
+    active_user_collect_stopped: t("logs.eventActiveUserCollectStopped"),
+    active_user_collect_group_done: t("logs.eventActiveUserCollectGroupDone"),
+    active_user_collect_group_error: t("logs.eventActiveUserCollectGroupError"),
+    active_user_collect_error: t("logs.eventActiveUserCollectError"),
+    task_saved: t("logs.eventTaskSaved"),
+    task_deleted: t("logs.eventTaskDeleted"),
+    task_status_changed: t("logs.eventTaskStatusChanged"),
+    account_frozen_detected: t("logs.eventAccountFrozenDetected"),
   };
-  
+
+  const parseLogDetails = (value: string | undefined) => {
+    if (!value?.trim()) return {};
+    try {
+      const parsed = JSON.parse(value) as unknown;
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : {};
+    } catch {
+      return {};
+    }
+  };
+
+  const logDetailValue = (value: unknown, fallback = "-") => {
+    const text = String(value ?? "").trim();
+    return text || fallback;
+  };
+
+  const localizeBulkInviteLogMessage = (row: LogRow) => {
+    const details = parseLogDetails(row.details);
+    const reason = logDetailValue(
+      details.reason || details.error_message || row.message,
+    );
+    const params = {
+      taskId: logDetailValue(details.task_id),
+      accountId: logDetailValue(details.account_id),
+      reason,
+    };
+    const templates: Record<string, string> = {
+      bulk_invite_contact_admin_cleanup_success:
+        "logs.detailBulkInviteAdminCleanupSuccess",
+      bulk_invite_contact_admin_cleanup_skipped:
+        "logs.detailBulkInviteAdminCleanupSkipped",
+      bulk_invite_contact_admin_cleanup_error:
+        "logs.detailBulkInviteAdminCleanupError",
+      bulk_invite_admin_cleanup_started:
+        "logs.detailBulkInviteAdminCleanupStarted",
+      bulk_invite_stop_finished: "logs.detailBulkInviteStopFinished",
+      bulk_invite_admin_cleanup_failed:
+        "logs.detailBulkInviteAdminCleanupError",
+    };
+    const template = templates[row.event_type];
+    return template ? t(template, params) : row.message || row.details || "-";
+  };
+
+  const localizeLogMessage = (row: LogRow) => {
+    if (row.event_type.startsWith("bulk_invite_")) {
+      return localizeBulkInviteLogMessage(row);
+    }
+    return localizeGroupMessageLogMessage(row, language, t);
+  };
+
   const renderEventCell = (row: LogRow) => {
     const label = EVENT_LABELS[row.event_type];
     if (label) {
@@ -4583,37 +13821,579 @@ function LogsView({ logs, onClear, onRefresh }: { logs: LogRow[]; onClear: () =>
     }
     return row.event_type;
   };
-  
+
   const columns: TableColumnDefinition<LogRow>[] = [
-    createTableColumn<LogRow>({ columnId: "time", renderHeaderCell: () => "时间", renderCell: (row) => <span style={{ fontWeight: 400 }}>{row.created_at}</span> }),
-    createTableColumn<LogRow>({ columnId: "level", renderHeaderCell: () => "级别", renderCell: (row) => row.level.toUpperCase() }),
-    createTableColumn<LogRow>({ columnId: "event", renderHeaderCell: () => "事件", renderCell: renderEventCell }),
-    createTableColumn<LogRow>({ columnId: "message", renderHeaderCell: () => "执行详情", renderCell: (row) => { const text = row.message || row.details || "-"; return <span className="log-message-cell" title={text}>{text}</span>; } }),
+    createTableColumn<LogRow>({
+      columnId: "time",
+      renderHeaderCell: () => t("logs.time"),
+      renderCell: (row) => (
+        <span style={{ fontWeight: 400 }}>{row.created_at}</span>
+      ),
+    }),
+    createTableColumn<LogRow>({
+      columnId: "level",
+      renderHeaderCell: () => t("logs.level"),
+      renderCell: (row) => row.level.toUpperCase(),
+    }),
+    createTableColumn<LogRow>({
+      columnId: "event",
+      renderHeaderCell: () => t("logs.event"),
+      renderCell: renderEventCell,
+    }),
+    createTableColumn<LogRow>({
+      columnId: "message",
+      renderHeaderCell: () => t("logs.details"),
+      renderCell: (row) => {
+        const text = localizeLogMessage(row);
+        return (
+          <span className="log-message-cell" title={text}>
+            {text}
+          </span>
+        );
+      },
+    }),
   ];
-  return <section className="panel table-panel"><div className="table-toolbar"><div><h2>系统运行日志</h2></div><div className="hero-actions"><select className="log-level-filter" value={categoryFilter} onChange={(event) => { setCategoryFilter(event.target.value); setEventTypeFilter("all"); }}><option value="all">全部大类</option>{categoryOptions.filter((option) => option.value !== "all").map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select><select className="log-level-filter" value={eventTypeFilter} onChange={(event) => setEventTypeFilter(event.target.value)}><option value="all">全部具体事件</option>{eventTypes.filter((eventType) => matchesCategory(eventType, categoryFilter)).map((eventType) => <option key={eventType} value={eventType}>{EVENT_LABELS[eventType] || eventType}</option>)}</select><select className="log-level-filter" value={levelFilter} onChange={(event) => setLevelFilter(event.target.value)}><option value="all">全部级别</option>{levels.map((level) => <option key={level} value={level}>{level.toUpperCase()}</option>)}</select><input className="log-level-filter" placeholder="搜索事件/详情/details" value={keywordFilter} onChange={(event) => setKeywordFilter(event.target.value)} /><Button onClick={() => { setCategoryFilter("all"); setEventTypeFilter("all"); setLevelFilter("all"); setKeywordFilter(""); }}>重置筛选</Button><Button onClick={onClear}>清空日志</Button><Button onClick={onRefresh}>刷新</Button></div></div><ResponsiveGrid className="logs-grid-wrap" items={visibleLogs} columns={columns} getRowId={(row) => row.id} getRowClassName={(row) => row.id === expandedLogId ? "log-row-expanded" : ""} onRowDoubleClick={(_, row) => setExpandedLogId((current) => current === row.id ? null : row.id)} emptyText="暂无系统运行日志。" /></section>;
+  return (
+    <section className="panel table-panel">
+      <div className="table-toolbar">
+        <div>
+          <h2>{t("logs.title")}</h2>
+        </div>
+        <div className="hero-actions">
+          <select
+            className="log-level-filter"
+            value={categoryFilter}
+            onChange={(event) => {
+              setCategoryFilter(event.target.value);
+              setEventTypeFilter("all");
+            }}
+          >
+            <option value="all">{t("logs.allCategories")}</option>
+            {categoryOptions
+              .filter((option) => option.value !== "all")
+              .map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+          </select>
+          <select
+            className="log-level-filter"
+            value={eventTypeFilter}
+            onChange={(event) => setEventTypeFilter(event.target.value)}
+          >
+            <option value="all">{t("logs.allEvents")}</option>
+            {eventTypes
+              .filter((eventType) => matchesCategory(eventType, categoryFilter))
+              .map((eventType) => (
+                <option key={eventType} value={eventType}>
+                  {EVENT_LABELS[eventType] || eventType}
+                </option>
+              ))}
+          </select>
+          <select
+            className="log-level-filter"
+            value={levelFilter}
+            onChange={(event) => setLevelFilter(event.target.value)}
+          >
+            <option value="all">{t("logs.allLevels")}</option>
+            {levels.map((level) => (
+              <option key={level} value={level}>
+                {level.toUpperCase()}
+              </option>
+            ))}
+          </select>
+          <input
+            className="log-level-filter"
+            placeholder={t("logs.searchPlaceholder")}
+            value={keywordFilter}
+            onChange={(event) => setKeywordFilter(event.target.value)}
+          />
+          <Button
+            onClick={() => {
+              setCategoryFilter("all");
+              setEventTypeFilter("all");
+              setLevelFilter("all");
+              setKeywordFilter("");
+            }}
+          >
+            {t("logs.resetFilters")}
+          </Button>
+          <Button onClick={onClear}>{t("logs.clear")}</Button>
+          <Button onClick={onRefresh}>{t("logs.refresh")}</Button>
+        </div>
+      </div>
+      <ResponsiveGrid
+        className="logs-grid-wrap"
+        items={visibleLogs}
+        columns={columns}
+        getRowId={(row) => row.id}
+        getRowClassName={(row) =>
+          row.id === expandedLogId ? "log-row-expanded" : ""
+        }
+        onRowDoubleClick={(_, row) =>
+          setExpandedLogId((current) => (current === row.id ? null : row.id))
+        }
+        emptyText={t("logs.empty")}
+      />
+    </section>
+  );
 }
 
-function RiskView({ templates, onAdd, onCopy, onDelete, onEdit }: { templates: RiskRow[]; onAdd: () => void; onCopy: (key: string) => void; onDelete: (key: string) => void; onEdit: (item: RiskRow) => void }) {
-  return <section className="panel risk-template-panel"><div className="table-toolbar"><div><h2>规则模板</h2><p>可新增、编辑、复制、删除模板；分组在账号管理里绑定。</p></div><Button appearance="primary" onClick={onAdd}>新增模板</Button></div><div className="risk-notice"><strong>当前风控模型：账号管理分组绑定规则</strong><span>在账号管理里创建账号池并选择风控规则；这里负责维护规则模板和全局底线。</span></div><div className="policy-list">{templates.map((item) => <RiskTemplateCard item={item} key={item.key} onCopy={onCopy} onDelete={onDelete} onEdit={onEdit} />)}</div></section>;
+function RiskView({
+  templates,
+  onAdd,
+  onCopy,
+  onDelete,
+  onEdit,
+}: {
+  templates: RiskRow[];
+  onAdd: () => void;
+  onCopy: (key: string) => void;
+  onDelete: (key: string) => void;
+  onEdit: (item: RiskRow) => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <section className="panel risk-template-panel">
+      <div className="table-toolbar">
+        <div>
+          <h2>{t("settings.riskTemplates")}</h2>
+          <p>{t("settings.riskDescription")}</p>
+        </div>
+        <Button appearance="primary" onClick={onAdd}>
+          {t("settings.addRiskTemplate")}
+        </Button>
+      </div>
+      <div className="risk-notice">
+        <strong>{t("settings.currentRiskModel")}</strong>
+        <span>{t("settings.riskNoticeBody")}</span>
+      </div>
+      <div className="policy-list">
+        {templates.map((item) => (
+          <RiskTemplateCard
+            item={item}
+            key={item.key}
+            onCopy={onCopy}
+            onDelete={onDelete}
+            onEdit={onEdit}
+          />
+        ))}
+      </div>
+    </section>
+  );
 }
 
-function RiskTemplateCard({ item, onCopy, onDelete, onEdit }: { item: RiskRow; onCopy: (key: string) => void; onDelete: (key: string) => void; onEdit: (item: RiskRow) => void }) {
-  return <div className="policy-card"><i style={{ background: item.color }} /><div><strong>{item.name}</strong><span>{"私聊 " + item.hour + "/小时 · " + item.day + "/日 · 间隔 " + (item.dm_interval_seconds || 0) + " 秒"}</span><span>{"加群 " + item.join_day + "/日 · 群发言 " + item.gmsg_hour + "/小时 · " + item.gmsg_day + "/日 · 跨群间隔 " + (item.cross_group_message_interval_seconds || 0) + " 秒"}</span>{Boolean(item.passive_reply_unlimited) && <span>被动回复不受限制</span>}<small>{item.note || "无备注"}</small></div><em>绑定 0 组</em><div className="row-actions"><Button size="small" onClick={() => onEdit(item)}>编辑</Button><Button size="small" onClick={() => onCopy(item.key)}>复制</Button><Button size="small" onClick={() => onDelete(item.key)}>删除</Button></div></div>;
+function RiskTemplateCard({
+  item,
+  onCopy,
+  onDelete,
+  onEdit,
+}: {
+  item: RiskRow;
+  onCopy: (key: string) => void;
+  onDelete: (key: string) => void;
+  onEdit: (item: RiskRow) => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <div className="policy-card">
+      <i style={{ background: item.color }} />
+      <div>
+        <strong>{item.name}</strong>
+        <span>
+          {t("settings.dmSummary", {
+            hour: item.hour,
+            day: item.day,
+            seconds: item.dm_interval_seconds || 0,
+          })}
+        </span>
+        <span>
+          {t("settings.groupSummary", {
+            joinDay: item.join_day,
+            groupHour: item.gmsg_hour,
+            groupDay: item.gmsg_day,
+            seconds: item.cross_group_message_interval_seconds || 0,
+          })}
+        </span>
+        {Boolean(item.passive_reply_unlimited) && (
+          <span>{t("appFeedback.passiveReplyUnlimited")}</span>
+        )}
+        <small>{item.note || t("settings.noNotes")}</small>
+      </div>
+      <em>{t("settings.boundGroups", { count: 0 })}</em>
+      <div className="row-actions">
+        <Button size="small" onClick={() => onEdit(item)}>
+          {t("settings.edit")}
+        </Button>
+        <Button size="small" onClick={() => onCopy(item.key)}>
+          {t("settings.copy")}
+        </Button>
+        <Button size="small" onClick={() => onDelete(item.key)}>
+          {t("settings.delete")}
+        </Button>
+      </div>
+    </div>
+  );
 }
 
-function RiskTemplateTable({ items, onCopy, onDelete, onEdit }: { items: RiskRow[]; onCopy: (key: string) => void; onDelete: (key: string) => void; onEdit: (item: RiskRow) => void }) {
-  return <div className="customers-table risk-template-table"><div className="customers-table-header risk-template-table-row"><span>模板名称</span><span>私聊限制</span><span>加群限制</span><span>群发言</span><span>跨群间隔</span><span>被动回复</span><span>备注</span><span>操作</span></div><div className="customers-table-body">{items.length === 0 && <div className="customers-table-empty">还没有风控模板</div>}{items.map((item) => <div className="customers-table-row risk-template-table-row" key={item.key}><span className="risk-template-name-cell"><i style={{ background: item.color }} /><strong>{item.name}</strong></span><span className="customers-cell-ellipsis">{item.hour}/时 · {item.day}/日 · 间隔{item.dm_interval_seconds || 0}秒</span><span>{item.join_day}/日</span><span>{item.gmsg_hour}/时 · {item.gmsg_day}/日</span><span>{item.cross_group_message_interval_seconds || 0}秒</span><span>{Boolean(item.passive_reply_unlimited) ? "不受限" : "受限"}</span><span className="customers-cell-ellipsis">{item.note || "-"}</span><span className="customers-cell-actions"><button className="account-action-icon edit" onClick={() => onEdit(item)} title="编辑" type="button"><EditTaskIcon /></button><button className="account-action-icon copy" onClick={() => onCopy(item.key)} title="复制" type="button"><CopyTaskIcon /></button><button className="account-action-icon delete" onClick={() => onDelete(item.key)} title="删除" type="button"><DeleteTaskIcon /></button></span></div>)}</div></div>;
+function RiskTemplateTable({
+  items,
+  onCopy,
+  onDelete,
+  onEdit,
+}: {
+  items: RiskRow[];
+  onCopy: (key: string) => void;
+  onDelete: (key: string) => void;
+  onEdit: (item: RiskRow) => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <div className="customers-table risk-template-table">
+      <div className="customers-table-header risk-template-table-row">
+        <span>{t("settings.riskTemplateName")}</span>
+        <span>{t("settings.dmLimit")}</span>
+        <span>{t("settings.joinLimit")}</span>
+        <span>{t("settings.groupMessage")}</span>
+        <span>{t("settings.crossGroupInterval")}</span>
+        <span>{t("settings.passiveReply")}</span>
+        <span>{t("settings.notes")}</span>
+        <span>{t("settings.actions")}</span>
+      </div>
+      <div className="customers-table-body">
+        {items.length === 0 && (
+          <div className="customers-table-empty">
+            {t("settings.noRiskTemplates")}
+          </div>
+        )}
+        {items.map((item) => (
+          <div
+            className="customers-table-row risk-template-table-row"
+            key={item.key}
+          >
+            <span className="risk-template-name-cell">
+              <i style={{ background: item.color }} />
+              <strong>{item.name}</strong>
+            </span>
+            <span className="customers-cell-ellipsis">
+              {item.hour}
+              {t("settings.perHour")} · {item.day}
+              {t("settings.perDay")} ·{" "}
+              {t("settings.interval", {
+                seconds: item.dm_interval_seconds || 0,
+              })}
+            </span>
+            <span>
+              {item.join_day}
+              {t("settings.perDay")}
+            </span>
+            <span>
+              {item.gmsg_hour}
+              {t("settings.perHour")} · {item.gmsg_day}
+              {t("settings.perDay")}
+            </span>
+            <span>
+              {t("settings.seconds", {
+                seconds: item.cross_group_message_interval_seconds || 0,
+              })}
+            </span>
+            <span>
+              {Boolean(item.passive_reply_unlimited)
+                ? t("settings.unlimited")
+                : t("settings.limited")}
+            </span>
+            <span className="customers-cell-ellipsis">
+              {item.note || "-"}
+            </span>
+            <span className="customers-cell-actions">
+              <button
+                className="account-action-icon edit"
+                onClick={() => onEdit(item)}
+                title={t("settings.edit")}
+                type="button"
+              >
+                <EditTaskIcon />
+              </button>
+              <button
+                className="account-action-icon copy"
+                onClick={() => onCopy(item.key)}
+                title={t("settings.copy")}
+                type="button"
+              >
+                <CopyTaskIcon />
+              </button>
+              <button
+                className="account-action-icon delete"
+                onClick={() => onDelete(item.key)}
+                title={t("settings.delete")}
+                type="button"
+              >
+                <DeleteTaskIcon />
+              </button>
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
 }
 
-function KnowledgeView({ items, onAdd, onCopy, onDelete, onEdit, onSetDefault }: { items: KnowledgeBase[]; onAdd: () => void; onCopy: (id: number) => void; onDelete: (id: number) => void; onEdit: (item: KnowledgeBase) => void; onSetDefault: (id: number) => void }) {
-  return <section className="panel knowledge-panel"><div className="table-toolbar"><div><h2>知识库</h2><p>集中维护 AI 续聊产品资料、营销话术和禁答规则，后续任务可复用。</p></div><div className="hero-actions"><Button appearance="primary" onClick={onAdd}>新建知识库</Button></div></div><div className="customers-table knowledge-table"><div className="customers-table-header knowledge-table-row"><span>知识库名称</span><span>内容摘要</span><span>默认</span><span>更新时间</span><span>操作</span></div><div className="customers-table-body">{items.length === 0 && <div className="customers-table-empty">还没有知识库，点击新建知识库创建第一条。</div>}{items.map((item) => <div className="customers-table-row knowledge-table-row" key={item.id}><span className="knowledge-name-cell"><strong>{item.name}</strong></span><span className="customers-cell-ellipsis" title={item.content}>{item.content ? item.content.slice(0, 120) : "-"}</span><span>{Boolean(item.is_default) ? <span className="customers-tag">默认</span> : "-"}</span><span className="customers-cell-ellipsis">{item.updated_at || "-"}</span><span className="customers-cell-actions"><button className="account-action-icon edit" onClick={() => onEdit(item)} title="编辑" type="button"><EditTaskIcon /></button><button className="account-action-icon copy" onClick={() => onCopy(item.id)} title="复制" type="button"><CopyTaskIcon /></button>{!Boolean(item.is_default) && <button className="account-action-icon default" onClick={() => onSetDefault(item.id)} title="设为默认" type="button">默</button>}<button className="account-action-icon delete" onClick={() => onDelete(item.id)} title="删除" type="button"><DeleteTaskIcon /></button></span></div>)}</div></div></section>;
+function KnowledgeView({
+  items,
+  onAdd,
+  onCopy,
+  onDelete,
+  onEdit,
+  onSetDefault,
+}: {
+  items: KnowledgeBase[];
+  onAdd: () => void;
+  onCopy: (id: number) => void;
+  onDelete: (id: number) => void;
+  onEdit: (item: KnowledgeBase) => void;
+  onSetDefault: (id: number) => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <section className="panel knowledge-panel">
+      <div className="table-toolbar">
+        <div>
+          <h2>{t("knowledge.title")}</h2>
+          <p>{t("knowledge.subtitle")}</p>
+        </div>
+        <div className="hero-actions">
+          <Button appearance="primary" onClick={onAdd}>
+            {t("knowledge.add")}
+          </Button>
+        </div>
+      </div>
+      <div className="customers-table knowledge-table">
+        <div className="customers-table-header knowledge-table-row">
+          <span>{t("knowledge.name")}</span>
+          <span>{t("knowledge.summary")}</span>
+          <span>{t("knowledge.default")}</span>
+          <span>{t("knowledge.updatedAt")}</span>
+          <span>{t("knowledge.actions")}</span>
+        </div>
+        <div className="customers-table-body">
+          {items.length === 0 && (
+            <div className="customers-table-empty">{t("knowledge.empty")}</div>
+          )}
+          {items.map((item) => (
+            <div
+              className="customers-table-row knowledge-table-row"
+              key={item.id}
+            >
+              <span className="knowledge-name-cell">
+                <strong>{item.name}</strong>
+              </span>
+              <span className="customers-cell-ellipsis" title={item.content}>
+                {item.content ? item.content.slice(0, 120) : "-"}
+              </span>
+              <span>
+                {Boolean(item.is_default) ? (
+                  <span className="customers-tag">
+                    {t("knowledge.default")}
+                  </span>
+                ) : (
+                  "-"
+                )}
+              </span>
+              <span className="customers-cell-ellipsis">
+                {item.updated_at || "-"}
+              </span>
+              <span className="customers-cell-actions">
+                <button
+                  className="account-action-icon edit"
+                  onClick={() => onEdit(item)}
+                  title={t("knowledge.edit")}
+                  type="button"
+                >
+                  <EditTaskIcon />
+                </button>
+                <button
+                  className="account-action-icon copy"
+                  onClick={() => onCopy(item.id)}
+                  title={t("knowledge.copy")}
+                  type="button"
+                >
+                  <CopyTaskIcon />
+                </button>
+                {!Boolean(item.is_default) && (
+                  <button
+                    className="account-action-icon default"
+                    onClick={() => onSetDefault(item.id)}
+                    title={t("knowledge.setDefault")}
+                    type="button"
+                  >
+                    {t("knowledge.setDefaultShort")}
+                  </button>
+                )}
+                <button
+                  className="account-action-icon delete"
+                  onClick={() => onDelete(item.id)}
+                  title={t("knowledge.delete")}
+                  type="button"
+                >
+                  <DeleteTaskIcon />
+                </button>
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
 }
 
-function KnowledgeBaseDialogs({ deleteOpen, draft, editing, onChange, onCloseDelete, onCloseEditor, onConfirmDelete, onSave, open }: { deleteOpen: boolean; draft: KnowledgeBaseDraft; editing: boolean; onChange: (draft: KnowledgeBaseDraft) => void; onCloseDelete: () => void; onCloseEditor: () => void; onConfirmDelete: () => void; onSave: () => void; open: boolean }) {
-  return <><Dialog open={open} modalType="modal"><DialogSurface className="knowledge-dialog"><DialogBody><DialogTitle>{editing ? "编辑知识库" : "新建知识库"}</DialogTitle><DialogContent><div className="dialog-form knowledge-dialog-form"><Label>知识库名称</Label><Input value={draft.name} onChange={(_, data) => onChange({ ...draft, name: data.value })} /><Label>知识库内容</Label><textarea className="monitor-task-flat-textarea knowledge-content-textarea" placeholder="填写产品介绍、价格规则、联系方式、禁答规则、转人工条件等内容。" value={draft.content} onChange={(event) => onChange({ ...draft, content: event.target.value })} /><label className="check-row"><input checked={draft.is_default} onChange={(event) => onChange({ ...draft, is_default: event.target.checked })} type="checkbox" /> <span>设为默认知识库</span></label></div></DialogContent><DialogActions><Button onClick={onCloseEditor}>取消</Button><Button appearance="primary" onClick={onSave}>保存</Button></DialogActions></DialogBody></DialogSurface></Dialog><Dialog open={deleteOpen}><DialogSurface><DialogBody><DialogTitle>删除知识库</DialogTitle><DialogContent>确认删除这个知识库吗？已配置任务后续可能无法引用该知识库。</DialogContent><DialogActions><Button onClick={onCloseDelete}>取消</Button><Button appearance="primary" onClick={onConfirmDelete}>删除</Button></DialogActions></DialogBody></DialogSurface></Dialog></>;
+function KnowledgeBaseDialogs({
+  deleteOpen,
+  draft,
+  editing,
+  onChange,
+  onCloseDelete,
+  onCloseEditor,
+  onConfirmDelete,
+  onSave,
+  open,
+}: {
+  deleteOpen: boolean;
+  draft: KnowledgeBaseDraft;
+  editing: boolean;
+  onChange: (draft: KnowledgeBaseDraft) => void;
+  onCloseDelete: () => void;
+  onCloseEditor: () => void;
+  onConfirmDelete: () => void;
+  onSave: () => void;
+  open: boolean;
+}) {
+  const { t } = useI18n();
+  return (
+    <>
+      <Dialog open={open} modalType="modal" onOpenChange={(_, data) => !data.open && onCloseEditor()}>
+        <DialogSurface className="knowledge-dialog">
+          <DialogBody>
+            <DialogTitle>
+              {editing ? t("knowledge.editTitle") : t("knowledge.addTitle")}
+            </DialogTitle>
+            <DialogContent>
+              <div className="dialog-form knowledge-dialog-form">
+                <Label>{t("knowledge.name")}</Label>
+                <Input
+                  value={draft.name}
+                  onChange={(_, data) =>
+                    onChange({ ...draft, name: data.value })
+                  }
+                />
+                <Label>{t("knowledge.content")}</Label>
+                <textarea
+                  className="monitor-task-flat-textarea knowledge-content-textarea"
+                  placeholder={t("knowledge.contentPlaceholder")}
+                  value={draft.content}
+                  onChange={(event) =>
+                    onChange({ ...draft, content: event.target.value })
+                  }
+                />
+                <label className="check-row">
+                  <input
+                    checked={draft.is_default}
+                    onChange={(event) =>
+                      onChange({ ...draft, is_default: event.target.checked })
+                    }
+                    type="checkbox"
+                  />{" "}
+                  <span>{t("knowledge.setAsDefault")}</span>
+                </label>
+              </div>
+            </DialogContent>
+            <DialogActions>
+              <Button onClick={onCloseEditor}>{t("knowledge.cancel")}</Button>
+              <Button appearance="primary" onClick={onSave}>
+                {t("knowledge.save")}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+      <Dialog open={deleteOpen} onOpenChange={(_, data) => !data.open && onCloseDelete()}>
+        <DialogSurface>
+          <DialogBody>
+            <DialogTitle>{t("knowledge.deleteTitle")}</DialogTitle>
+            <DialogContent>{t("knowledge.deleteBody")}</DialogContent>
+            <DialogActions>
+              <Button onClick={onCloseDelete}>{t("knowledge.cancel")}</Button>
+              <Button appearance="primary" onClick={onConfirmDelete}>
+                {t("knowledge.delete")}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+    </>
+  );
 }
 
-function ResponsiveGrid<T>({ className = "", items, columns, getRowId, getRowClassName, onRowContextMenu, onRowDoubleClick, emptyText = "暂无数据。" }: { className?: string; items: T[]; columns: TableColumnDefinition<T>[]; getRowId: (item: T) => string | number; getRowClassName?: (item: T) => string; onRowContextMenu?: (event: React.MouseEvent, item: T) => void; onRowDoubleClick?: (event: React.MouseEvent, item: T) => void; emptyText?: string }) {
-  return <div className={`account-grid-wrap copyable-grid ${className}`.trim()}>{items.length === 0 ? <div className="empty-state">{emptyText}</div> : <DataGrid items={items} columns={columns} sortable getRowId={getRowId} focusMode="composite"><DataGridHeader><DataGridRow>{({ renderHeaderCell }) => <DataGridHeaderCell>{renderHeaderCell()}</DataGridHeaderCell>}</DataGridRow></DataGridHeader><DataGridBody<T>>{({ item, rowId }) => <DataGridRow<T> className={getRowClassName?.(item) || undefined} key={rowId} onContextMenu={(event: React.MouseEvent) => { if (!onRowContextMenu) return; event.preventDefault(); onRowContextMenu(event, item); }} onDoubleClick={(event: React.MouseEvent) => onRowDoubleClick?.(event, item)}>{({ renderCell }) => <DataGridCell>{renderCell(item)}</DataGridCell>}</DataGridRow>}</DataGridBody></DataGrid>}</div>;
+function ResponsiveGrid<T>({
+  className = "",
+  items,
+  columns,
+  getRowId,
+  getRowClassName,
+  onRowContextMenu,
+  onRowDoubleClick,
+  emptyText = "No data.",
+}: {
+  className?: string;
+  items: T[];
+  columns: TableColumnDefinition<T>[];
+  getRowId: (item: T) => string | number;
+  getRowClassName?: (item: T) => string;
+  onRowContextMenu?: (event: React.MouseEvent, item: T) => void;
+  onRowDoubleClick?: (event: React.MouseEvent, item: T) => void;
+  emptyText?: string;
+}) {
+  return (
+    <div className={`account-grid-wrap copyable-grid ${className}`.trim()}>
+      {items.length === 0 ? (
+        <div className="empty-state">{emptyText}</div>
+      ) : (
+        <DataGrid
+          items={items}
+          columns={columns}
+          sortable
+          getRowId={getRowId}
+          focusMode="composite"
+        >
+          <DataGridHeader>
+            <DataGridRow>
+              {({ renderHeaderCell }) => (
+                <DataGridHeaderCell>{renderHeaderCell()}</DataGridHeaderCell>
+              )}
+            </DataGridRow>
+          </DataGridHeader>
+          <DataGridBody<T>>
+            {({ item, rowId }) => (
+              <DataGridRow<T>
+                className={getRowClassName?.(item) || undefined}
+                key={rowId}
+                onContextMenu={(event: React.MouseEvent) => {
+                  if (!onRowContextMenu) return;
+                  event.preventDefault();
+                  onRowContextMenu(event, item);
+                }}
+                onDoubleClick={(event: React.MouseEvent) =>
+                  onRowDoubleClick?.(event, item)
+                }
+              >
+                {({ renderCell }) => (
+                  <DataGridCell>{renderCell(item)}</DataGridCell>
+                )}
+              </DataGridRow>
+            )}
+          </DataGridBody>
+        </DataGrid>
+      )}
+    </div>
+  );
 }
-

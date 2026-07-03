@@ -1,16 +1,20 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+from collections import deque
 import inspect
 import json
 import random
 import re
+import tempfile
 import traceback
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
@@ -28,6 +32,8 @@ from app.db import collect_customer
 from app.db import connect_account
 from app.db import extract_tg_group_links
 from app.db import fetch_group_message_config
+from app.db import fetch_asset_group_message_config
+from app.db import refresh_asset_group_message_targets
 from app.db import fetch_active_user_collect_config
 from app.db import fetch_knowledge_bases
 from app.db import fetch_license_quota
@@ -39,7 +45,9 @@ from app.send_error_analyzer import analyze_send_error
 from app.send_error_analyzer import (
     CATEGORY_PENDING_APPROVAL,
     CATEGORY_ACCOUNT_FROZEN,
+    CATEGORY_ACCOUNT_RESTRICTED,
     CATEGORY_FLOODWAIT,
+    CATEGORY_NETWORK,
     CATEGORY_GROUP_FORBIDDEN,
     CATEGORY_GROUP_PAID,
     CATEGORY_GROUP_NOT_FOUND,
@@ -138,6 +146,12 @@ def _sender_access_hash(sender: Any) -> str:
     return str(value or "")
 
 
+def _sender_language_code(sender: Any) -> str:
+    value = getattr(sender, "lang_code", "")
+    text = str(value or "").strip().lower()
+    return "" if text in {"none", "null"} else text
+
+
 def _parse_floodwait_seconds(error_text: str) -> int:
     match = re.search(r"(?:FLOOD_WAIT|FLOODWAIT)[_\s]*(\d+)", error_text.upper())
     if not match:
@@ -209,6 +223,18 @@ class TaskGroupBinding:
     account_ids: list[int]
     monitor_status: str = ""
     monitor_pause_reason: str = ""
+
+
+@dataclass(slots=True)
+class GroupMessageJob:
+    group_index: int
+    group: dict
+    message_index: int
+    attempted_accounts: set[int]
+
+    @property
+    def key(self) -> tuple[str, int]:
+        return (str(self.group.get("group_link") or ""), self.message_index)
 
 
 async def _load_task(task_id: int) -> dict | None:
@@ -580,6 +606,29 @@ async def _add_conversation_message(conversation_id: int, role: str, text: str, 
         )
         await db.execute("UPDATE conversations SET updated_at = CURRENT_TIMESTAMP WHERE id = ?", (conversation_id,))
         await db.commit()
+
+
+def _decode_image_data_url(data_url: str) -> bytes:
+    value = data_url.strip()
+    if not value:
+        return b""
+    if value.startswith("data:"):
+        _, _, value = value.partition(",")
+    return base64.b64decode(value, validate=True)
+
+
+def _safe_image_suffix(image_name: str, image_mime: str) -> str:
+    suffix = Path(image_name).suffix.lower()
+    if suffix in {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"}:
+        return suffix
+    mime_suffixes = {
+        "image/jpeg": ".jpg",
+        "image/png": ".png",
+        "image/gif": ".gif",
+        "image/webp": ".webp",
+        "image/bmp": ".bmp",
+    }
+    return mime_suffixes.get(image_mime.lower(), ".jpg")
 
 
 async def _update_conversation_status(conversation_id: int, *, status: str, reply_mode: str | None = None, reason: str | None = None, last_action: str | None = None) -> None:
@@ -1085,7 +1134,7 @@ class PmListener:
                 FROM tasks t
                 JOIN group_message_task_configs g ON g.task_id = t.id
                 JOIN group_message_send_records r ON r.task_id = t.id
-                WHERE t.category = 'group_message'
+                WHERE t.category IN ('group_message', 'asset_group_message')
                   AND t.status IN ('running', 'paused', 'stopped')
                   AND g.enable_dm_reply = 1
                   AND r.account_id = ?
@@ -1532,6 +1581,7 @@ class TaskWorker:
                     access_hash=str(_sender_access_hash(sender)),
                     username=getattr(sender, "username", "") or "",
                     display_name=getattr(sender, "first_name", "") or "",
+                    language_code=str(getattr(sender, "lang_code", "") or ""),
                     source="monitor",
                     hit_record={
                         "task_id": self.task_id,
@@ -2249,30 +2299,125 @@ class GroupMessageTaskWorker:
         groups = self._parse_groups(task)
         account_ids = self._parse_account_ids(task)
         messages_per_group = max(1, min(5, int(config.get("messages_per_group") or 1)))
-        for group_index, group in enumerate(groups):
-            if self.status != "running":
-                return
-            for message_index in range(messages_per_group):
-                account_id = self._select_account(group, account_ids, config, group_index, message_index)
-                if not account_id:
-                    await self._insert_record(task, group, None, "", round_index, message_index, "skipped", "目标群未分配账号")
+        jobs = deque(
+            GroupMessageJob(group_index=group_index, group=group, message_index=message_index, attempted_accounts=set())
+            for group_index, group in enumerate(groups)
+            for message_index in range(messages_per_group)
+        )
+        if not jobs:
+            return
+        worker_account_ids = account_ids
+        max_concurrent_accounts = max(1, min(int(config.get("max_concurrent_accounts") or 3), len(account_ids)))
+        account_semaphore = asyncio.Semaphore(max_concurrent_accounts)
+        queue_lock = asyncio.Lock()
+        group_locks: dict[str, asyncio.Lock] = {}
+        account_cooldowns: dict[int, float] = {}
+        account_group_blocks: set[tuple[int, str]] = set()
+        terminal_groups: set[str] = set()
+
+        async def get_next_job(account_id: int) -> GroupMessageJob | None:
+            async with queue_lock:
+                now = datetime.now(timezone.utc).timestamp()
+                if account_cooldowns.get(account_id, 0.0) > now:
+                    return None
+                for _ in range(len(jobs)):
+                    job = jobs.popleft()
+                    group_link = str(job.group.get("group_link") or "")
+                    if group_link in terminal_groups:
+                        continue
+                    if account_id in job.attempted_accounts or (account_id, group_link) in account_group_blocks:
+                        jobs.append(job)
+                        continue
+                    candidates = self._candidate_accounts(job.group, account_ids, config, job.group_index, job.message_index)
+                    candidates = [item for item in candidates if item not in job.attempted_accounts and (item, group_link) not in account_group_blocks]
+                    if not candidates:
+                        await self._insert_record(task, job.group, None, "", round_index, job.message_index, "skipped", "所有可用账号均无法处理该群消息")
+                        continue
+                    if account_id not in candidates:
+                        jobs.append(job)
+                        continue
+                    job.attempted_accounts.add(account_id)
+                    return job
+                return None
+
+        async def requeue_job(job: GroupMessageJob) -> None:
+            async with queue_lock:
+                group_link = str(job.group.get("group_link") or "")
+                candidates = self._candidate_accounts(job.group, account_ids, config, job.group_index, job.message_index)
+                remaining = [item for item in candidates if item not in job.attempted_accounts and (item, group_link) not in account_group_blocks]
+                if remaining and group_link not in terminal_groups:
+                    jobs.append(job)
+                    return
+                await self._insert_record(task, job.group, None, "", round_index, job.message_index, "failed", "所有候选账号均已尝试，消息未发送成功")
+
+        async def account_worker(account_id: int) -> None:
+            while self.status == "running":
+                async with account_semaphore:
+                    job = await get_next_job(account_id)
+                    if job is not None:
+                        await process_job(account_id, job)
+                        continue
+                if job is None:
+                    async with queue_lock:
+                        has_jobs = bool(jobs)
+                        next_ready_at = min((cooldown for cooldown in account_cooldowns.values() if cooldown > datetime.now(timezone.utc).timestamp()), default=0.0)
+                    if not has_jobs:
+                        return
+                    sleep_seconds = 1.0
+                    if next_ready_at:
+                        sleep_seconds = max(1.0, min(30.0, next_ready_at - datetime.now(timezone.utc).timestamp()))
+                    await asyncio.sleep(sleep_seconds)
                     continue
-                if int(config.get("dedupe_per_group") or 0) and await self._has_sent_group(group["group_link"]):
-                    await self._insert_record(task, group, account_id, "", round_index, message_index, "skipped", "同任务内该群已发送，按去重策略跳过")
-                    continue
+
+        async def process_job(account_id: int, job: GroupMessageJob) -> None:
+            group_link = str(job.group.get("group_link") or "")
+            group_lock = group_locks.setdefault(group_link, asyncio.Lock())
+            async with group_lock:
+                if self.status != "running":
+                    return
+                if int(config.get("dedupe_per_group") or 0) and await self._has_sent_group(group_link):
+                    terminal_groups.add(group_link)
+                    await self._insert_record(task, job.group, account_id, "", round_index, job.message_index, "skipped", "同任务内该群已发送，按去重策略跳过")
+                    return
                 try:
-                    text = await self._render_message(task, config, group, account_id, group_index, message_index)
+                    text = await self._render_message(task, config, job.group, account_id, job.group_index, job.message_index)
                 except Exception as exc:
-                    await self._insert_record(task, group, account_id, "", round_index, message_index, "failed", f"AI 生成失败：{str(exc).strip() or type(exc).__name__}")
-                    await _log_event("error", "group_message_ai_generate_failed", f"群发任务 {task.get('name') or self.task_id} AI 生成失败：{exc}", {"task_id": self.task_id, "account_id": account_id, "group_link": group["group_link"], "error": str(exc)})
-                    continue
+                    await self._insert_record(task, job.group, account_id, "", round_index, job.message_index, "failed", f"AI 生成失败：{str(exc).strip() or type(exc).__name__}")
+                    await _log_event("error", "group_message_ai_generate_failed", f"群发任务 {task.get('name') or self.task_id} AI 生成失败：{exc}", {"task_id": self.task_id, "account_id": account_id, "group_link": group_link, "error": str(exc)})
+                    return
                 if not text:
-                    await self._insert_record(task, group, account_id, "", round_index, message_index, "failed", "AI 未生成可发送内容" if str(config.get("template_mode") or "") == "ai" else "消息内容为空")
-                    continue
-                record_id = await self._insert_record(task, group, account_id, text, round_index, message_index, "pending", "")
-                await self._send_record(task, config, record_id, group, account_id, text)
-                if message_index + 1 < messages_per_group:
+                    await self._insert_record(task, job.group, account_id, "", round_index, job.message_index, "failed", "AI 未生成可发送内容" if str(config.get("template_mode") or "") == "ai" else "消息内容为空")
+                    return
+                record_id = await self._insert_record(task, job.group, account_id, text, round_index, job.message_index, "pending", "")
+                await self._send_record(task, config, record_id, job.group, account_id, text)
+                record = await self._fetch_record(record_id)
+                status = str(record.get("status") or "")
+                error_message = str(record.get("error_message") or "")
+                action = self._classify_job_result(status, error_message, config, account_id)
+                if action == "terminal_group":
+                    terminal_groups.add(group_link)
+                elif action == "block_account_group":
+                    account_group_blocks.add((account_id, group_link))
+                    await requeue_job(job)
+                elif action == "cooldown_account":
+                    delay_seconds = self._record_retry_delay_seconds(record, config)
+                    account_cooldowns[account_id] = datetime.now(timezone.utc).timestamp() + delay_seconds
+                    await requeue_job(job)
+                elif action == "retry_other_account":
+                    await requeue_job(job)
+                if job.message_index + 1 < messages_per_group:
                     await asyncio.sleep(max(10, int(config.get("intra_group_interval") or 60)))
+
+        workers = [asyncio.create_task(account_worker(account_id)) for account_id in worker_account_ids]
+        try:
+            await asyncio.gather(*workers)
+        finally:
+            for worker in workers:
+                if not worker.done():
+                    worker.cancel()
+            for worker in workers:
+                with suppress(asyncio.CancelledError):
+                    await worker
 
     async def _has_sent_group(self, group_link: str) -> bool:
         async with aiosqlite.connect(DB_PATH) as db:
@@ -2280,6 +2425,56 @@ class GroupMessageTaskWorker:
             row = await cursor.fetchone()
             await cursor.close()
         return bool(row)
+
+    async def _fetch_record(self, record_id: int) -> dict:
+        async with aiosqlite.connect(DB_PATH) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT id, status, error_message, scheduled_at FROM group_message_send_records WHERE id = ?",
+                (record_id,),
+            )
+            row = await cursor.fetchone()
+            await cursor.close()
+        return dict(row) if row else {"id": record_id, "status": "failed", "error_message": "发送记录不存在", "scheduled_at": ""}
+
+    def _classify_job_result(self, status: str, error_message: str, config: dict, account_id: int) -> str:
+        if status == "sent":
+            return "done"
+        normalized = (error_message or "").lower()
+        if status == "pending":
+            return "cooldown_account"
+        if "仅跳过当前账号" in error_message or "当前账号" in error_message or "该账号" in error_message:
+            return "block_account_group"
+        if any(token in error_message for token in ("账号已被", "账号被冻结", "账号被 Telegram 限制", "账号触发 Telegram", "代理异常", "登录异常")):
+            return "cooldown_account"
+        if "加群申请" in error_message or "等待管理员审批" in error_message:
+            return "retry_other_account"
+        analysis = analyze_send_error(error_message)
+        if analysis.mark_group_unavailable:
+            return "terminal_group"
+        if analysis.category in {CATEGORY_FLOODWAIT, CATEGORY_NETWORK}:
+            return "cooldown_account"
+        if analysis.category in {CATEGORY_ACCOUNT_FROZEN, CATEGORY_ACCOUNT_RESTRICTED}:
+            return "cooldown_account"
+        if self._consecutive_failures.get(account_id, 0) >= int(config.get("consecutive_fail_threshold") or 3):
+            return "cooldown_account"
+        if status == "failed" and (analysis.is_retryable or "账号" in error_message or "client" in normalized or "proxy" in normalized or "代理" in error_message):
+            return "retry_other_account"
+        if status == "skipped" and analysis.category == CATEGORY_PENDING_APPROVAL:
+            return "retry_other_account"
+        return "done" if status in {"skipped", "failed"} else "retry_other_account"
+
+    def _record_retry_delay_seconds(self, record: dict, config: dict) -> int:
+        error_message = str(record.get("error_message") or "")
+        delay = self._parse_floodwait_seconds(error_message) or int(config.get("retry_interval") or 60)
+        scheduled_at = str(record.get("scheduled_at") or "").strip()
+        if scheduled_at:
+            with suppress(ValueError):
+                target = datetime.fromisoformat(scheduled_at.replace("Z", "+00:00"))
+                if target.tzinfo is None:
+                    target = target.replace(tzinfo=timezone.utc)
+                delay = max(delay, int((target - datetime.now(timezone.utc)).total_seconds()))
+        return max(10, min(delay, 3600))
 
     async def _insert_record(self, task: dict, group: dict, account_id: int | None, text: str, round_index: int, message_index: int, status: str, error_message: str) -> int:
         async with aiosqlite.connect(DB_PATH) as db:
@@ -2460,6 +2655,25 @@ class GroupMessageTaskWorker:
             return
 
         # ─── 群级错误：标记群为不可用，避免重试 ───
+        if analysis.category == CATEGORY_GROUP_FORBIDDEN and "USER_BANNED_IN_CHANNEL" in (error_text or "").upper():
+            await self._update_record(record_id, "failed", analysis.friendly_message)
+            if group:
+                await _update_binding(self.task_id, group["group_link"], account_id, status="muted", in_group=False, reason=analysis.friendly_message[:500])
+                await _log_event(
+                    "warning",
+                    "group_message_send_account_group_blocked",
+                    f"⏭️ 账号 {account_id} 在 {group['group_name']} 被限制，已跳过当前账号与群组合：{analysis.friendly_message}",
+                    {
+                        "task_id": self.task_id,
+                        "account_id": account_id,
+                        "group_link": group["group_link"],
+                        "error_category": analysis.category,
+                        "raw_error": (error_text or "")[:500],
+                        "marked_availability": None,
+                    },
+                )
+            return
+
         if analysis.mark_group_unavailable and group:
             await mark_tg_resource_availability(
                 group["group_link"], analysis.mark_group_unavailable,
@@ -2587,15 +2801,22 @@ class GroupMessageTaskWorker:
         return ids
 
     def _select_account(self, group: dict, account_ids: list[int], config: dict, group_index: int, message_index: int) -> int | None:
+        candidates = self._candidate_accounts(group, account_ids, config, group_index, message_index)
+        return candidates[0] if candidates else None
+
+    def _candidate_accounts(self, group: dict, account_ids: list[int], config: dict, group_index: int, message_index: int) -> list[int]:
         strategy = str(config.get("assign_strategy") or "even")
         if strategy == "manual" and group.get("assigned_account_id"):
-            return int(group["assigned_account_id"])
+            return [int(group["assigned_account_id"])]
         candidates = [int(item) for item in (group.get("account_ids") or []) if int(item) > 0] or account_ids
         if not candidates:
-            return None
+            return []
         if strategy == "random":
-            return random.choice(candidates)
-        return candidates[(group_index + message_index) % len(candidates)]
+            shuffled = candidates[:]
+            random.shuffle(shuffled)
+            return shuffled
+        offset = (group_index + message_index) % len(candidates)
+        return candidates[offset:] + candidates[:offset]
 
     async def _render_message(self, task: dict, config: dict, group: dict, account_id: int, group_index: int, message_index: int) -> str:
         if str(config.get("template_mode") or "rotation") == "ai":
@@ -2992,6 +3213,9 @@ class ActiveUserCollectWorker:
                     break
                 
                 sender = message.sender
+                if not sender or not hasattr(sender, "id") or not _sender_language_code(sender):
+                    with suppress(Exception):
+                        sender = await message.get_sender()
                 if not sender or not hasattr(sender, "id"):
                     continue
                 message_id = str(message.id)
@@ -3016,7 +3240,7 @@ class ActiveUserCollectWorker:
                 
                 # Filter language
                 if language_whitelist:
-                    user_lang = str(getattr(sender, "lang_code", "") or "").strip().lower()
+                    user_lang = _sender_language_code(sender)
                     if not user_lang or user_lang not in language_whitelist:
                         continue
                 
@@ -3147,7 +3371,7 @@ class ActiveUserCollectWorker:
                 
                 # Filter language
                 if language_whitelist:
-                    user_lang = str(getattr(user, "lang_code", "") or "").strip().lower()
+                    user_lang = _sender_language_code(user)
                     if not user_lang or user_lang not in language_whitelist:
                         continue
                 
@@ -3176,7 +3400,23 @@ class ActiveUserCollectWorker:
                 await _log_event("info", "active_user_collect_group_done", f"任务 {self.task_id} 从群 {group_link} 采集到 {collected_count} 个最近上线的联系人", {"task_id": self.task_id, "group_link": group_link, "count": collected_count})
         
         except Exception as exc:
-            await _log_event("warning", "active_user_collect_get_participants_failed", f"任务 {self.task_id} 获取群成员失败 {group_link}: {exc}", {"task_id": self.task_id, "group_link": group_link, "error": str(exc)})
+            await _log_event(
+                "warning",
+                "active_user_collect_get_participants_failed",
+                f"任务 {self.task_id} 获取群成员失败 {group_link}: {exc}；已自动改用活跃度采集",
+                {"task_id": self.task_id, "group_link": group_link, "error": str(exc), "fallback": "activity"},
+            )
+            activity_cutoff_time = datetime.now(timezone.utc) - timedelta(hours=int(config.get("lookback_hours", 24)))
+            await self._scan_group(
+                task,
+                config,
+                group_link,
+                account_id,
+                activity_cutoff_time,
+                int(config.get("min_messages", 3)),
+                max_users_per_group,
+                remaining_total,
+            )
             return
     
     async def _collect_user(self, task: dict, config: dict, group_link: str, user_obj, samples: list, message_count: int) -> None:
@@ -3202,7 +3442,7 @@ class ActiveUserCollectWorker:
             username=str(getattr(user_obj, "username", "")),
             display_name=str(getattr(user_obj, "first_name", "") or getattr(user_obj, "last_name", "") or ""),
             bio="",
-            language_code=str(getattr(user_obj, "lang_code", "")),
+            language_code=_sender_language_code(user_obj),
             is_bot=getattr(user_obj, "bot", False),
             is_premium=getattr(user_obj, "premium", False),
             is_verified=getattr(user_obj, "verified", False),
@@ -3244,6 +3484,289 @@ class ActiveUserCollectWorker:
         return False
 
 
+class AssetGroupMessageTaskWorker(GroupMessageTaskWorker):
+    """Asset-pool based bulk group message runtime.
+
+    Reuses the legacy group-message rendering, send record and send/error
+    handling path, but drives dispatch from the frozen
+    asset_group_message_targets snapshot instead of task_groups.
+    """
+
+    async def start(self) -> bool:
+        task = await _load_task(self.task_id)
+        config = await fetch_asset_group_message_config(self.task_id)
+        if not task or not config:
+            self.status = "error"
+            return False
+        refreshed = await refresh_asset_group_message_targets(self.task_id)
+        if not refreshed.get("ok") or int(refreshed.get("total") or 0) <= 0:
+            self.status = "stopped"
+            await _set_task_status_row(self.task_id, "stopped")
+            await _log_event("error", "asset_group_message_task_missing_targets", f"批量群组信息任务 {task.get('name') or self.task_id} 没有匹配的群资产目标", {"task_id": self.task_id, "refresh": refreshed})
+            return False
+        groups = await self._snapshot_bindings()
+        await _sync_runtime_bindings(self.task_id, groups)
+        self.status = "running"
+        await _set_task_status_row(self.task_id, "running", started=True)
+        self._task = asyncio.create_task(self._run())
+        await _log_event("info", "asset_group_message_task_started", f"批量群组信息任务 {task.get('name') or self.task_id} 已启动", {"task_id": self.task_id, "target_count": refreshed.get("total"), "account_count": refreshed.get("account_count")})
+        return True
+
+    async def stop(self, *, final_status: str = "stopped") -> None:
+        self.status = final_status
+        if self._task:
+            self._task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._task
+            self._task = None
+        await _set_task_status_row(self.task_id, final_status)
+        await _update_task_bindings_status(self.task_id, "assigned" if final_status == "paused" else final_status, in_group=False)
+        await _log_event("warning" if final_status != "stopped" else "info", "asset_group_message_task_stopped", f"批量群组信息任务 {self.task_id} 已切换为 {final_status}", {"task_id": self.task_id, "status": final_status})
+
+    async def _run(self) -> None:
+        try:
+            task = await _load_task(self.task_id)
+            content_config = await fetch_group_message_config(self.task_id)
+            asset_config = await fetch_asset_group_message_config(self.task_id)
+            if not task or not asset_config:
+                return
+            content_config = content_config or {}
+            await self._wait_for_schedule(content_config)
+            period_index = 0
+            while self.status == "running":
+                if not self._within_end_time(content_config):
+                    break
+                if str(content_config.get("schedule_mode") or "immediate") == "recurring" and not self._within_active_window(content_config):
+                    await asyncio.sleep(30)
+                    continue
+                if period_index > 0 or not await self._has_snapshot_targets():
+                    refreshed = await refresh_asset_group_message_targets(self.task_id)
+                    groups = await self._snapshot_bindings()
+                    await _sync_runtime_bindings(self.task_id, groups)
+                    await _log_event("info", "asset_group_message_targets_refreshed", f"批量群组信息任务 {self.task_id} 已刷新本周期目标快照", {"task_id": self.task_id, "period_index": period_index, "refresh": refreshed})
+                await self._dispatch_period(task, content_config, asset_config, period_index)
+                period_index += 1
+                if str(content_config.get("schedule_mode") or "immediate") != "recurring":
+                    break
+                await asyncio.sleep(max(60, int(content_config.get("recurring_minutes") or 60) * 60))
+            if self.status == "running":
+                self.status = "stopped"
+                await _set_task_status_row(self.task_id, "stopped")
+                await _update_task_bindings_status(self.task_id, "stopped", in_group=False)
+                await _log_event("info", "asset_group_message_task_finished", f"批量群组信息任务 {task.get('name') or self.task_id} 执行完成", {"task_id": self.task_id})
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.status = "exception"
+            await _set_task_status_row(self.task_id, "stopped")
+            await _log_event("error", "asset_group_message_task_runtime_error", f"批量群组信息任务 {self.task_id} 运行异常：{exc}", {"task_id": self.task_id, "error": str(exc), "traceback": traceback.format_exc()})
+        finally:
+            self.manager._workers.pop(self.task_id, None)
+
+    async def _dispatch_period(self, task: dict, content_config: dict, asset_config: dict, period_index: int) -> None:
+        account_next_at: dict[int, float] = {}
+        account_success_count: dict[int, int] = {}
+        batch_interval = max(1, int(asset_config.get("batch_interval_seconds") or 60))
+        while self.status == "running":
+            if not self._within_end_time(content_config):
+                return
+            if str(content_config.get("schedule_mode") or "immediate") == "recurring" and not self._within_active_window(content_config):
+                await asyncio.sleep(30)
+                continue
+            progress = await self._target_progress(asset_config)
+            if self._end_condition_met(progress, asset_config):
+                return
+            due_targets = await self._fetch_due_targets(max(1, int(asset_config.get("batch_size") or 10)))
+            if not due_targets:
+                if await self._no_actionable_targets(asset_config):
+                    return
+                await asyncio.sleep(min(30, batch_interval))
+                continue
+            await asyncio.gather(*(self._process_target(task, content_config, asset_config, target, period_index, index, account_next_at, account_success_count) for index, target in enumerate(due_targets)), return_exceptions=False)
+            await asyncio.sleep(batch_interval)
+
+    async def _process_target(self, task: dict, content_config: dict, asset_config: dict, target: dict, period_index: int, message_index: int, account_next_at: dict[int, float], account_success_count: dict[int, int]) -> None:
+        target_id = int(target["id"])
+        group = {
+            "group_link": str(target.get("group_link") or ""),
+            "group_name": str(target.get("group_name") or target.get("display_link") or target.get("group_link") or ""),
+            "member_count": int(target.get("member_count") or 0),
+            "account_ids": self._json_ids(target.get("candidate_account_ids")),
+            "assigned_account_id": int(target.get("current_account_id") or target.get("primary_account_id") or 0) or None,
+        }
+        attempted: set[int] = set()
+        await self._set_target_status(target_id, "running")
+        while self.status == "running":
+            account_id = self._choose_account(target, attempted)
+            if not account_id:
+                await self._mark_target_attempt(target_id, "skipped", "没有可用候选账号", complete=True)
+                return
+            attempted.add(account_id)
+            now_ts = datetime.now(timezone.utc).timestamp()
+            wait_seconds = account_next_at.get(account_id, 0.0) - now_ts
+            if wait_seconds > 0:
+                await asyncio.sleep(min(wait_seconds, 300.0))
+            per_account_limit = int(asset_config.get("per_account_send_limit") or 0)
+            if per_account_limit > 0 and account_success_count.get(account_id, 0) >= per_account_limit:
+                continue
+            try:
+                text = await self._render_message(task, content_config, group, account_id, target_id, int(target.get("send_count") or 0))
+            except Exception as exc:
+                await self._insert_record(task, group, account_id, "", period_index, message_index, "failed", f"AI 生成失败：{str(exc).strip() or type(exc).__name__}")
+                await self._mark_target_attempt(target_id, "failed", f"AI 生成失败：{str(exc).strip() or type(exc).__name__}", complete=False)
+                return
+            if not text:
+                await self._insert_record(task, group, account_id, "", period_index, message_index, "failed", "AI 未生成可发送内容" if str(content_config.get("template_mode") or "") == "ai" else "消息内容为空")
+                await self._mark_target_attempt(target_id, "failed", "消息内容为空", complete=False)
+                return
+            record_id = await self._insert_record(task, group, account_id, text, period_index, message_index, "pending", "")
+            await self._send_record(task, content_config, record_id, group, account_id, text)
+            record = await self._fetch_record(record_id)
+            status = str(record.get("status") or "")
+            error_message = str(record.get("error_message") or "")
+            if status == "sent":
+                account_success_count[account_id] = account_success_count.get(account_id, 0) + 1
+                account_next_at[account_id] = datetime.now(timezone.utc).timestamp() + max(1, int(asset_config.get("account_interval_seconds") or 60))
+                await self._mark_target_success(target_id, account_id, asset_config)
+                return
+            await self._mark_target_attempt(target_id, "skipped" if status == "skipped" else "failed", error_message or "发送失败", complete=False)
+            action = self._classify_job_result(status, error_message, content_config, account_id)
+            if action in {"cooldown_account", "retry_other_account", "block_account_group"}:
+                account_next_at[account_id] = datetime.now(timezone.utc).timestamp() + self._record_retry_delay_seconds(record, content_config)
+                continue
+            await self._set_target_status(target_id, "failed" if status == "failed" else "skipped", error_message)
+            return
+
+    def _choose_account(self, target: dict, attempted: set[int]) -> int | None:
+        candidates = self._json_ids(target.get("candidate_account_ids"))
+        preferred = int(target.get("current_account_id") or target.get("primary_account_id") or 0)
+        ordered = ([preferred] if preferred > 0 else []) + [item for item in candidates if item != preferred]
+        for account_id in ordered:
+            if account_id > 0 and account_id not in attempted:
+                return account_id
+        return None
+
+    async def _snapshot_bindings(self) -> list[TaskGroupBinding]:
+        targets = await self._fetch_all_targets()
+        groups: list[TaskGroupBinding] = []
+        for target in targets:
+            account_ids = self._json_ids(target.get("candidate_account_ids"))
+            if not account_ids:
+                continue
+            groups.append(TaskGroupBinding(group_link=str(target.get("group_link") or ""), group_name=str(target.get("group_name") or target.get("display_link") or ""), account_ids=account_ids))
+        return groups
+
+    async def _has_snapshot_targets(self) -> bool:
+        async with aiosqlite.connect(DB_PATH) as db:
+            cursor = await db.execute("SELECT 1 FROM asset_group_message_targets WHERE task_id = ? LIMIT 1", (self.task_id,))
+            row = await cursor.fetchone()
+            await cursor.close()
+        return bool(row)
+
+    async def _fetch_all_targets(self) -> list[dict]:
+        async with aiosqlite.connect(DB_PATH) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute("SELECT * FROM asset_group_message_targets WHERE task_id = ? ORDER BY id ASC", (self.task_id,))
+            rows = await cursor.fetchall()
+            await cursor.close()
+        return [dict(row) for row in rows]
+
+    async def _fetch_due_targets(self, limit: int) -> list[dict]:
+        async with aiosqlite.connect(DB_PATH) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                """
+                SELECT * FROM asset_group_message_targets
+                WHERE task_id = ?
+                  AND status IN ('pending', 'running')
+                  AND (next_send_at IS NULL OR next_send_at = '' OR next_send_at <= CURRENT_TIMESTAMP)
+                ORDER BY COALESCE(next_send_at, created_at), id ASC
+                LIMIT ?
+                """,
+                (self.task_id, max(1, limit)),
+            )
+            rows = await cursor.fetchall()
+            await cursor.close()
+        return [dict(row) for row in rows]
+
+    async def _target_progress(self, asset_config: dict) -> dict:
+        targets = await self._fetch_all_targets()
+        return {
+            "total": len(targets),
+            "success": sum(int(item.get("send_count") or 0) for item in targets),
+            "complete": sum(1 for item in targets if self._target_complete(item, asset_config)),
+            "actionable": sum(1 for item in targets if str(item.get("status") or "") in {"pending", "running"}),
+        }
+
+    async def _no_actionable_targets(self, asset_config: dict) -> bool:
+        progress = await self._target_progress(asset_config)
+        return int(progress.get("actionable") or 0) <= 0 or int(progress.get("complete") or 0) >= int(progress.get("total") or 0)
+
+    def _end_condition_met(self, progress: dict, asset_config: dict) -> bool:
+        if str(asset_config.get("end_condition") or "success_total") == "per_group_complete":
+            return int(progress.get("total") or 0) > 0 and int(progress.get("complete") or 0) >= int(progress.get("total") or 0)
+        return int(progress.get("success") or 0) >= int(asset_config.get("total_success_target") or 1)
+
+    def _target_complete(self, target: dict, asset_config: dict) -> bool:
+        if bool(asset_config.get("unlimited_per_group")):
+            return False
+        return int(target.get("send_count") or 0) >= max(1, int(asset_config.get("per_group_send_limit") or 1))
+
+    async def _set_target_status(self, target_id: int, status: str, error_message: str = "") -> None:
+        async with aiosqlite.connect(DB_PATH) as db:
+            await db.execute("UPDATE asset_group_message_targets SET status = ?, error_message = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (status, error_message[:500], target_id))
+            await db.commit()
+
+    async def _mark_target_attempt(self, target_id: int, status: str, error_message: str, *, complete: bool) -> None:
+        field = "skipped_count" if status == "skipped" else "failed_count"
+        next_status = "completed" if complete else "pending"
+        async with aiosqlite.connect(DB_PATH) as db:
+            await db.execute(f"UPDATE asset_group_message_targets SET {field} = {field} + 1, status = ?, error_message = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (next_status, error_message[:500], target_id))
+            await db.commit()
+
+    async def _mark_target_success(self, target_id: int, account_id: int, asset_config: dict) -> None:
+        complete_after = False
+        async with aiosqlite.connect(DB_PATH) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute("SELECT send_count FROM asset_group_message_targets WHERE id = ?", (target_id,))
+            row = await cursor.fetchone()
+            await cursor.close()
+            next_count = int(row["send_count"] if row else 0) + 1
+            complete_after = (not bool(asset_config.get("unlimited_per_group"))) and next_count >= max(1, int(asset_config.get("per_group_send_limit") or 1))
+            await db.execute(
+                """
+                UPDATE asset_group_message_targets
+                SET send_count = send_count + 1,
+                    primary_account_id = ?,
+                    current_account_id = ?,
+                    status = ?,
+                    last_sent_at = CURRENT_TIMESTAMP,
+                    next_send_at = CASE WHEN ? THEN NULL ELSE datetime('now', ?) END,
+                    error_message = '',
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (account_id, account_id, "completed" if complete_after else "pending", 1 if complete_after else 0, f"+{max(1, int(asset_config.get('repeat_interval_seconds') or 3600))} seconds", target_id),
+            )
+            await db.commit()
+
+    def _json_ids(self, value: object) -> list[int]:
+        if isinstance(value, list):
+            raw = value
+        else:
+            try:
+                raw = json.loads(str(value or "[]"))
+            except (TypeError, ValueError, json.JSONDecodeError):
+                raw = []
+        ids: list[int] = []
+        for item in raw:
+            with suppress(TypeError, ValueError):
+                account_id = int(item)
+                if account_id > 0 and account_id not in ids:
+                    ids.append(account_id)
+        return ids
+
+
 class TaskRuntimeManager:
     _instance: "TaskRuntimeManager | None" = None
 
@@ -3257,7 +3780,7 @@ class TaskRuntimeManager:
         if self._initialized:
             return
         self._initialized = True
-        self._workers: dict[int, TaskWorker | GroupMessageTaskWorker] = {}
+        self._workers: dict[int, TaskWorker | GroupMessageTaskWorker | AssetGroupMessageTaskWorker] = {}
         self.pm_listener = PmListener(self)
         self._sender_task: asyncio.Task[None] | None = None
         self._license_watchdog_task: asyncio.Task[None] | None = None
@@ -3375,7 +3898,7 @@ class TaskRuntimeManager:
                 return {"ok": False, "status": "stopped", "message": "任务不存在"}
 
             category = str(task.get("category") or "")
-            if category in {"group_message", "account_nurture"}:
+            if category in {"group_message", "asset_group_message", "account_nurture", "bulk_join_groups"}:
                 try:
                     asyncio.create_task(warmup_task_subscription_proxies(task_id))
                 except Exception as exc:  # noqa: BLE001
@@ -3387,6 +3910,8 @@ class TaskRuntimeManager:
                     )
             if category == "group_message":
                 worker = GroupMessageTaskWorker(task_id, self)
+            elif category == "asset_group_message":
+                worker = AssetGroupMessageTaskWorker(task_id, self)
             elif category == "active_user_collect":
                 worker = ActiveUserCollectWorker(task_id, self)
             elif category == "bulk_invite":
@@ -3399,6 +3924,14 @@ class TaskRuntimeManager:
                 else:
                     await _set_task_status_row(task_id, "stopped")
                     return {"ok": False, "status": "stopped", "message": result.get("message", "启动失败")}
+            elif category == "bulk_join_groups":
+                from app.bulk_join_groups_runtime import start_bulk_join_groups_task
+                await _set_task_status_row(task_id, "running", started=True)
+                result = await start_bulk_join_groups_task(task_id)
+                if result.get("ok"):
+                    return {"ok": True, "status": "running"}
+                await _set_task_status_row(task_id, "stopped")
+                return {"ok": False, "status": "stopped", "message": result.get("message", "启动失败")}
             elif category == "account_nurture":
                 # 养号任务使用独立的运行时
                 from app.nurture_runtime import AccountNurtureWorker
@@ -3454,6 +3987,18 @@ class TaskRuntimeManager:
                             {"task_id": task_id, "error": str(exc)},
                         )
                         result = {"ok": False, "message": str(exc)}
+                elif category == "bulk_join_groups":
+                    from app.bulk_join_groups_runtime import stop_bulk_join_groups_task
+                    try:
+                        result = await stop_bulk_join_groups_task(task_id)
+                    except Exception as exc:  # noqa: BLE001
+                        await _log_event(
+                            "warning",
+                            "bulk_join_groups_runtime_stop_error",
+                            f"批量加群任务 {task_id} 运行时停止清理异常，继续更新任务状态：{exc}",
+                            {"task_id": task_id, "error": str(exc)},
+                        )
+                        result = {"ok": False, "message": str(exc)}
                 elif category == "account_nurture":
                     # 养号任务已经从 workers 中移除，只需更新状态
                     result = {"ok": True}
@@ -3469,7 +4014,15 @@ class TaskRuntimeManager:
             response["message"] = result.get("message")
         return response
 
-    async def send_manual_message(self, conversation_id: int, text: str) -> dict[str, Any]:
+    async def send_manual_message(
+        self,
+        conversation_id: int,
+        text: str,
+        *,
+        image_data_url: str = "",
+        image_name: str = "",
+        image_mime: str = "",
+    ) -> dict[str, Any]:
         conversation = await _load_conversation(conversation_id)
         if not conversation:
             return {"ok": False, "message": "会话不存在"}
@@ -3485,6 +4038,9 @@ class TaskRuntimeManager:
             "target_display_name": str(conversation.get("target_display_name") or ""),
             "reply_mode": "manual",
             "task_id": int(conversation.get("task_id") or 0),
+            "image_data_url": image_data_url,
+            "image_name": image_name,
+            "image_mime": image_mime,
         }
         result = await self._deliver_dm(payload, queue_id=None)
         if result.get("ok"):
@@ -3623,8 +4179,12 @@ class TaskRuntimeManager:
         target_access_hash = str(item.get("target_access_hash") or "")
         target_username = str(item.get("target_username") or "")
         text = str(item.get("text") or "").strip()
+        image_data_url = str(item.get("image_data_url") or "").strip()
+        image_name = str(item.get("image_name") or "").strip()
+        image_mime = str(item.get("image_mime") or "").strip()
+        has_image = bool(image_data_url)
         kind = str(item.get("kind") or "manual_reply").strip().lower()
-        if not account_id or not conversation_id or not text or not target_user_id:
+        if not account_id or not conversation_id or (not text and not has_image) or not target_user_id:
             if queue_id is not None:
                 await _update_dm_status(queue_id, "failed", "缺少发送所需字段")
             return {"ok": False, "message": "缺少发送所需字段"}
@@ -3742,10 +4302,29 @@ class TaskRuntimeManager:
                 return {"ok": False, "message": "AI 输入期间已切换为人工接管"}
         try:
             await _record_action(account_id, "dm")
-            sent_message = await asyncio.wait_for(client.send_message(entity, text), timeout=30.0)
+            if has_image:
+                image_bytes = _decode_image_data_url(image_data_url)
+                suffix = _safe_image_suffix(image_name, image_mime)
+                with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp_file:
+                    tmp_file.write(image_bytes)
+                    tmp_path = tmp_file.name
+                try:
+                    sent_message = await asyncio.wait_for(
+                        client.send_file(entity, tmp_path, caption=text or None),
+                        timeout=60.0,
+                    )
+                finally:
+                    with suppress(FileNotFoundError):
+                        Path(tmp_path).unlink()
+            else:
+                sent_message = await asyncio.wait_for(client.send_message(entity, text), timeout=30.0)
             if queue_id is not None:
                 await _update_dm_status(queue_id, "sent")
-            await _add_conversation_message(conversation_id, "operator", text, str(getattr(sent_message, "id", "")))
+            message_text = text
+            if has_image:
+                image_label = image_name or "image"
+                message_text = f"{text}\n[图片: {image_label}]".strip()
+            await _add_conversation_message(conversation_id, "operator", message_text, str(getattr(sent_message, "id", "")))
             current_status = "manual" if kind == "manual_reply" else "ai"
             current_reason = "人工回复已发送" if kind == "manual_reply" else "AI 回复已发送"
             await _update_conversation_status(conversation_id, status=current_status, reason=current_reason, last_action=current_reason)

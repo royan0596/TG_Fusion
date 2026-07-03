@@ -66,6 +66,11 @@ from app.db import fetch_bulk_join_groups_task_detail
 from app.db import fetch_bulk_join_groups_targets
 from app.db import fetch_bulk_join_groups_progress
 from app.db import reset_bulk_join_groups_runtime
+from app.db import create_asset_group_message_task
+from app.db import update_asset_group_message_task
+from app.db import fetch_asset_group_message_task_detail
+from app.db import fetch_asset_group_message_progress
+from app.db import preview_asset_group_message_targets
 from app.db import delete_account
 from app.db import delete_account_group
 from app.db import delete_api_profile
@@ -510,6 +515,15 @@ class BulkJoinGroupsTaskPayload(BaseModel):
     enable_account_rotation: bool = True
     account_cooldown_hours: int = 6
     rotation_check_interval_seconds: int = 1800
+    status: str = "draft"
+
+
+class AssetGroupMessageTaskPayload(BaseModel):
+    name: str
+    description: str = ""
+    account_group_ids: list[int] = []
+    asset_group_message_config: dict = {}
+    group_message_config: dict = {}
     status: str = "draft"
 
 
@@ -2048,6 +2062,36 @@ async def get_bulk_join_groups_progress(task_id: int) -> dict:
 @router.post("/tasks/bulk-join-groups/{task_id}/reset-runtime")
 async def reset_bulk_join_groups_task_runtime(task_id: int) -> dict:
     return await reset_bulk_join_groups_runtime(task_id)
+
+
+# ============================================================================
+# Asset Group Message Task Routes
+# ============================================================================
+
+
+@router.post("/tasks/asset-group-message/preview-targets")
+async def preview_asset_group_message_task_targets(payload: AssetGroupMessageTaskPayload) -> dict:
+    return await preview_asset_group_message_targets(payload.model_dump())
+
+
+@router.post("/tasks/asset-group-message")
+async def create_asset_group_message_task_route(payload: AssetGroupMessageTaskPayload) -> dict:
+    return await create_asset_group_message_task(payload.model_dump(), payload.status or "draft")
+
+
+@router.put("/tasks/asset-group-message/{task_id}")
+async def update_asset_group_message_task_route(task_id: int, payload: AssetGroupMessageTaskPayload) -> dict:
+    return await update_asset_group_message_task(task_id, payload.model_dump(), payload.status or "draft")
+
+
+@router.get("/tasks/asset-group-message/{task_id}")
+async def get_asset_group_message_task_detail(task_id: int) -> dict:
+    return await fetch_asset_group_message_task_detail(task_id)
+
+
+@router.get("/tasks/asset-group-message/{task_id}/progress")
+async def get_asset_group_message_progress(task_id: int) -> dict:
+    return await fetch_asset_group_message_progress(task_id)
 
 
 # ==================== Account Nurture Task APIs ====================

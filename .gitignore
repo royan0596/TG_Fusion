@@ -28,6 +28,7 @@
 !/frontend/src/styles.css
 !/frontend/src/task-dialog-shell.tsx
 !/frontend/src/group-message-task-dialog.tsx
+!/frontend/src/asset-group-message-task-dialog.tsx
 !/frontend/src/active-user-collect-task-dialog.tsx
 !/frontend/src/bulk-join-groups-task-dialog.tsx
 !/frontend/src/account-nurture-task-dialog.tsx

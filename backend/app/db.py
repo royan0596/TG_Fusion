@@ -539,6 +539,55 @@ CREATE INDEX IF NOT EXISTS idx_group_message_send_records_task_id ON group_messa
 CREATE INDEX IF NOT EXISTS idx_group_message_send_records_status ON group_message_send_records(status);
 CREATE INDEX IF NOT EXISTS idx_group_message_send_records_account_id ON group_message_send_records(account_id);
 
+CREATE TABLE IF NOT EXISTS asset_group_message_task_configs (
+    task_id INTEGER PRIMARY KEY,
+    account_group_ids TEXT NOT NULL DEFAULT '[]',
+    target_statuses TEXT NOT NULL DEFAULT '[]',
+    tag_ids TEXT NOT NULL DEFAULT '[]',
+    min_member_count INTEGER NOT NULL DEFAULT 0,
+    max_member_count INTEGER NOT NULL DEFAULT 0,
+    synced_within_days INTEGER NOT NULL DEFAULT 0,
+    batch_size INTEGER NOT NULL DEFAULT 10,
+    batch_interval_seconds INTEGER NOT NULL DEFAULT 60,
+    total_success_target INTEGER NOT NULL DEFAULT 100,
+    per_group_send_limit INTEGER NOT NULL DEFAULT 1,
+    unlimited_per_group INTEGER NOT NULL DEFAULT 0,
+    repeat_interval_seconds INTEGER NOT NULL DEFAULT 3600,
+    account_interval_seconds INTEGER NOT NULL DEFAULT 60,
+    per_account_send_limit INTEGER NOT NULL DEFAULT 0,
+    end_condition TEXT NOT NULL DEFAULT 'success_total',
+    recurring_target_strategy TEXT NOT NULL DEFAULT 'repeat_interval',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS asset_group_message_targets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER NOT NULL,
+    tg_resource_id INTEGER,
+    group_link TEXT NOT NULL DEFAULT '',
+    display_link TEXT NOT NULL DEFAULT '',
+    group_name TEXT NOT NULL DEFAULT '',
+    tg_chat_id TEXT NOT NULL DEFAULT '',
+    member_count INTEGER NOT NULL DEFAULT 0,
+    candidate_account_ids TEXT NOT NULL DEFAULT '[]',
+    primary_account_id INTEGER,
+    current_account_id INTEGER,
+    send_count INTEGER NOT NULL DEFAULT 0,
+    failed_count INTEGER NOT NULL DEFAULT 0,
+    skipped_count INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'pending',
+    next_send_at TEXT,
+    last_sent_at TEXT,
+    error_message TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(task_id, group_link)
+);
+
+CREATE INDEX IF NOT EXISTS idx_asset_group_message_targets_task_status ON asset_group_message_targets(task_id, status);
+CREATE INDEX IF NOT EXISTS idx_asset_group_message_targets_next_send ON asset_group_message_targets(next_send_at);
+
 CREATE TABLE IF NOT EXISTS customers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     telegram_user_id TEXT NOT NULL DEFAULT '',
@@ -1087,7 +1136,58 @@ async def initialize_database() -> None:
         for column, definition in group_message_record_defaults.items():
             if column not in group_message_record_columns:
                 await db.execute(f"ALTER TABLE group_message_send_records ADD COLUMN {column} {definition}")
-        
+
+        asset_group_message_config_columns = await _get_columns(db, "asset_group_message_task_configs")
+        asset_group_message_config_defaults = {
+            "account_group_ids": "TEXT NOT NULL DEFAULT '[]'",
+            "target_statuses": "TEXT NOT NULL DEFAULT '[]'",
+            "tag_ids": "TEXT NOT NULL DEFAULT '[]'",
+            "min_member_count": "INTEGER NOT NULL DEFAULT 0",
+            "max_member_count": "INTEGER NOT NULL DEFAULT 0",
+            "synced_within_days": "INTEGER NOT NULL DEFAULT 0",
+            "batch_size": "INTEGER NOT NULL DEFAULT 10",
+            "batch_interval_seconds": "INTEGER NOT NULL DEFAULT 60",
+            "total_success_target": "INTEGER NOT NULL DEFAULT 100",
+            "per_group_send_limit": "INTEGER NOT NULL DEFAULT 1",
+            "unlimited_per_group": "INTEGER NOT NULL DEFAULT 0",
+            "repeat_interval_seconds": "INTEGER NOT NULL DEFAULT 3600",
+            "account_interval_seconds": "INTEGER NOT NULL DEFAULT 60",
+            "per_account_send_limit": "INTEGER NOT NULL DEFAULT 0",
+            "end_condition": "TEXT NOT NULL DEFAULT 'success_total'",
+            "recurring_target_strategy": "TEXT NOT NULL DEFAULT 'repeat_interval'",
+            "created_at": "TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP",
+            "updated_at": "TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP",
+        }
+        for column, definition in asset_group_message_config_defaults.items():
+            if column not in asset_group_message_config_columns:
+                await db.execute(f"ALTER TABLE asset_group_message_task_configs ADD COLUMN {column} {definition}")
+
+        asset_group_message_target_columns = await _get_columns(db, "asset_group_message_targets")
+        asset_group_message_target_defaults = {
+            "task_id": "INTEGER NOT NULL DEFAULT 0",
+            "tg_resource_id": "INTEGER",
+            "group_link": "TEXT NOT NULL DEFAULT ''",
+            "display_link": "TEXT NOT NULL DEFAULT ''",
+            "group_name": "TEXT NOT NULL DEFAULT ''",
+            "tg_chat_id": "TEXT NOT NULL DEFAULT ''",
+            "member_count": "INTEGER NOT NULL DEFAULT 0",
+            "candidate_account_ids": "TEXT NOT NULL DEFAULT '[]'",
+            "primary_account_id": "INTEGER",
+            "current_account_id": "INTEGER",
+            "send_count": "INTEGER NOT NULL DEFAULT 0",
+            "failed_count": "INTEGER NOT NULL DEFAULT 0",
+            "skipped_count": "INTEGER NOT NULL DEFAULT 0",
+            "status": "TEXT NOT NULL DEFAULT 'pending'",
+            "next_send_at": "TEXT",
+            "last_sent_at": "TEXT",
+            "error_message": "TEXT NOT NULL DEFAULT ''",
+            "created_at": "TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP",
+            "updated_at": "TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP",
+        }
+        for column, definition in asset_group_message_target_defaults.items():
+            if column not in asset_group_message_target_columns:
+                await db.execute(f"ALTER TABLE asset_group_message_targets ADD COLUMN {column} {definition}")
+
         # Active user collect task configs migration
         active_user_collect_config_columns = await _get_columns(db, "active_user_collect_task_configs")
         active_user_collect_config_defaults = {
@@ -6648,7 +6748,7 @@ async def warmup_task_subscription_proxies(task_id: int) -> dict:
             return {"ok": False, "message": "任务不存在", "tested": 0, "skipped": 0}
 
         category = str(task_row["category"] or "")
-        if category not in {"group_message", "bulk_invite", "account_nurture"}:
+        if category not in {"group_message", "asset_group_message", "bulk_invite", "account_nurture"}:
             return {"ok": True, "message": "该任务类型不需要代理预热", "tested": 0, "skipped": 0}
 
         try:
@@ -8064,6 +8164,8 @@ async def fetch_tasks() -> list[dict]:
         bulk_invite_stats = await _fetch_bulk_invite_stats(db, task_ids)
         bulk_join_configs = await _fetch_bulk_join_configs(db, task_ids)
         bulk_join_stats = await _fetch_bulk_join_stats(db, task_ids)
+        asset_group_message_configs = await _fetch_asset_group_message_configs(db, task_ids)
+        asset_group_message_stats = await _fetch_asset_group_message_stats(db, task_ids)
         nurture_stats = await _fetch_nurture_stats(db, task_ids)
     binding_stats = {int(row["task_id"]): dict(row) for row in binding_rows}
     items: list[dict] = []
@@ -8151,6 +8253,15 @@ async def fetch_tasks() -> list[dict]:
             item["working_accounts"] = int(stats.get("working_accounts") or 0)
             item["cooling_accounts"] = int(stats.get("cooling_accounts") or 0)
             item["account_exception_count"] = int(stats.get("exception_accounts") or 0)
+        if str(item.get("category") or "") == "asset_group_message":
+            config = asset_group_message_configs.get(int(item["id"])) or _decode_asset_group_message_config_row(None)
+            stats = asset_group_message_stats.get(int(item["id"])) or {}
+            item["asset_group_message_config"] = config
+            item["target_group_count"] = int(stats.get("target_group_count") or 0)
+            item["send_success_count"] = int(stats.get("send_success_count") or 0)
+            item["send_failed_count"] = int(stats.get("send_failed_count") or 0)
+            item["send_skipped_count"] = int(stats.get("send_skipped_count") or 0)
+            item["send_pending_count"] = int(stats.get("pending_count") or 0)
         if str(item.get("category") or "") == "account_nurture":
             stats = nurture_stats.get(int(item["id"])) or {}
             item["nurture_total_accounts"] = int(stats.get("total_accounts") or 0)
@@ -9011,6 +9122,8 @@ async def delete_task(task_id: int) -> dict:
         await db.execute("DELETE FROM forwarded_group_messages WHERE task_id = ?", (task_id,))
         await db.execute("DELETE FROM group_message_task_configs WHERE task_id = ?", (task_id,))
         await db.execute("DELETE FROM group_message_send_records WHERE task_id = ?", (task_id,))
+        await db.execute("DELETE FROM asset_group_message_task_configs WHERE task_id = ?", (task_id,))
+        await db.execute("DELETE FROM asset_group_message_targets WHERE task_id = ?", (task_id,))
         await db.execute("DELETE FROM bulk_join_group_task_configs WHERE task_id = ?", (task_id,))
         await db.execute("DELETE FROM bulk_join_group_targets WHERE task_id = ?", (task_id,))
         await db.execute("DELETE FROM bulk_join_group_attempts WHERE task_id = ?", (task_id,))
@@ -11190,6 +11303,357 @@ async def check_can_create_tg_resource() -> dict | None:
             f"当前套餐群/频道资源库容量上限 {limit} 条，升级后可继续添加。"
         )
     return None
+
+
+# ============================================================================
+# Asset Group Message Task Functions
+# ============================================================================
+
+
+ASSET_GROUP_MESSAGE_ALLOWED_STATUSES = {"active", "can_send", "joined", "unknown"}
+
+
+def _normalize_asset_group_message_config_payload(payload: dict) -> dict:
+    raw = payload.get("asset_group_message_config") or {}
+    if not isinstance(raw, dict):
+        raw = {}
+    return {
+        "account_group_ids": _bulk_join_normalized_ids(raw.get("account_group_ids") or payload.get("account_group_ids") or []),
+        "target_statuses": [str(item).strip() for item in (raw.get("target_statuses") or []) if str(item).strip()],
+        "tag_ids": _bulk_join_normalized_ids(raw.get("tag_ids") or []),
+        "min_member_count": _bounded_int(raw.get("min_member_count"), 0, 0),
+        "max_member_count": _bounded_int(raw.get("max_member_count"), 0, 0),
+        "synced_within_days": _bounded_int(raw.get("synced_within_days"), 0, 0),
+        "batch_size": _bounded_int(raw.get("batch_size"), 10, 1, 1000),
+        "batch_interval_seconds": _bounded_int(raw.get("batch_interval_seconds"), 60, 1),
+        "total_success_target": _bounded_int(raw.get("total_success_target"), 100, 1),
+        "per_group_send_limit": _bounded_int(raw.get("per_group_send_limit"), 1, 1),
+        "unlimited_per_group": _bool_int(raw.get("unlimited_per_group"), False),
+        "repeat_interval_seconds": _bounded_int(raw.get("repeat_interval_seconds"), 3600, 1),
+        "account_interval_seconds": _bounded_int(raw.get("account_interval_seconds"), 60, 1),
+        "per_account_send_limit": _bounded_int(raw.get("per_account_send_limit"), 0, 0),
+        "end_condition": _enum_text(raw.get("end_condition"), {"success_total", "per_group_complete"}, "success_total"),
+        "recurring_target_strategy": _enum_text(raw.get("recurring_target_strategy"), {"repeat_interval", "prefer_unseen"}, "repeat_interval"),
+    }
+
+
+def _decode_asset_group_message_config_row(row: dict | None) -> dict:
+    defaults = _normalize_asset_group_message_config_payload({"asset_group_message_config": {}})
+    if not row:
+        item = defaults
+    else:
+        item = {**defaults, **{key: value for key, value in dict(row).items() if value is not None}}
+        item["account_group_ids"] = _json_load_list(item.get("account_group_ids"))
+        item["target_statuses"] = _json_load_list(item.get("target_statuses"))
+        item["tag_ids"] = _json_load_list(item.get("tag_ids"))
+        item["unlimited_per_group"] = bool(item.get("unlimited_per_group"))
+    return item
+
+
+async def _upsert_asset_group_message_config(db: aiosqlite.Connection, task_id: int, payload: dict) -> None:
+    config = _normalize_asset_group_message_config_payload(payload)
+    await db.execute(
+        """
+        INSERT INTO asset_group_message_task_configs(
+            task_id, account_group_ids, target_statuses, tag_ids, min_member_count, max_member_count, synced_within_days,
+            batch_size, batch_interval_seconds, total_success_target, per_group_send_limit, unlimited_per_group,
+            repeat_interval_seconds, account_interval_seconds, per_account_send_limit, end_condition, recurring_target_strategy, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(task_id) DO UPDATE SET
+            account_group_ids = excluded.account_group_ids,
+            target_statuses = excluded.target_statuses,
+            tag_ids = excluded.tag_ids,
+            min_member_count = excluded.min_member_count,
+            max_member_count = excluded.max_member_count,
+            synced_within_days = excluded.synced_within_days,
+            batch_size = excluded.batch_size,
+            batch_interval_seconds = excluded.batch_interval_seconds,
+            total_success_target = excluded.total_success_target,
+            per_group_send_limit = excluded.per_group_send_limit,
+            unlimited_per_group = excluded.unlimited_per_group,
+            repeat_interval_seconds = excluded.repeat_interval_seconds,
+            account_interval_seconds = excluded.account_interval_seconds,
+            per_account_send_limit = excluded.per_account_send_limit,
+            end_condition = excluded.end_condition,
+            recurring_target_strategy = excluded.recurring_target_strategy,
+            updated_at = CURRENT_TIMESTAMP
+        """,
+        (
+            task_id,
+            json.dumps(config["account_group_ids"], ensure_ascii=True),
+            json.dumps(config["target_statuses"], ensure_ascii=True),
+            json.dumps(config["tag_ids"], ensure_ascii=True),
+            config["min_member_count"],
+            config["max_member_count"],
+            config["synced_within_days"],
+            config["batch_size"],
+            config["batch_interval_seconds"],
+            config["total_success_target"],
+            config["per_group_send_limit"],
+            config["unlimited_per_group"],
+            config["repeat_interval_seconds"],
+            config["account_interval_seconds"],
+            config["per_account_send_limit"],
+            config["end_condition"],
+            config["recurring_target_strategy"],
+        ),
+    )
+
+
+async def fetch_asset_group_message_config(task_id: int) -> dict | None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            """
+            SELECT c.*, t.id, t.name, t.status, t.description, t.group_links, t.account_ids
+            FROM tasks t
+            LEFT JOIN asset_group_message_task_configs c ON c.task_id = t.id
+            WHERE t.id = ? AND t.category = 'asset_group_message'
+            """,
+            (task_id,),
+        )
+        row = await cursor.fetchone()
+        await cursor.close()
+    if not row:
+        return None
+    item = _decode_asset_group_message_config_row(dict(row))
+    item["id"] = task_id
+    item["name"] = str(row["name"] or "")
+    item["status"] = str(row["status"] or "")
+    item["description"] = str(row["description"] or "")
+    return item
+
+
+async def _fetch_asset_group_message_configs(db: aiosqlite.Connection, task_ids: list[int]) -> dict[int, dict]:
+    if not task_ids:
+        return {}
+    placeholders = ",".join("?" for _ in task_ids)
+    cursor = await db.execute(f"SELECT * FROM asset_group_message_task_configs WHERE task_id IN ({placeholders})", task_ids)
+    rows = await cursor.fetchall()
+    await cursor.close()
+    return {int(row["task_id"]): _decode_asset_group_message_config_row(dict(row)) for row in rows}
+
+
+async def _fetch_asset_group_message_stats(db: aiosqlite.Connection, task_ids: list[int]) -> dict[int, dict]:
+    if not task_ids:
+        return {}
+    placeholders = ",".join("?" for _ in task_ids)
+    cursor = await db.execute(
+        f"""
+        SELECT task_id,
+               COUNT(*) AS target_group_count,
+               SUM(send_count) AS send_success_count,
+               SUM(failed_count) AS send_failed_count,
+               SUM(skipped_count) AS send_skipped_count,
+               SUM(CASE WHEN status IN ('pending', 'running') THEN 1 ELSE 0 END) AS pending_count
+        FROM asset_group_message_targets
+        WHERE task_id IN ({placeholders})
+        GROUP BY task_id
+        """,
+        task_ids,
+    )
+    rows = await cursor.fetchall()
+    await cursor.close()
+    return {int(row["task_id"]): dict(row) for row in rows}
+
+
+async def preview_asset_group_message_targets(payload: dict) -> dict:
+    config = _normalize_asset_group_message_config_payload(payload)
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        account_ids = await _bulk_join_expand_account_pool(db, config["account_group_ids"], [])
+        targets = await _collect_asset_group_message_targets(db, account_ids, config)
+    return {"ok": True, "items": targets[:50], "total": len(targets), "account_count": len(account_ids)}
+
+
+async def _collect_asset_group_message_targets(db: aiosqlite.Connection, account_ids: list[int], config: dict) -> list[dict]:
+    if not account_ids:
+        return []
+    placeholders = ",".join("?" for _ in account_ids)
+    where = ["g.account_id IN (" + placeholders + ")", "g.status = 'active'"]
+    params: list[object] = list(account_ids)
+    statuses = [str(item) for item in config.get("target_statuses") or [] if str(item)]
+    if statuses:
+        availability_statuses = [item for item in statuses if item != "can_send"]
+        status_parts: list[str] = []
+        if availability_statuses:
+            status_placeholders = ",".join("?" for _ in availability_statuses)
+            status_parts.append(f"COALESCE(r.availability, 'unknown') IN ({status_placeholders})")
+            params.extend(availability_statuses)
+        if "can_send" in statuses:
+            status_parts.append("COALESCE(r.can_send_messages, 0) = 1")
+        if status_parts:
+            where.append("(" + " OR ".join(status_parts) + ")")
+    min_members = int(config.get("min_member_count") or 0)
+    max_members = int(config.get("max_member_count") or 0)
+    if min_members > 0:
+        where.append("COALESCE(NULLIF(r.member_count, 0), g.member_count, 0) >= ?")
+        params.append(min_members)
+    if max_members > 0:
+        where.append("COALESCE(NULLIF(r.member_count, 0), g.member_count, 0) <= ?")
+        params.append(max_members)
+    synced_days = int(config.get("synced_within_days") or 0)
+    if synced_days > 0:
+        where.append("g.synced_at >= datetime('now', ?)")
+        params.append(f"-{synced_days} days")
+    tag_ids: list[int] = []
+    for item in config.get("tag_ids") or []:
+        try:
+            tag_id = int(item)
+        except (TypeError, ValueError):
+            continue
+        if tag_id > 0:
+            tag_ids.append(tag_id)
+    if tag_ids:
+        tag_placeholders = ",".join("?" for _ in tag_ids)
+        where.append(f"EXISTS (SELECT 1 FROM tg_resource_tag_links rtl WHERE rtl.resource_id = r.id AND rtl.tag_id IN ({tag_placeholders}))")
+        params.extend(tag_ids)
+    cursor = await db.execute(
+        f"""
+        SELECT g.account_id, g.tg_resource_id, g.tg_chat_id, g.title AS asset_title, g.link AS asset_link,
+               g.member_count AS asset_member_count, g.synced_at,
+               r.link AS resource_link, r.display_link, r.title AS resource_title, r.member_count AS resource_member_count,
+               r.availability, r.can_send_messages
+        FROM account_joined_groups g
+        LEFT JOIN tg_resources r ON (g.tg_resource_id IS NOT NULL AND r.id = g.tg_resource_id)
+            OR (g.tg_resource_id IS NULL AND g.tg_chat_id <> '' AND r.tg_chat_id = g.tg_chat_id)
+        WHERE {' AND '.join(where)}
+        ORDER BY COALESCE(r.member_count, g.member_count, 0) DESC, g.id ASC
+        """,
+        params,
+    )
+    rows = await cursor.fetchall()
+    await cursor.close()
+    grouped: dict[str, dict] = {}
+    for row in rows:
+        link = str(row["resource_link"] or row["asset_link"] or "").strip()
+        if not link:
+            link = f"tg://chat/{row['tg_chat_id']}"
+        normalized_link = _normalize_group_link(link) or link
+        item = grouped.setdefault(
+            normalized_link,
+            {
+                "tg_resource_id": int(row["tg_resource_id"] or 0) or None,
+                "group_link": normalized_link,
+                "display_link": str(row["display_link"] or link),
+                "group_name": str(row["resource_title"] or row["asset_title"] or normalized_link),
+                "tg_chat_id": str(row["tg_chat_id"] or ""),
+                "member_count": int(row["resource_member_count"] or row["asset_member_count"] or 0),
+                "availability": str(row["availability"] or "unknown"),
+                "candidate_account_ids": [],
+            },
+        )
+        account_id = int(row["account_id"] or 0)
+        if account_id > 0 and account_id not in item["candidate_account_ids"]:
+            item["candidate_account_ids"].append(account_id)
+    return [item for item in grouped.values() if item["candidate_account_ids"]]
+
+
+async def create_asset_group_message_task(payload: dict, next_status: str = "draft") -> dict:
+    name = str(payload.get("name") or "").strip()
+    if not name:
+        return {"ok": False, "message": "任务名称为必填项"}
+    license_block = await check_can_create_task()
+    if license_block:
+        return license_block
+    config = _normalize_asset_group_message_config_payload(payload)
+    async with aiosqlite.connect(DB_PATH) as db:
+        account_ids = await _bulk_join_expand_account_pool(db, config["account_group_ids"], [])
+        if not account_ids:
+            return {"ok": False, "message": "请选择至少一个包含账号的账号组"}
+        cursor = await db.execute(
+            """
+            INSERT INTO tasks(name, category, behavior_mode, description, group_links, account_ids, account_group_ids, status, created_at, updated_at)
+            VALUES (?, 'asset_group_message', 'asset_group_message', ?, '[]', ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            """,
+            (name, str(payload.get("description") or "").strip(), json.dumps(account_ids, ensure_ascii=True), json.dumps(config["account_group_ids"], ensure_ascii=True), next_status),
+        )
+        task_id = int(cursor.lastrowid or 0)
+        await cursor.close()
+        await _upsert_asset_group_message_config(db, task_id, payload)
+        await _upsert_group_message_config(db, task_id, payload)
+        await _append_event_log(db, level="info", event_type="asset_group_message_task_saved", message=f"批量群组信息任务已创建: {name}", details={"task_id": task_id, "accounts": len(account_ids), "status": next_status})
+        await db.commit()
+    return {"ok": True, "id": task_id}
+
+
+async def update_asset_group_message_task(task_id: int, payload: dict, next_status: str = "draft") -> dict:
+    name = str(payload.get("name") or "").strip()
+    if not name:
+        return {"ok": False, "message": "任务名称为必填项"}
+    config = _normalize_asset_group_message_config_payload(payload)
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute("SELECT status FROM tasks WHERE id = ? AND category = 'asset_group_message'", (task_id,))
+        row = await cursor.fetchone()
+        await cursor.close()
+        if not row:
+            return {"ok": False, "message": "任务不存在"}
+        if str(row[0] or "") == "running":
+            return {"ok": False, "message": "运行中的任务不能编辑"}
+        account_ids = await _bulk_join_expand_account_pool(db, config["account_group_ids"], [])
+        if not account_ids:
+            return {"ok": False, "message": "请选择至少一个包含账号的账号组"}
+        await db.execute(
+            "UPDATE tasks SET name = ?, description = ?, account_ids = ?, account_group_ids = ?, status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (name, str(payload.get("description") or "").strip(), json.dumps(account_ids, ensure_ascii=True), json.dumps(config["account_group_ids"], ensure_ascii=True), next_status, task_id),
+        )
+        await _upsert_asset_group_message_config(db, task_id, payload)
+        await _upsert_group_message_config(db, task_id, payload)
+        await db.commit()
+    return {"ok": True, "updated": 1}
+
+
+async def refresh_asset_group_message_targets(task_id: int) -> dict:
+    config = await fetch_asset_group_message_config(task_id)
+    if not config:
+        return {"ok": False, "message": "任务不存在"}
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        account_ids = await _bulk_join_expand_account_pool(db, config["account_group_ids"], [])
+        targets = await _collect_asset_group_message_targets(db, account_ids, config)
+        await db.execute("DELETE FROM asset_group_message_targets WHERE task_id = ?", (task_id,))
+        for target in targets:
+            candidates = [int(item) for item in target["candidate_account_ids"] if int(item) > 0]
+            primary = candidates[0] if candidates else None
+            await db.execute(
+                """
+                INSERT INTO asset_group_message_targets(task_id, tg_resource_id, group_link, display_link, group_name, tg_chat_id, member_count, candidate_account_ids, primary_account_id, current_account_id, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+                """,
+                (task_id, target.get("tg_resource_id"), target["group_link"], target["display_link"], target["group_name"], target["tg_chat_id"], target["member_count"], json.dumps(candidates, ensure_ascii=True), primary, primary),
+            )
+        await db.commit()
+    return {"ok": True, "total": len(targets), "account_count": len(account_ids)}
+
+
+async def fetch_asset_group_message_task_detail(task_id: int) -> dict:
+    config = await fetch_asset_group_message_config(task_id)
+    if not config:
+        return {"ok": False, "message": "任务不存在"}
+    group_message_config = await fetch_group_message_config(task_id)
+    progress = await fetch_asset_group_message_progress(task_id)
+    return {"ok": True, **config, "asset_group_message_config": config, "group_message_config": group_message_config, "targets": progress.get("targets", [])}
+
+
+async def fetch_asset_group_message_progress(task_id: int) -> dict:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute("SELECT * FROM asset_group_message_targets WHERE task_id = ? ORDER BY id ASC", (task_id,))
+        targets = [dict(row) for row in await cursor.fetchall()]
+        await cursor.close()
+    success = sum(int(item.get("send_count") or 0) for item in targets)
+    failed = sum(int(item.get("failed_count") or 0) for item in targets)
+    skipped = sum(int(item.get("skipped_count") or 0) for item in targets)
+    pending = sum(1 for item in targets if str(item.get("status") or "") in {"pending", "running"})
+    unfinished = sum(1 for item in targets if str(item.get("status") or "") not in {"completed"})
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute("SELECT COUNT(*) FROM group_message_send_records WHERE task_id = ? AND status = 'pending'", (task_id,))
+        row = await cursor.fetchone()
+        await cursor.close()
+    retry = int(row[0] or 0) if row else 0
+    for item in targets:
+        item["candidate_account_ids"] = _json_load_list(item.get("candidate_account_ids"))
+    return {"ok": True, "total": len(targets), "success": success, "failed": failed, "skipped": skipped, "retry": retry, "pending": pending, "unfinished": unfinished, "targets": targets}
 
 
 # ============================================================================
