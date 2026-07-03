@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
   Checkbox,
@@ -18,12 +18,15 @@ import {
 type AccountGroup = { id: number; name: string };
 type KnowledgeBase = { id: number; name: string; is_default?: boolean | number };
 type PreviewTarget = { group_link: string; display_link?: string; group_name?: string; member_count?: number; availability?: string; candidate_account_ids?: number[] };
+type AttachmentKind = "file" | "image";
+type Attachment = { kind: AttachmentKind; name: string; url?: string };
 
 export type AssetGroupMessageTaskPayload = {
   id?: number;
   name: string;
   description: string;
   account_group_ids: number[];
+  selected_group_links?: string[];
   asset_group_message_config: {
     account_group_ids: number[];
     target_statuses: string[];
@@ -72,6 +75,7 @@ type Props = {
   onClose: () => void;
   onSave: (payload: AssetGroupMessageTaskPayload, nextStatus: "draft" | "running") => Promise<{ ok: boolean; id?: number }>;
   onSetStatus?: (taskId: number, status: "running" | "stopped") => Promise<void>;
+  onPreviewAi?: (prompt: string, sampleGroups: Array<{ group_name: string; group_link: string }>) => Promise<string[]>;
 };
 
 const DEFAULT_PAYLOAD: AssetGroupMessageTaskPayload = {
@@ -139,18 +143,12 @@ function feedbackText(value: unknown, fallback: string): string {
   }
 }
 
-function SectionCard({ title, description, actions, children }: { title: string; description: string; actions?: ReactNode; children: ReactNode }) {
+function SectionHeader({ title, actions }: { title: string; actions?: ReactNode }) {
   return (
-    <section className="asset-gmt-section-card">
-      <div className="asset-gmt-section-head">
-        <div>
-          <h3>{title}</h3>
-          <p>{description}</p>
-        </div>
-        {actions && <div className="asset-gmt-section-actions">{actions}</div>}
-      </div>
-      <div className="asset-gmt-section-body">{children}</div>
-    </section>
+    <div className="asset-gmt-section-head">
+      <h3>{title}</h3>
+      {actions && <div className="asset-gmt-section-actions">{actions}</div>}
+    </div>
   );
 }
 
@@ -164,25 +162,24 @@ function Field({ label, hint, full, children }: { label: string; hint?: string; 
   );
 }
 
-function CheckboxRow({ label, description, checked, onChange }: { label: string; description: string; checked: boolean; onChange: (checked: boolean) => void }) {
-  return (
-    <label className="asset-gmt-check-row">
-      <Checkbox aria-label={label} checked={checked} onChange={(_, data) => onChange(Boolean(data.checked))} />
-      <span>
-        <strong>{label}</strong>
-        <em>{description}</em>
-      </span>
-    </label>
-  );
-}
 
-export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, knowledgeBases, editingTask, saving, starting, statusChanging, onClose, onSave, onSetStatus }: Props) {
+
+export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, knowledgeBases, editingTask, saving, starting, statusChanging, onClose, onSave, onSetStatus, onPreviewAi }: Props) {
   const [draft, setDraft] = useState<AssetGroupMessageTaskPayload>(DEFAULT_PAYLOAD);
   const [templatesText, setTemplatesText] = useState(DEFAULT_PAYLOAD.group_message_config.templates.join("\n"));
   const [tagText, setTagText] = useState("");
   const [previewLoading, setPreviewLoading] = useState(false);
   const [preview, setPreview] = useState<{ total: number; account_count: number; items: PreviewTarget[] } | null>(null);
+  const [selectedTargetLinks, setSelectedTargetLinks] = useState<Set<string>>(new Set());
+  const [targetPage, setTargetPage] = useState(1);
+  const [selectedAttachment, setSelectedAttachment] = useState<Attachment | null>(null);
+  const [aiPreviewOpen, setAiPreviewOpen] = useState(false);
+  const [aiPreviewResults, setAiPreviewResults] = useState<string[]>([]);
+  const [aiPreviewLoading, setAiPreviewLoading] = useState(false);
   const [feedback, setFeedback] = useState("");
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  
+  const TARGET_PAGE_SIZE = 50;
 
   useEffect(() => {
     if (!open) return;
@@ -196,6 +193,9 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     setTemplatesText(templateText(groupConfig.templates));
     setTagText(assetConfig.tag_ids.join(","));
     setPreview(null);
+    setSelectedTargetLinks(new Set());
+    setTargetPage(1);
+    setSelectedAttachment(null);
     setFeedback("");
   }, [open, editingTask]);
 
@@ -220,10 +220,62 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     const templates = templatesText.split(/\n+/).map((item) => item.trim()).filter(Boolean);
     return {
       ...draft,
+      selected_group_links: selectedTargetLinks.size > 0 ? Array.from(selectedTargetLinks) : undefined,
       asset_group_message_config: { ...draft.asset_group_message_config, account_group_ids: draft.account_group_ids, tag_ids: tagIds },
       group_message_config: { ...draft.group_message_config, templates },
     };
   }
+
+  function handleAttachmentPick(_kind: AttachmentKind, files: FileList | null) {
+    if (!files?.length) return;
+    const file = Array.from(files)[0];
+    if (!file) return;
+    setSelectedAttachment((current) => {
+      if (current?.url) window.URL.revokeObjectURL(current.url);
+      const kind: AttachmentKind = file.type.startsWith("image/") ? "image" : "file";
+      return {
+        kind,
+        name: file.name,
+        url: kind === "image" ? window.URL.createObjectURL(file) : undefined,
+      };
+    });
+  }
+
+  function clearAttachment() {
+    setSelectedAttachment((current) => {
+      if (current?.url) window.URL.revokeObjectURL(current.url);
+      return null;
+    });
+  }
+
+  async function previewAiMessages() {
+    if (!onPreviewAi) return;
+    setAiPreviewLoading(true);
+    try {
+      const sampleGroups = (preview?.items || []).slice(0, 3).map((item) => ({
+        group_name: item.group_name || item.display_link || item.group_link,
+        group_link: item.group_link,
+      }));
+      const results = await onPreviewAi(draft.group_message_config.ai_prompt, sampleGroups);
+      setAiPreviewResults(results);
+      setAiPreviewOpen(true);
+    } catch (exc) {
+      setFeedback(feedbackText(exc instanceof Error ? exc.message : exc, "AI 预览失败"));
+    } finally {
+      setAiPreviewLoading(false);
+    }
+  }
+
+  const paginatedTargets = useMemo(() => {
+    if (!preview) return [];
+    const start = (targetPage - 1) * TARGET_PAGE_SIZE;
+    return preview.items.slice(start, start + TARGET_PAGE_SIZE);
+  }, [preview, targetPage]);
+
+  const targetTotalPages = useMemo(() => {
+    if (!preview) return 0;
+    return Math.ceil(preview.items.length / TARGET_PAGE_SIZE);
+  }, [preview]);
 
   async function previewTargets() {
     setPreviewLoading(true);
@@ -247,135 +299,244 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
   const isRunning = editingTask?.status === "running";
   const busy = saving || starting;
   return (
-    <Dialog open={open} onOpenChange={(_, data) => { if (!data.open) onClose(); }}>
-      <DialogSurface className="wide-dialog asset-gmt-dialog-surface">
-        <DialogBody className="asset-gmt-dialog-body">
-          <DialogTitle>{editingTask?.id ? "编辑批量群组信息任务" : "新建批量群组信息任务"}</DialogTitle>
-          <DialogContent className="asset-gmt-dialog-content">
-            <SectionCard title="基本信息" description="给任务一个清晰名称，方便在任务列表中识别。">
-              <div className="asset-gmt-form-grid">
-                <Field label="任务名称" hint="建议包含目标人群或活动名称。">
-                  <Input value={draft.name} placeholder="例如：7月群资产触达" onChange={(_, data) => setDraft((current) => ({ ...current, name: data.value }))} />
-                </Field>
-                <Field label="描述" hint="可选，仅用于内部备注。">
-                  <Input value={draft.description} placeholder="补充任务目的、投放策略等" onChange={(_, data) => setDraft((current) => ({ ...current, description: data.value }))} />
-                </Field>
-              </div>
-            </SectionCard>
+    <>
+      <Dialog open={open} onOpenChange={(_, data) => { if (!data.open) onClose(); }}>
+        <DialogSurface className="wide-dialog asset-gmt-dialog-surface">
+          <DialogBody className="asset-gmt-dialog-body">
+            <DialogTitle>{editingTask?.id ? "编辑批量群组信息任务" : "新建批量群组信息任务"}</DialogTitle>
+            <DialogContent className="asset-gmt-dialog-content">
+            <SectionHeader title="基本信息" />
+            <div className="asset-gmt-form-grid">
+              <Field label="任务名称">
+                <Input value={draft.name} placeholder="例如：7月群资产触达" onChange={(_, data) => setDraft((current) => ({ ...current, name: data.value }))} />
+              </Field>
+              <Field label="描述">
+                <Input value={draft.description} placeholder="补充任务目的、投放策略等" onChange={(_, data) => setDraft((current) => ({ ...current, description: data.value }))} />
+              </Field>
+            </div>
+            <hr className="asset-gmt-divider" />
 
-            <SectionCard
-              title="账号组与目标过滤"
-              description="从所选账号组持有的群资产中生成目标池，可按状态、人数、标签和最近同步时间过滤。"
-              actions={<Button onClick={previewTargets} disabled={previewLoading}>{previewLoading ? "预览中..." : "预览目标池"}</Button>}
-            >
-              <div className="asset-gmt-form-grid">
-                <Field label="账号组" full hint="可多选；目标池会合并这些账号组内账号持有的群资产。">
-                  <Dropdown
-                    multiselect
-                    value={selectedGroupNames.join(", ")}
-                    selectedOptions={draft.account_group_ids.map(String)}
-                    placeholder="选择一个或多个账号组"
-                    onOptionSelect={(_, data) => {
-                      const ids = data.selectedOptions.map(Number).filter((item) => Number.isFinite(item) && item > 0);
-                      updateAssetConfig({ account_group_ids: ids });
-                    }}
-                  >
-                    {accountGroups.map((group) => <Option key={group.id} value={String(group.id)}>{group.name}</Option>)}
-                  </Dropdown>
-                </Field>
-                <div className="asset-gmt-check-grid asset-gmt-field-full">
-                  <CheckboxRow label="只看资源可发送" description="过滤为当前判断可发送的群资源。" checked={draft.asset_group_message_config.target_statuses.includes("can_send")} onChange={(checked) => {
-                    const set = new Set(draft.asset_group_message_config.target_statuses);
-                    if (checked) set.add("can_send"); else set.delete("can_send");
-                    updateAssetConfig({ target_statuses: Array.from(set) });
-                  }} />
-                  <CheckboxRow label="只看 active 状态" description="过滤为后端资产状态为 active 的群。" checked={draft.asset_group_message_config.target_statuses.includes("active")} onChange={(checked) => {
-                    const set = new Set(draft.asset_group_message_config.target_statuses);
-                    if (checked) set.add("active"); else set.delete("active");
-                    updateAssetConfig({ target_statuses: Array.from(set) });
-                  }} />
+            <SectionHeader title="目标池" />
+            <div className="asset-gmt-target-pool-row">
+              <Field label="账号组">
+                <Dropdown
+                  multiselect
+                  value={selectedGroupNames.join(", ")}
+                  selectedOptions={draft.account_group_ids.map(String)}
+                  placeholder="选择一个或多个账号组"
+                  onOptionSelect={(_, data) => {
+                    const ids = data.selectedOptions.map(Number).filter((item) => Number.isFinite(item) && item > 0);
+                    updateAssetConfig({ account_group_ids: ids });
+                  }}
+                >
+                  {accountGroups.map((group) => <Option key={group.id} value={String(group.id)}>{group.name}</Option>)}
+                </Dropdown>
+              </Field>
+              <Button onClick={previewTargets} disabled={previewLoading || draft.account_group_ids.length === 0}>
+                {previewLoading ? "加载中..." : "加载目标群组"}
+              </Button>
+            </div>
+            {preview && (
+              <div className="asset-gmt-target-preview">
+                <div className="asset-gmt-preview-summary">
+                  <span>共 {preview.total} 个群，涉及 {preview.account_count} 个账号</span>
+                  {selectedTargetLinks.size > 0 && <span>已选择 {selectedTargetLinks.size} 个</span>}
                 </div>
-                <Field label="最小人数" hint="0 表示不限。">
-                  <Input type="number" min={0} value={String(draft.asset_group_message_config.min_member_count)} onChange={(_, data) => updateAssetConfig({ min_member_count: positiveInt(data.value, 0) })} />
-                </Field>
-                <Field label="最大人数" hint="0 表示不限上限。">
-                  <Input type="number" min={0} value={String(draft.asset_group_message_config.max_member_count)} onChange={(_, data) => updateAssetConfig({ max_member_count: positiveInt(data.value, 0) })} />
-                </Field>
-                <Field label="最近同步" hint="单位：天；0 表示不限。">
-                  <Input type="number" min={0} value={String(draft.asset_group_message_config.synced_within_days)} onChange={(_, data) => updateAssetConfig({ synced_within_days: positiveInt(data.value, 0) })} />
-                </Field>
-                <Field label="资源标签 ID" hint="多个标签用逗号、空格或换行分隔。">
-                  <Input value={tagText} placeholder="例如：12, 18, 25" onChange={(_, data) => setTagText(data.value)} />
-                </Field>
-              </div>
-            </SectionCard>
-
-            <SectionCard title="目标预览结果" description="预览仅用于确认范围；启动任务时会重新刷新并冻结本次运行快照。">
-              {preview ? (
-                <div className="asset-gmt-preview">
-                  <div className="asset-gmt-preview-summary">
-                    <div><span>匹配目标</span><strong>{preview.total}</strong></div>
-                    <div><span>候选账号</span><strong>{preview.account_count}</strong></div>
-                    <div><span>当前展示</span><strong>{Math.min(preview.items.length, 8)}</strong></div>
+                <div className="asset-gmt-target-list">
+                  {paginatedTargets.map((item) => (
+                    <label key={item.group_link} className="asset-gmt-target-item">
+                      <Checkbox
+                        checked={selectedTargetLinks.has(item.group_link)}
+                        onChange={(_, data) => {
+                          setSelectedTargetLinks((current) => {
+                            const next = new Set(current);
+                            if (data.checked) next.add(item.group_link);
+                            else next.delete(item.group_link);
+                            return next;
+                          });
+                        }}
+                      />
+                      <span className="asset-gmt-target-info">
+                        <strong>{item.group_name || item.display_link || item.group_link}</strong>
+                        <small>{item.display_link || item.group_link} · {item.member_count || 0} 人 · {(item.candidate_account_ids || []).length} 候选账号</small>
+                      </span>
+                    </label>
+                  ))}
+                </div>
+                {targetTotalPages > 1 && (
+                  <div className="asset-gmt-pagination">
+                    <Button size="small" disabled={targetPage === 1} onClick={() => setTargetPage((p) => Math.max(1, p - 1))}>上一页</Button>
+                    <span>第 {targetPage} / {targetTotalPages} 页</span>
+                    <Button size="small" disabled={targetPage === targetTotalPages} onClick={() => setTargetPage((p) => Math.min(targetTotalPages, p + 1))}>下一页</Button>
                   </div>
-                  <div className="asset-gmt-preview-list">
-                    {preview.items.slice(0, 8).map((item) => (
-                      <div key={item.group_link} className="asset-gmt-target-row">
-                        <div>
-                          <strong>{item.group_name || item.display_link || item.group_link}</strong>
-                          <span>{item.display_link || item.group_link}</span>
-                        </div>
-                        <em>{item.member_count || 0} 人</em>
-                        <em>候选账号 {(item.candidate_account_ids || []).length}</em>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ) : (
-                <div className="asset-gmt-empty-preview">设置账号组和过滤条件后，点击“预览目标池”查看匹配群资产。</div>
-              )}
-            </SectionCard>
-
-            <SectionCard title="发送批次与重复" description="固定批量发送；成功发送才计入完成数量，同群重复受任务内间隔限制。">
-              <div className="asset-gmt-form-grid asset-gmt-form-grid-3">
-                <Field label="每批数量" hint="每个批次派发的发送动作数。"><Input type="number" min={0} value={String(draft.asset_group_message_config.batch_size)} onChange={(_, data) => updateAssetConfig({ batch_size: positiveInt(data.value, 10) })} /></Field>
-                <Field label="批次间隔" hint="单位：秒。"><Input type="number" min={0} value={String(draft.asset_group_message_config.batch_interval_seconds)} onChange={(_, data) => updateAssetConfig({ batch_interval_seconds: positiveInt(data.value, 60) })} /></Field>
-                <Field label="账号间隔" hint="单位：秒。"><Input type="number" min={0} value={String(draft.asset_group_message_config.account_interval_seconds)} onChange={(_, data) => updateAssetConfig({ account_interval_seconds: positiveInt(data.value, 60) })} /></Field>
-                <Field label="总成功目标" hint="结束条件为总成功数时使用。"><Input type="number" min={0} value={String(draft.asset_group_message_config.total_success_target)} onChange={(_, data) => updateAssetConfig({ total_success_target: positiveInt(data.value, 100) })} /></Field>
-                <Field label="每群发送次数" hint="默认 1 次，可设置为 N 次。"><Input type="number" min={0} disabled={draft.asset_group_message_config.unlimited_per_group} value={String(draft.asset_group_message_config.per_group_send_limit)} onChange={(_, data) => updateAssetConfig({ per_group_send_limit: positiveInt(data.value, 1) })} /></Field>
-                <Field label="同群重复间隔" hint="单位：秒。"><Input type="number" min={0} value={String(draft.asset_group_message_config.repeat_interval_seconds)} onChange={(_, data) => updateAssetConfig({ repeat_interval_seconds: positiveInt(data.value, 3600) })} /></Field>
-                <Field label="每账号发送上限" hint="0 表示不限。"><Input type="number" min={0} value={String(draft.asset_group_message_config.per_account_send_limit)} onChange={(_, data) => updateAssetConfig({ per_account_send_limit: positiveInt(data.value, 0) })} /></Field>
-                <Field label="结束条件" hint="默认按总成功发送数完成。"><Select value={draft.asset_group_message_config.end_condition} onChange={(_, data) => updateAssetConfig({ end_condition: data.value as "success_total" | "per_group_complete" })}><option value="success_total">总成功数</option><option value="per_group_complete">每群完成</option></Select></Field>
-                <Field label="循环目标策略" hint="循环任务每期刷新目标时使用。"><Select value={draft.asset_group_message_config.recurring_target_strategy} onChange={(_, data) => updateAssetConfig({ recurring_target_strategy: data.value as "repeat_interval" | "prefer_unseen" })}><option value="repeat_interval">按重复间隔</option><option value="prefer_unseen">优先未触达</option></Select></Field>
-                <div className="asset-gmt-field-full"><CheckboxRow label="每群无限重复" description="忽略每群发送次数上限，仅受总成功目标和重复间隔约束。" checked={draft.asset_group_message_config.unlimited_per_group} onChange={(checked) => updateAssetConfig({ unlimited_per_group: checked })} /></div>
-              </div>
-            </SectionCard>
-
-            <SectionCard title="计划与发送窗口" description="支持立即、定时和循环发送；活跃窗口用于限制每天可发送的时间段。">
-              <div className="asset-gmt-form-grid">
-                <Field label="发送模式"><Select value={draft.group_message_config.schedule_mode} onChange={(_, data) => updateGroupConfig({ schedule_mode: data.value as "immediate" | "scheduled" | "recurring" })}><option value="immediate">立即</option><option value="scheduled">定时</option><option value="recurring">循环</option></Select></Field>
-                <Field label="定时时间" hint="发送模式为定时时使用。"><Input type="datetime-local" value={draft.group_message_config.scheduled_at} onChange={(_, data) => updateGroupConfig({ scheduled_at: data.value })} /></Field>
-                <Field label="循环间隔" hint="单位：分钟。"><Input type="number" min={0} value={String(draft.group_message_config.recurring_minutes)} onChange={(_, data) => updateGroupConfig({ recurring_minutes: positiveInt(data.value, 60) })} /></Field>
-                <div className="asset-gmt-time-pair asset-gmt-field-full">
-                  <Field label="活跃开始"><Input type="time" value={draft.group_message_config.active_window_start} onChange={(_, data) => updateGroupConfig({ active_window_start: data.value })} /></Field>
-                  <Field label="活跃结束"><Input type="time" value={draft.group_message_config.active_window_end} onChange={(_, data) => updateGroupConfig({ active_window_end: data.value })} /></Field>
-                </div>
-              </div>
-            </SectionCard>
-
-            <SectionCard title="内容与私聊承接" description="复用群组信息任务的内容模板和 AI 生成能力，并可启用私聊回复监控。">
-              <div className="asset-gmt-form-grid">
-                <Field label="内容模式"><Select value={draft.group_message_config.template_mode} onChange={(_, data) => updateGroupConfig({ template_mode: data.value as "rotation" | "ai" })}><option value="rotation">模板轮换</option><option value="ai">AI 生成</option></Select></Field>
-                {draft.group_message_config.template_mode === "ai" ? (
-                  <Field label="AI 提示词" full hint="描述目标群体、语气、产品卖点和约束。"><Textarea rows={5} value={draft.group_message_config.ai_prompt} onChange={(_, data) => updateGroupConfig({ ai_prompt: data.value })} /></Field>
-                ) : (
-                  <Field label="消息模板" full hint="每行一条模板；发送时轮换使用。"><Textarea rows={7} value={templatesText} onChange={(_, data) => setTemplatesText(data.value)} /></Field>
                 )}
-                <div className="asset-gmt-field-full"><CheckboxRow label="启用私聊回复监控" description="记录群消息引发的私聊，并支持人工或 AI 接管。" checked={draft.group_message_config.enable_dm_reply} onChange={(checked) => updateGroupConfig({ enable_dm_reply: checked })} /></div>
-                <Field label="回复模式"><Select value={draft.group_message_config.dm_reply_mode} onChange={(_, data) => updateGroupConfig({ dm_reply_mode: data.value as "manual" | "ai" })}><option value="manual">人工</option><option value="ai">AI 接管</option></Select></Field>
-                <Field label="知识库"><Select value={String(draft.group_message_config.ai_knowledge_base_id || "")} onChange={(_, data) => updateGroupConfig({ ai_knowledge_base_id: data.value ? Number(data.value) : null })}><option value="">默认知识库</option>{knowledgeBases.map((kb) => <option key={kb.id} value={kb.id}>{kb.name}</option>)}</Select></Field>
               </div>
-            </SectionCard>
+            )}
+            <hr className="asset-gmt-divider" />
+
+            <SectionHeader title="发送策略" />
+            <h4 className="asset-gmt-subsection-title">批次调度</h4>
+            <div className="asset-gmt-form-grid asset-gmt-form-grid-compact">
+              <Field label="每批数量(个)">
+                <Input type="number" min={0} style={{ width: "90px" }} value={String(draft.asset_group_message_config.batch_size)} onChange={(_, data) => updateAssetConfig({ batch_size: positiveInt(data.value, 10) })} />
+              </Field>
+              <Field label="批次间隔(秒)">
+                <Input type="number" min={0} style={{ width: "90px" }} value={String(draft.asset_group_message_config.batch_interval_seconds)} onChange={(_, data) => updateAssetConfig({ batch_interval_seconds: positiveInt(data.value, 60) })} />
+              </Field>
+              <Field label="账号间隔(秒)">
+                <Input type="number" min={0} style={{ width: "90px" }} value={String(draft.asset_group_message_config.account_interval_seconds)} onChange={(_, data) => updateAssetConfig({ account_interval_seconds: positiveInt(data.value, 60) })} />
+              </Field>
+            </div>
+            <hr className="asset-gmt-divider-light" />
+            <h4 className="asset-gmt-subsection-title">重复策略</h4>
+            <div className="asset-gmt-form-grid asset-gmt-form-grid-compact">
+              <Field label="总成功目标">
+                <Input type="number" min={0} style={{ width: "90px" }} value={String(draft.asset_group_message_config.total_success_target)} onChange={(_, data) => updateAssetConfig({ total_success_target: positiveInt(data.value, 100) })} />
+              </Field>
+              <Field label="每群次数">
+                <Input type="number" min={0} style={{ width: "90px" }} disabled={draft.asset_group_message_config.unlimited_per_group} value={String(draft.asset_group_message_config.per_group_send_limit)} onChange={(_, data) => updateAssetConfig({ per_group_send_limit: positiveInt(data.value, 1) })} />
+              </Field>
+              <Field label="同群重复间隔(秒)">
+                <Input type="number" min={0} style={{ width: "120px" }} value={String(draft.asset_group_message_config.repeat_interval_seconds)} onChange={(_, data) => updateAssetConfig({ repeat_interval_seconds: positiveInt(data.value, 3600) })} />
+              </Field>
+              <Field label="每账号上限">
+                <Input type="number" min={0} style={{ width: "90px" }} value={String(draft.asset_group_message_config.per_account_send_limit)} onChange={(_, data) => updateAssetConfig({ per_account_send_limit: positiveInt(data.value, 0) })} />
+              </Field>
+              <Field label="结束条件">
+                <Select value={draft.asset_group_message_config.end_condition} onChange={(_, data) => updateAssetConfig({ end_condition: data.value as "success_total" | "per_group_complete" })}>
+                  <option value="success_total">总成功数</option>
+                  <option value="per_group_complete">每群完成</option>
+                </Select>
+              </Field>
+              <Field label="循环目标策略">
+                <Select value={draft.asset_group_message_config.recurring_target_strategy} onChange={(_, data) => updateAssetConfig({ recurring_target_strategy: data.value as "repeat_interval" | "prefer_unseen" })}>
+                  <option value="repeat_interval">按重复间隔</option>
+                  <option value="prefer_unseen">优先未触达</option>
+                </Select>
+              </Field>
+            </div>
+            <label className="asset-gmt-check-row">
+              <Checkbox aria-label="每群无限重复" checked={draft.asset_group_message_config.unlimited_per_group} onChange={(_, data) => updateAssetConfig({ unlimited_per_group: Boolean(data.checked) })} />
+              <span>
+                <strong>每群无限重复</strong>
+                <small>启用后不再使用每群发送次数，直到任务结束条件满足。</small>
+              </span>
+            </label>
+            <hr className="asset-gmt-divider-light" />
+            <h4 className="asset-gmt-subsection-title">计划窗口</h4>
+            <div className="asset-gmt-form-grid asset-gmt-form-grid-compact">
+              <Field label="发送模式">
+                <Select value={draft.group_message_config.schedule_mode} onChange={(_, data) => updateGroupConfig({ schedule_mode: data.value as "immediate" | "scheduled" | "recurring" })}>
+                  <option value="immediate">立即</option>
+                  <option value="scheduled">定时</option>
+                  <option value="recurring">循环</option>
+                </Select>
+              </Field>
+              {draft.group_message_config.schedule_mode === "scheduled" && (
+                <Field label="定时时间">
+                  <Input type="datetime-local" value={draft.group_message_config.scheduled_at} onChange={(_, data) => updateGroupConfig({ scheduled_at: data.value })} />
+                </Field>
+              )}
+              {draft.group_message_config.schedule_mode === "recurring" && (
+                <Field label="循环间隔(分钟)">
+                  <Input type="number" min={0} style={{ width: "120px" }} value={String(draft.group_message_config.recurring_minutes)} onChange={(_, data) => updateGroupConfig({ recurring_minutes: positiveInt(data.value, 60) })} />
+                </Field>
+              )}
+              <Field label="活跃开始">
+                <Input type="time" style={{ width: "120px" }} value={draft.group_message_config.active_window_start} onChange={(_, data) => updateGroupConfig({ active_window_start: data.value })} />
+              </Field>
+              <Field label="活跃结束">
+                <Input type="time" style={{ width: "120px" }} value={draft.group_message_config.active_window_end} onChange={(_, data) => updateGroupConfig({ active_window_end: data.value })} />
+              </Field>
+            </div>
+            <hr className="asset-gmt-divider" />
+
+            <SectionHeader title="内容设置" />
+            <div className="asset-gmt-form-grid">
+              <Field label="内容模式">
+                <Select value={draft.group_message_config.template_mode} onChange={(_, data) => updateGroupConfig({ template_mode: data.value as "rotation" | "ai" })}>
+                  <option value="rotation">模板轮换</option>
+                  <option value="ai">AI 生成</option>
+                </Select>
+              </Field>
+            </div>
+            {draft.group_message_config.template_mode === "ai" ? (
+              <div className="asset-gmt-content-area">
+                <Field label="AI 提示词" full>
+                  <Textarea rows={5} value={draft.group_message_config.ai_prompt} placeholder="描述目标群体、语气、产品卖点和约束" onChange={(_, data) => updateGroupConfig({ ai_prompt: data.value })} />
+                </Field>
+                {onPreviewAi && preview && preview.items.length > 0 && (
+                  <Button size="small" disabled={aiPreviewLoading} onClick={() => void previewAiMessages()}>
+                    {aiPreviewLoading ? "生成中..." : "AI 预览"}
+                  </Button>
+                )}
+              </div>
+            ) : (
+              <Field label="消息模板" full>
+                <Textarea rows={7} value={templatesText} placeholder="每行一条模板，发送时轮换使用" onChange={(_, data) => setTemplatesText(data.value)} />
+              </Field>
+            )}
+            <div className="asset-gmt-attachment-section">
+              <div className="asset-gmt-attachment-head">
+                <span>附件</span>
+                <span className="asset-gmt-attachment-actions">
+                  <button className="asset-gmt-link-button" type="button" onClick={() => fileInputRef.current?.click()}>选择</button>
+                  {selectedAttachment && <button className="asset-gmt-link-button asset-gmt-link-danger" type="button" onClick={clearAttachment}>清除</button>}
+                </span>
+              </div>
+              <div className="asset-gmt-attachment-box">
+                {selectedAttachment ? (
+                  <span className="asset-gmt-attachment-name">{selectedAttachment.name}</span>
+                ) : (
+                  <span className="asset-gmt-attachment-empty">未选择附件</span>
+                )}
+              </div>
+              <input ref={fileInputRef} accept="*/*" hidden onChange={(e) => handleAttachmentPick("file", e.target.files)} type="file" />
+            </div>
+            <hr className="asset-gmt-divider-light" />
+            <label className="asset-gmt-check-row">
+              <Checkbox aria-label="启用私聊回复监控" checked={draft.group_message_config.enable_dm_reply} onChange={(_, data) => updateGroupConfig({ enable_dm_reply: Boolean(data.checked) })} />
+              <span>
+                <strong>启用私聊回复监控</strong>
+                <small>记录群消息引发的私聊，并支持人工或 AI 接管。</small>
+              </span>
+            </label>
+            {draft.group_message_config.enable_dm_reply ? (
+              <div className="asset-gmt-dm-config">
+                <div className="asset-gmt-form-grid asset-gmt-form-grid-compact">
+                  <Field label="回复模式">
+                    <Select value={draft.group_message_config.dm_reply_mode} onChange={(_, data) => updateGroupConfig({ dm_reply_mode: data.value as "manual" | "ai" })}>
+                      <option value="manual">人工</option>
+                      <option value="ai">AI 接管</option>
+                    </Select>
+                  </Field>
+                  {draft.group_message_config.dm_reply_mode === "ai" && (
+                    <>
+                      <Field label="知识库来源">
+                        <Select value={draft.group_message_config.ai_knowledge_base_source} onChange={(_, data) => updateGroupConfig({ ai_knowledge_base_source: data.value })}>
+                          <option value="default">默认知识库</option>
+                          <option value="select">选择知识库</option>
+                          <option value="custom">自定义输入</option>
+                        </Select>
+                      </Field>
+                      {draft.group_message_config.ai_knowledge_base_source === "select" && (
+                        <Field label="知识库">
+                          <Select value={String(draft.group_message_config.ai_knowledge_base_id || "")} onChange={(_, data) => updateGroupConfig({ ai_knowledge_base_id: data.value ? Number(data.value) : null })}>
+                            <option value="">选择知识库</option>
+                            {knowledgeBases.map((kb) => <option key={kb.id} value={kb.id}>{kb.name}</option>)}
+                          </Select>
+                        </Field>
+                      )}
+                    </>
+                  )}
+                </div>
+                {draft.group_message_config.dm_reply_mode === "ai" && draft.group_message_config.ai_knowledge_base_source === "custom" && (
+                  <Field label="自定义知识库" full>
+                    <Textarea rows={4} value={draft.group_message_config.ai_knowledge_base} placeholder="输入自定义知识库内容" onChange={(_, data) => updateGroupConfig({ ai_knowledge_base: data.value })} />
+                  </Field>
+                )}
+              </div>
+            ) : null}
             {feedback && <div className="form-error">{feedback}</div>}
           </DialogContent>
           <DialogActions className="asset-gmt-dialog-actions">
@@ -386,6 +547,33 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
           </DialogActions>
         </DialogBody>
       </DialogSurface>
-    </Dialog>
+      </Dialog>
+      {aiPreviewOpen && (
+        <Dialog open={aiPreviewOpen} onOpenChange={(_, data) => { if (!data.open) setAiPreviewOpen(false); }}>
+          <DialogSurface>
+            <DialogBody>
+              <DialogTitle>AI 预览结果</DialogTitle>
+              <DialogContent>
+                {aiPreviewResults.length > 0 ? (
+                  <div className="asset-gmt-ai-preview-list">
+                    {aiPreviewResults.map((result, index) => (
+                      <div key={index} className="asset-gmt-ai-preview-item">
+                        <strong>样例 {index + 1}</strong>
+                        <p>{result}</p>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p>无预览结果</p>
+                )}
+              </DialogContent>
+              <DialogActions>
+                <Button onClick={() => setAiPreviewOpen(false)}>关闭</Button>
+              </DialogActions>
+            </DialogBody>
+          </DialogSurface>
+        </Dialog>
+      )}
+    </>
   );
 }
