@@ -375,79 +375,87 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
             <hr className="asset-gmt-divider" />
 
             <SectionHeader title="发送策略" />
-            <h4 className="asset-gmt-subsection-title">批次调度</h4>
-            <div className="asset-gmt-form-grid asset-gmt-form-grid-compact">
-              <Field label="每批数量(个)">
-                <Input type="number" min={0} style={{ width: "90px" }} value={String(draft.asset_group_message_config.batch_size)} onChange={(_, data) => updateAssetConfig({ batch_size: positiveInt(data.value, 10) })} />
-              </Field>
-              <Field label="批次间隔(秒)">
-                <Input type="number" min={0} style={{ width: "90px" }} value={String(draft.asset_group_message_config.batch_interval_seconds)} onChange={(_, data) => updateAssetConfig({ batch_interval_seconds: positiveInt(data.value, 60) })} />
-              </Field>
-              <Field label="账号间隔(秒)">
-                <Input type="number" min={0} style={{ width: "90px" }} value={String(draft.asset_group_message_config.account_interval_seconds)} onChange={(_, data) => updateAssetConfig({ account_interval_seconds: positiveInt(data.value, 60) })} />
-              </Field>
-            </div>
-            <hr className="asset-gmt-divider-light" />
-            <h4 className="asset-gmt-subsection-title">重复策略</h4>
-            <div className="asset-gmt-form-grid asset-gmt-form-grid-compact">
-              <Field label="总成功目标">
-                <Input type="number" min={0} style={{ width: "90px" }} value={String(draft.asset_group_message_config.total_success_target)} onChange={(_, data) => updateAssetConfig({ total_success_target: positiveInt(data.value, 100) })} />
-              </Field>
-              <Field label="每群次数">
-                <Input type="number" min={0} style={{ width: "90px" }} disabled={draft.asset_group_message_config.unlimited_per_group} value={String(draft.asset_group_message_config.per_group_send_limit)} onChange={(_, data) => updateAssetConfig({ per_group_send_limit: positiveInt(data.value, 1) })} />
-              </Field>
-              <Field label="同群重复间隔(秒)">
-                <Input type="number" min={0} style={{ width: "120px" }} value={String(draft.asset_group_message_config.repeat_interval_seconds)} onChange={(_, data) => updateAssetConfig({ repeat_interval_seconds: positiveInt(data.value, 3600) })} />
-              </Field>
-              <Field label="每账号上限">
-                <Input type="number" min={0} style={{ width: "90px" }} value={String(draft.asset_group_message_config.per_account_send_limit)} onChange={(_, data) => updateAssetConfig({ per_account_send_limit: positiveInt(data.value, 0) })} />
-              </Field>
-              <Field label="结束条件">
-                <Select value={draft.asset_group_message_config.end_condition} onChange={(_, data) => updateAssetConfig({ end_condition: data.value as "success_total" | "per_group_complete" })}>
-                  <option value="success_total">总成功数</option>
-                  <option value="per_group_complete">每群完成</option>
-                </Select>
-              </Field>
-              <Field label="循环目标策略">
-                <Select value={draft.asset_group_message_config.recurring_target_strategy} onChange={(_, data) => updateAssetConfig({ recurring_target_strategy: data.value as "repeat_interval" | "prefer_unseen" })}>
-                  <option value="repeat_interval">按重复间隔</option>
-                  <option value="prefer_unseen">优先未触达</option>
-                </Select>
-              </Field>
-            </div>
-            <label className="asset-gmt-check-row">
-              <Checkbox aria-label="每群无限重复" checked={draft.asset_group_message_config.unlimited_per_group} onChange={(_, data) => updateAssetConfig({ unlimited_per_group: Boolean(data.checked) })} />
-              <span>
-                <strong>每群无限重复</strong>
-                <small>启用后不再使用每群发送次数，直到任务结束条件满足。</small>
-              </span>
-            </label>
-            <hr className="asset-gmt-divider-light" />
-            <h4 className="asset-gmt-subsection-title">计划窗口</h4>
-            <div className="asset-gmt-form-grid asset-gmt-form-grid-compact">
-              <Field label="发送模式">
-                <Select value={draft.group_message_config.schedule_mode} onChange={(_, data) => updateGroupConfig({ schedule_mode: data.value as "immediate" | "scheduled" | "recurring" })}>
-                  <option value="immediate">立即</option>
-                  <option value="scheduled">定时</option>
-                  <option value="recurring">循环</option>
-                </Select>
-              </Field>
-              {draft.group_message_config.schedule_mode === "scheduled" && (
-                <Field label="定时时间">
-                  <Input type="datetime-local" value={draft.group_message_config.scheduled_at} onChange={(_, data) => updateGroupConfig({ scheduled_at: data.value })} />
-                </Field>
-              )}
-              {draft.group_message_config.schedule_mode === "recurring" && (
-                <Field label="循环间隔(分钟)">
-                  <Input type="number" min={0} style={{ width: "120px" }} value={String(draft.group_message_config.recurring_minutes)} onChange={(_, data) => updateGroupConfig({ recurring_minutes: positiveInt(data.value, 60) })} />
-                </Field>
-              )}
-              <Field label="活跃开始">
-                <Input type="time" style={{ width: "120px" }} value={draft.group_message_config.active_window_start} onChange={(_, data) => updateGroupConfig({ active_window_start: data.value })} />
-              </Field>
-              <Field label="活跃结束">
-                <Input type="time" style={{ width: "120px" }} value={draft.group_message_config.active_window_end} onChange={(_, data) => updateGroupConfig({ active_window_end: data.value })} />
-              </Field>
+            <div className="asset-gmt-strategy-panel-grid">
+              <section className="asset-gmt-strategy-panel">
+                <h4>批次调度</h4>
+                <div className="asset-gmt-strategy-field-list">
+                  <Field label="每批数量(个)">
+                    <Input className="asset-gmt-control-number" type="number" min={0} value={String(draft.asset_group_message_config.batch_size)} onChange={(_, data) => updateAssetConfig({ batch_size: positiveInt(data.value, 10) })} />
+                  </Field>
+                  <Field label="批次间隔(秒)">
+                    <Input className="asset-gmt-control-number" type="number" min={0} value={String(draft.asset_group_message_config.batch_interval_seconds)} onChange={(_, data) => updateAssetConfig({ batch_interval_seconds: positiveInt(data.value, 60) })} />
+                  </Field>
+                  <Field label="账号间隔(秒)">
+                    <Input className="asset-gmt-control-number" type="number" min={0} value={String(draft.asset_group_message_config.account_interval_seconds)} onChange={(_, data) => updateAssetConfig({ account_interval_seconds: positiveInt(data.value, 60) })} />
+                  </Field>
+                </div>
+              </section>
+
+              <section className="asset-gmt-strategy-panel asset-gmt-strategy-panel-repeat">
+                <h4>重复策略</h4>
+                <div className="asset-gmt-strategy-field-list asset-gmt-strategy-field-list-repeat">
+                  <Field label="总成功目标">
+                    <Input className="asset-gmt-control-number" type="number" min={0} value={String(draft.asset_group_message_config.total_success_target)} onChange={(_, data) => updateAssetConfig({ total_success_target: positiveInt(data.value, 100) })} />
+                  </Field>
+                  <Field label="每群次数">
+                    <Input className="asset-gmt-control-number" type="number" min={0} disabled={draft.asset_group_message_config.unlimited_per_group} value={String(draft.asset_group_message_config.per_group_send_limit)} onChange={(_, data) => updateAssetConfig({ per_group_send_limit: positiveInt(data.value, 1) })} />
+                  </Field>
+                  <Field label="同群重复间隔(秒)">
+                    <Input className="asset-gmt-control-number-wide" type="number" min={0} value={String(draft.asset_group_message_config.repeat_interval_seconds)} onChange={(_, data) => updateAssetConfig({ repeat_interval_seconds: positiveInt(data.value, 3600) })} />
+                  </Field>
+                  <Field label="每账号上限">
+                    <Input className="asset-gmt-control-number" type="number" min={0} value={String(draft.asset_group_message_config.per_account_send_limit)} onChange={(_, data) => updateAssetConfig({ per_account_send_limit: positiveInt(data.value, 0) })} />
+                  </Field>
+                  <Field label="结束条件">
+                    <Select className="asset-gmt-control-select" value={draft.asset_group_message_config.end_condition} onChange={(_, data) => updateAssetConfig({ end_condition: data.value as "success_total" | "per_group_complete" })}>
+                      <option value="success_total">总成功数</option>
+                      <option value="per_group_complete">每群完成</option>
+                    </Select>
+                  </Field>
+                  <Field label="循环目标策略">
+                    <Select className="asset-gmt-control-select-wide" value={draft.asset_group_message_config.recurring_target_strategy} onChange={(_, data) => updateAssetConfig({ recurring_target_strategy: data.value as "repeat_interval" | "prefer_unseen" })}>
+                      <option value="repeat_interval">按重复间隔</option>
+                      <option value="prefer_unseen">优先未触达</option>
+                    </Select>
+                  </Field>
+                </div>
+                <label className="asset-gmt-strategy-toggle-row">
+                  <Checkbox aria-label="每群无限重复" checked={draft.asset_group_message_config.unlimited_per_group} onChange={(_, data) => updateAssetConfig({ unlimited_per_group: Boolean(data.checked) })} />
+                  <span>
+                    <strong>每群无限重复</strong>
+                    <small>启用后不再使用每群发送次数，直到任务结束条件满足。</small>
+                  </span>
+                </label>
+              </section>
+
+              <section className="asset-gmt-strategy-panel">
+                <h4>计划窗口</h4>
+                <div className="asset-gmt-strategy-field-list">
+                  <Field label="发送模式">
+                    <Select className="asset-gmt-control-select" value={draft.group_message_config.schedule_mode} onChange={(_, data) => updateGroupConfig({ schedule_mode: data.value as "immediate" | "scheduled" | "recurring" })}>
+                      <option value="immediate">立即</option>
+                      <option value="scheduled">定时</option>
+                      <option value="recurring">循环</option>
+                    </Select>
+                  </Field>
+                  {draft.group_message_config.schedule_mode === "scheduled" && (
+                    <Field label="定时时间">
+                      <Input className="asset-gmt-control-datetime" type="datetime-local" value={draft.group_message_config.scheduled_at} onChange={(_, data) => updateGroupConfig({ scheduled_at: data.value })} />
+                    </Field>
+                  )}
+                  {draft.group_message_config.schedule_mode === "recurring" && (
+                    <Field label="循环间隔(分钟)">
+                      <Input className="asset-gmt-control-number-wide" type="number" min={0} value={String(draft.group_message_config.recurring_minutes)} onChange={(_, data) => updateGroupConfig({ recurring_minutes: positiveInt(data.value, 60) })} />
+                    </Field>
+                  )}
+                  <Field label="活跃开始">
+                    <Input className="asset-gmt-control-time" type="time" value={draft.group_message_config.active_window_start} onChange={(_, data) => updateGroupConfig({ active_window_start: data.value })} />
+                  </Field>
+                  <Field label="活跃结束">
+                    <Input className="asset-gmt-control-time" type="time" value={draft.group_message_config.active_window_end} onChange={(_, data) => updateGroupConfig({ active_window_end: data.value })} />
+                  </Field>
+                </div>
+              </section>
             </div>
             <hr className="asset-gmt-divider" />
 
