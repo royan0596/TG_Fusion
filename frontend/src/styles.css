@@ -654,6 +654,10 @@
   padding: 2px 6px 12px 2px;
 }
 
+.asset-gmt-tab-list {
+  margin-bottom: 2px;
+}
+
 .asset-gmt-section-card {
   display: grid;
   gap: 14px;

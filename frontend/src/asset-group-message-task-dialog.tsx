@@ -12,6 +12,8 @@ import {
   Input,
   Option,
   Select,
+  Tab,
+  TabList,
   Textarea,
 } from "@fluentui/react-components";
 import { Toolbar, ToolbarButton } from "@fluentui/react-toolbar";
@@ -24,6 +26,7 @@ type PreviewTarget = { group_link: string; display_link?: string; group_name?: s
 type AttachmentKind = "file" | "image";
 type Attachment = { kind: AttachmentKind; name: string; url?: string };
 type Translate = (key: string, params?: Record<string, string | number>) => string;
+type AssetDialogTab = "config" | "records";
 type AssetRecordFilter = "all" | "success" | "failed" | "skipped" | "pending";
 
 const TARGET_PAGE_SIZE = 25;
@@ -238,6 +241,7 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
   const [aiPreviewLoading, setAiPreviewLoading] = useState(false);
   const [aiPreviewError, setAiPreviewError] = useState("");
   const [aiPreviewPrompt, setAiPreviewPrompt] = useState("");
+  const [activeTab, setActiveTab] = useState<AssetDialogTab>("config");
   const [recordFilter, setRecordFilter] = useState<AssetRecordFilter>("all");
   const [recordPage, setRecordPage] = useState(1);
   const [feedback, setFeedback] = useState("");
@@ -266,10 +270,17 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     setAiPreviewResults([]);
     setAiPreviewError("");
     setAiPreviewPrompt("");
+    setActiveTab("config");
     setRecordFilter("all");
     setRecordPage(1);
     setFeedback("");
   }, [open, editingTask]);
+
+  useEffect(() => {
+    if (!editingTask?.id && activeTab === "records") {
+      setActiveTab("config");
+    }
+  }, [activeTab, editingTask?.id]);
 
   const selectedGroupNames = useMemo(() => {
     const selected = new Set(draft.account_group_ids);
@@ -442,6 +453,17 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
           <DialogBody className="asset-gmt-dialog-body">
             <DialogTitle>{editingTask?.id ? "编辑批量群组信息任务" : "新建批量群组信息任务"}</DialogTitle>
             <DialogContent className="asset-gmt-dialog-content">
+              <TabList
+                aria-label="批量群组信息任务编辑区域"
+                className="group-message-tab-list asset-gmt-tab-list"
+                selectedValue={activeTab}
+                onTabSelect={(_, data) => setActiveTab(data.value as AssetDialogTab)}
+              >
+                <Tab value="config">任务配置</Tab>
+                {isEditing && <Tab value="records">执行记录({records.length})</Tab>}
+              </TabList>
+              {activeTab === "config" && (
+                <>
             <SectionHeader title="基本信息" />
             <div className="asset-gmt-form-grid">
               <Field label="任务名称">
@@ -715,9 +737,9 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
                 </div>
               ) : null}
             </div>
-            {isEditing && (
-              <>
-                <hr className="asset-gmt-divider" />
+                </>
+              )}
+            {isEditing && activeTab === "records" && (
                 <section className="asset-gmt-records-panel" aria-label="发送记录">
                   <div className="asset-gmt-records-head">
                     <div>
@@ -795,7 +817,6 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
                     </div>
                   </div>
                 </section>
-              </>
             )}
             {feedback && <div className="form-error">{feedback}</div>}
           </DialogContent>
