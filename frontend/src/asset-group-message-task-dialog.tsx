@@ -16,6 +16,7 @@ import {
 } from "@fluentui/react-components";
 import { Toolbar, ToolbarButton } from "@fluentui/react-toolbar";
 import { useI18n } from "./i18n";
+import { localizeGroupMessageRecordReason, type GroupMessageRecord } from "./group-message-task-dialog";
 
 type AccountGroup = { id: number; name: string };
 type KnowledgeBase = { id: number; name: string; is_default?: boolean | number };
@@ -23,8 +24,10 @@ type PreviewTarget = { group_link: string; display_link?: string; group_name?: s
 type AttachmentKind = "file" | "image";
 type Attachment = { kind: AttachmentKind; name: string; url?: string };
 type Translate = (key: string, params?: Record<string, string | number>) => string;
+type AssetRecordFilter = "all" | "success" | "failed" | "skipped" | "pending";
 
 const TARGET_PAGE_SIZE = 25;
+const RECORD_PAGE_SIZE = 8;
 
 export type AssetGroupMessageTaskPayload = {
   id?: number;
@@ -75,6 +78,7 @@ type Props = {
   accountGroups: AccountGroup[];
   knowledgeBases: KnowledgeBase[];
   editingTask?: Partial<AssetGroupMessageTaskPayload> | null;
+  records?: GroupMessageRecord[];
   saving?: boolean;
   starting?: boolean;
   statusChanging?: boolean;
@@ -170,6 +174,30 @@ function translateTargetAvailability(value: string | undefined, t: Translate): s
   return map[normalized] || t("tgResources.availabilityUnknown");
 }
 
+function normalizeAssetRecordStatus(status: string | undefined): Exclude<AssetRecordFilter, "all"> {
+  const normalized = (status || "").toLowerCase();
+  if (normalized === "sent" || normalized === "success") return "success";
+  if (normalized === "skipped" || normalized === "skip") return "skipped";
+  if (normalized === "failed" || normalized === "fail" || normalized === "error") return "failed";
+  return "pending";
+}
+
+function assetRecordStatusLabel(status: Exclude<AssetRecordFilter, "all">, t: Translate) {
+  if (status === "success") return t("groupMessageDialog.recordSuccess");
+  if (status === "failed") return t("groupMessageDialog.recordFailed");
+  if (status === "skipped") return t("groupMessageDialog.recordSkipped");
+  return t("groupMessageDialog.recordPending");
+}
+
+function publicTelegramMessageUrl(groupLink: string | undefined, messageId: string | undefined) {
+  const id = String(messageId || "").trim();
+  if (!id) return null;
+  const link = String(groupLink || "").trim();
+  const match = link.match(/^(?:https?:\/\/)?(?:www\.)?(?:t\.me|telegram\.me)\/([A-Za-z0-9_]{5,32})(?:[/?#].*)?$/i);
+  if (!match) return null;
+  return `https://t.me/${match[1]}/${encodeURIComponent(id)}`;
+}
+
 function hasChatId(value: PreviewTarget["tg_chat_id"]): boolean {
   return value !== undefined && value !== null && String(value).trim() !== "";
 }
@@ -195,8 +223,8 @@ function Field({ label, hint, full, children }: { label: string; hint?: string; 
 
 
 
-export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, knowledgeBases, editingTask, saving, starting, statusChanging, onClose, onSave, onPreviewAi }: Props) {
-  const { t } = useI18n();
+export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, knowledgeBases, editingTask, records = [], saving, starting, statusChanging, onClose, onSave, onPreviewAi }: Props) {
+  const { language, t } = useI18n();
   const [draft, setDraft] = useState<AssetGroupMessageTaskPayload>(DEFAULT_PAYLOAD);
   const [templatesText, setTemplatesText] = useState(DEFAULT_PAYLOAD.group_message_config.templates.join("\n"));
   const [tagText, setTagText] = useState("");
@@ -210,6 +238,8 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
   const [aiPreviewLoading, setAiPreviewLoading] = useState(false);
   const [aiPreviewError, setAiPreviewError] = useState("");
   const [aiPreviewPrompt, setAiPreviewPrompt] = useState("");
+  const [recordFilter, setRecordFilter] = useState<AssetRecordFilter>("all");
+  const [recordPage, setRecordPage] = useState(1);
   const [feedback, setFeedback] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -236,6 +266,8 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     setAiPreviewResults([]);
     setAiPreviewError("");
     setAiPreviewPrompt("");
+    setRecordFilter("all");
+    setRecordPage(1);
     setFeedback("");
   }, [open, editingTask]);
 
@@ -347,6 +379,39 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     if (!preview) return 0;
     return Math.ceil(preview.items.length / TARGET_PAGE_SIZE);
   }, [preview]);
+
+  const recordSummary = useMemo(() => {
+    const summary = { total: records.length, success: 0, failed: 0, skipped: 0, pending: 0 };
+    records.forEach((record) => {
+      summary[normalizeAssetRecordStatus(record.status)] += 1;
+    });
+    return summary;
+  }, [records]);
+
+  const filteredRecords = useMemo(() => {
+    if (recordFilter === "all") return records;
+    return records.filter((record) => normalizeAssetRecordStatus(record.status) === recordFilter);
+  }, [records, recordFilter]);
+
+  const recordTotalPages = Math.max(1, Math.ceil(filteredRecords.length / RECORD_PAGE_SIZE));
+  const currentRecordPage = Math.min(recordPage, recordTotalPages);
+  const paginatedRecords = useMemo(() => {
+    const start = (currentRecordPage - 1) * RECORD_PAGE_SIZE;
+    return filteredRecords.slice(start, start + RECORD_PAGE_SIZE);
+  }, [filteredRecords, currentRecordPage]);
+  const recordRange = filteredRecords.length === 0
+    ? { start: 0, end: 0 }
+    : {
+        start: (currentRecordPage - 1) * RECORD_PAGE_SIZE + 1,
+        end: Math.min(currentRecordPage * RECORD_PAGE_SIZE, filteredRecords.length),
+      };
+  const progressPercent = recordSummary.total > 0
+    ? Math.round(((recordSummary.success + recordSummary.failed + recordSummary.skipped) / recordSummary.total) * 100)
+    : 0;
+
+  useEffect(() => {
+    setRecordPage(1);
+  }, [recordFilter, records.length]);
 
   async function previewTargets() {
     setPreviewLoading(true);
@@ -650,6 +715,88 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
                 </div>
               ) : null}
             </div>
+            {isEditing && (
+              <>
+                <hr className="asset-gmt-divider" />
+                <section className="asset-gmt-records-panel" aria-label="发送记录">
+                  <div className="asset-gmt-records-head">
+                    <div>
+                      <h3>发送记录</h3>
+                      <p>查看当前批量群组信息任务的发送进度、结果和失败原因。</p>
+                    </div>
+                    <Select
+                      aria-label="发送记录状态筛选"
+                      className="asset-gmt-record-filter"
+                      value={recordFilter}
+                      onChange={(_, data) => setRecordFilter(data.value as AssetRecordFilter)}
+                    >
+                      <option value="all">全部</option>
+                      <option value="success">成功</option>
+                      <option value="failed">失败</option>
+                      <option value="skipped">跳过</option>
+                      <option value="pending">待发送/发送中</option>
+                    </Select>
+                  </div>
+                  <div className="asset-gmt-record-progress">
+                    <div className="asset-gmt-record-progress-top">
+                      <strong>{progressPercent}%</strong>
+                      <span>已处理 {recordSummary.success + recordSummary.failed + recordSummary.skipped} / {recordSummary.total}</span>
+                    </div>
+                    <div className="asset-gmt-record-progress-track" aria-label={`发送记录进度 ${progressPercent}%`} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progressPercent}>
+                      <span style={{ width: `${progressPercent}%` }} />
+                    </div>
+                  </div>
+                  <div className="asset-gmt-record-stats">
+                    <span><strong>{recordSummary.total}</strong>总计</span>
+                    <span className="asset-gmt-record-stat-success"><strong>{recordSummary.success}</strong>成功</span>
+                    <span className="asset-gmt-record-stat-failed"><strong>{recordSummary.failed}</strong>失败</span>
+                    <span className="asset-gmt-record-stat-skipped"><strong>{recordSummary.skipped}</strong>跳过</span>
+                    <span><strong>{recordSummary.pending}</strong>待发送/发送中</span>
+                  </div>
+                  <div className="asset-gmt-record-table" role="table" aria-label="发送记录列表">
+                    <div className="asset-gmt-record-row asset-gmt-record-header" role="row">
+                      <span>群组</span>
+                      <span>账号</span>
+                      <span>发送内容</span>
+                      <span>状态</span>
+                      <span>消息/原因</span>
+                      <span>时间</span>
+                    </div>
+                    {paginatedRecords.length === 0 ? (
+                      <div className="asset-gmt-record-empty">任务开始发送后，发送记录会显示在这里。</div>
+                    ) : (
+                      paginatedRecords.map((record) => {
+                        const status = normalizeAssetRecordStatus(record.status);
+                        const reason = status === "success" ? "" : record.reason || record.error_message || "";
+                        const localizedReason = reason ? localizeGroupMessageRecordReason(reason, language, t) : "";
+                        const messageUrl = publicTelegramMessageUrl(record.group_link, record.tg_message_id);
+                        const recordResult = localizedReason || (messageUrl ? <a href={messageUrl} rel="noreferrer" target="_blank">消息 {record.tg_message_id}</a> : record.tg_message_id || "-");
+                        const recordResultTitle = localizedReason || record.tg_message_id || "";
+                        return (
+                          <div className="asset-gmt-record-row" key={record.id} role="row">
+                            <span className="asset-gmt-record-main" title={record.group_name || record.group_link || ""}>{record.group_name || record.group_link || "-"}</span>
+                            <span className="asset-gmt-record-muted" title={record.account_phone || ""}>{record.account_phone || "-"}</span>
+                            <span className="asset-gmt-record-content" title={record.message_text || ""}>{record.message_text || "-"}</span>
+                            <span><span className={`asset-gmt-record-status asset-gmt-record-status-${status}`}>{assetRecordStatusLabel(status, t)}</span></span>
+                            <span className="asset-gmt-record-result" title={recordResultTitle}>
+                              {recordResult}
+                            </span>
+                            <span className="asset-gmt-record-muted" title={record.time || ""}>{record.time || "-"}</span>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                  <div className="asset-gmt-pagination">
+                    <span>显示 {recordRange.start}-{recordRange.end} / {filteredRecords.length} 条记录 · 第 {filteredRecords.length === 0 ? 0 : currentRecordPage} / {filteredRecords.length === 0 ? 0 : recordTotalPages} 页</span>
+                    <div className="asset-gmt-pagination-actions">
+                      <Button size="small" disabled={currentRecordPage <= 1 || filteredRecords.length === 0} onClick={() => setRecordPage((p) => Math.max(1, p - 1))}>上一页</Button>
+                      <Button size="small" disabled={currentRecordPage >= recordTotalPages || filteredRecords.length === 0} onClick={() => setRecordPage((p) => Math.min(recordTotalPages, p + 1))}>下一页</Button>
+                    </div>
+                  </div>
+                </section>
+              </>
+            )}
             {feedback && <div className="form-error">{feedback}</div>}
           </DialogContent>
           <DialogActions className="asset-gmt-dialog-actions">

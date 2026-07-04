@@ -1085,6 +1085,9 @@ export function App() {
   const [groupMessageRecords, setGroupMessageRecords] = useState<
     GroupMessageRecord[]
   >([]);
+  const [assetGroupMessageRecords, setAssetGroupMessageRecords] = useState<
+    GroupMessageRecord[]
+  >([]);
   const [bulkInviteTaskSaving, setBulkInviteTaskSaving] = useState(false);
   const [bulkInviteTaskStarting, setBulkInviteTaskStarting] = useState(false);
   const [bulkInviteTaskStatusChanging, setBulkInviteTaskStatusChanging] =
@@ -1648,6 +1651,8 @@ export function App() {
     setForwardRecords(forwards.items);
     if (editingGroupMessageTask?.id)
       await loadGroupMessageRecords(editingGroupMessageTask.id);
+    if (editingAssetGroupMessageTask?.id)
+      await loadAssetGroupMessageRecords(editingAssetGroupMessageTask.id);
   }
 
   async function loadGroupMessageRecords(taskId: number) {
@@ -1655,6 +1660,13 @@ export function App() {
       `/api/tasks/${taskId}/group-message-records`,
     );
     setGroupMessageRecords(data.items);
+  }
+
+  async function loadAssetGroupMessageRecords(taskId: number) {
+    const data = await loadJson<{ items: GroupMessageRecord[] }>(
+      `/api/tasks/${taskId}/group-message-records`,
+    );
+    setAssetGroupMessageRecords(data.items);
   }
 
   async function ensureTaskDependenciesLoaded() {
@@ -1679,6 +1691,7 @@ export function App() {
 
   async function openNewAssetGroupMessageTask() {
     setEditingAssetGroupMessageTask(null);
+    setAssetGroupMessageRecords([]);
     setAssetGroupMessageTaskDialogOpen(true);
     await ensureTaskDependenciesLoaded();
   }
@@ -1712,11 +1725,13 @@ export function App() {
 
   async function openAssetGroupMessageTaskEditor(task: TaskRow) {
     setEditingAssetGroupMessageTask(task);
+    setAssetGroupMessageRecords([]);
     setAssetGroupMessageTaskDialogOpen(true);
     try {
       const [detail] = await Promise.all([
         loadJson<Record<string, unknown>>(`/api/tasks/asset-group-message/${task.id}`),
         ensureTaskDependenciesLoaded(),
+        loadAssetGroupMessageRecords(task.id).catch(() => setAssetGroupMessageRecords([])),
       ]);
       setEditingAssetGroupMessageTask({ ...task, ...(detail as Record<string, unknown>) } as TaskRow);
     } catch {
@@ -2112,8 +2127,10 @@ export function App() {
       }
       setAssetGroupMessageTaskDialogOpen(false);
       setEditingAssetGroupMessageTask(null);
+      setAssetGroupMessageRecords([]);
       setFeedback({ tone: "success", text: nextStatus === "running" ? "批量群组信息任务已启动" : "批量群组信息任务已保存" });
       await refreshTasks();
+      setAssetGroupMessageRecords([]);
       return { ok: true, id: savedTaskId };
     } catch (exc) {
       setFeedback({ tone: "error", text: formatApiFeedbackText(exc, "批量群组信息任务保存失败") });
@@ -5345,6 +5362,7 @@ export function App() {
         accountGroups={accountGroups}
         editingTask={editingAssetGroupMessageTask as Partial<AssetGroupMessageTaskPayload> | null}
         knowledgeBases={knowledgeBases}
+        records={assetGroupMessageRecords}
         saving={assetGroupMessageTaskSaving}
         starting={assetGroupMessageTaskStarting}
         statusChanging={assetGroupMessageTaskStatusChanging}
@@ -5353,6 +5371,7 @@ export function App() {
           if (!assetGroupMessageTaskSaving && !assetGroupMessageTaskStatusChanging) {
             setAssetGroupMessageTaskDialogOpen(false);
             setEditingAssetGroupMessageTask(null);
+            setAssetGroupMessageRecords([]);
           }
         }}
         onPreviewAi={previewGroupMessageAi}
