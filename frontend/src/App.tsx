@@ -5355,6 +5355,7 @@ export function App() {
             setEditingAssetGroupMessageTask(null);
           }
         }}
+        onPreviewAi={previewGroupMessageAi}
         onSave={saveAssetGroupMessageTask}
         onSetStatus={setAssetGroupMessageTaskStatusFromDialog}
       />

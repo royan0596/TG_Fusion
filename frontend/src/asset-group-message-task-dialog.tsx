@@ -59,6 +59,7 @@ export type AssetGroupMessageTaskPayload = {
     recurring_minutes: number;
     active_window_start: string;
     active_window_end: string;
+    enable_group_profile: boolean;
     enable_dm_reply: boolean;
     dm_reply_mode: "manual" | "ai";
     ai_knowledge_base_source: string;
@@ -114,6 +115,7 @@ const DEFAULT_PAYLOAD: AssetGroupMessageTaskPayload = {
     recurring_minutes: 60,
     active_window_start: "09:00",
     active_window_end: "22:00",
+    enable_group_profile: false,
     enable_dm_reply: false,
     dm_reply_mode: "manual",
     ai_knowledge_base_source: "default",
@@ -220,6 +222,7 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
       assetConfig.per_group_send_limit = 0;
     }
     const groupConfig = { ...DEFAULT_PAYLOAD.group_message_config, ...(editingTask?.group_message_config || {}) };
+    groupConfig.enable_group_profile = Boolean(groupConfig.enable_group_profile);
     setDraft({ ...DEFAULT_PAYLOAD, ...editingTask, account_group_ids: accountGroupIds, asset_group_message_config: assetConfig, group_message_config: groupConfig } as AssetGroupMessageTaskPayload);
     setTemplatesText(templateText(groupConfig.templates));
     setTagText(assetConfig.tag_ids.join(","));
@@ -533,9 +536,15 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
                     AI生成
                   </ToolbarButton>
                   {draft.group_message_config.template_mode === "ai" && onPreviewAi && (
-                    <ToolbarButton disabled={aiPreviewLoading || !preview || preview.items.length === 0} onClick={() => void previewAiMessages()}>
+                    <ToolbarButton disabled={aiPreviewLoading || !draft.group_message_config.ai_prompt.trim()} onClick={() => void previewAiMessages()}>
                       {aiPreviewLoading ? "生成中..." : "AI 预览"}
                     </ToolbarButton>
+                  )}
+                  {draft.group_message_config.template_mode === "ai" && (
+                    <label className="asset-gmt-toolbar-check" title="发送前读取群画像，辅助 AI 生成更贴合目标群的文案。">
+                      <Checkbox aria-label="启用群画像判断" checked={draft.group_message_config.enable_group_profile} onChange={(_, data) => updateGroupConfig({ enable_group_profile: Boolean(data.checked) })} />
+                      <span>启用群画像判断</span>
+                    </label>
                   )}
                 </Toolbar>
               </div>
