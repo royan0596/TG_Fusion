@@ -130,7 +130,7 @@ function normalizeTargetForSave(target: TargetRow): TargetRow {
   return next;
 }
 
-export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroups, editingTask, saving, starting, statusChanging, onClose, onSave, onSetStatus }: Props) {
+export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroups, editingTask, saving, starting, statusChanging, onClose, onSave }: Props) {
   const [drawerOpen, setDrawerOpen] = useState<DrawerKind>(null);
   const [draft, setDraft] = useState<BulkJoinGroupsTaskPayload>({ ...DEFAULT_PAYLOAD });
   const [importText, setImportText] = useState("");
@@ -360,15 +360,6 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
     }, nextStatus);
   };
 
-  const handleToggleStatus = async () => {
-    if (editingTask?.id && draft.status === "running" && onSetStatus) {
-      await onSetStatus(editingTask.id, "stopped");
-      updateDraft({ status: "stopped" });
-      return;
-    }
-    await handleSave("running");
-  };
-
   const busy = saving || starting || statusChanging;
   return (
     <>
@@ -433,9 +424,9 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
               </div>
             </DialogContent>
             <DialogActions>
-              <Button onClick={onClose} disabled={busy}>关闭</Button>
+              <Button onClick={onClose} disabled={busy}>取消</Button>
               <Button onClick={() => void handleSave("draft")} disabled={busy}>{draft.id ? "保存" : "保存草稿"}</Button>
-              <Button appearance="primary" onClick={() => void handleToggleStatus()} disabled={busy}>{draft.status === "running" ? "停止" : "启动"}</Button>
+              <Button appearance="primary" onClick={() => void handleSave("running")} disabled={busy}>保存并启动</Button>
             </DialogActions>
           </DialogBody>
         </DialogSurface>

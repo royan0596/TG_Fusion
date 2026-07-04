@@ -195,7 +195,7 @@ function Field({ label, hint, full, children }: { label: string; hint?: string; 
 
 
 
-export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, knowledgeBases, editingTask, saving, starting, statusChanging, onClose, onSave, onSetStatus, onPreviewAi }: Props) {
+export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, knowledgeBases, editingTask, saving, starting, statusChanging, onClose, onSave, onPreviewAi }: Props) {
   const { t } = useI18n();
   const [draft, setDraft] = useState<AssetGroupMessageTaskPayload>(DEFAULT_PAYLOAD);
   const [templatesText, setTemplatesText] = useState(DEFAULT_PAYLOAD.group_message_config.templates.join("\n"));
@@ -368,8 +368,8 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     }
   }
 
-  const isRunning = editingTask?.status === "running";
-  const busy = saving || starting;
+  const isEditing = Boolean(editingTask?.id);
+  const busy = saving || starting || statusChanging;
   return (
     <>
       <Dialog open={open} onOpenChange={(_, data) => { if (!data.open) onClose(); }}>
@@ -653,9 +653,8 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
             {feedback && <div className="form-error">{feedback}</div>}
           </DialogContent>
           <DialogActions className="asset-gmt-dialog-actions">
-            {editingTask?.id && <Button disabled={statusChanging} onClick={() => onSetStatus?.(editingTask.id!, isRunning ? "stopped" : "running")}>{isRunning ? "停止" : "启动"}</Button>}
-            <Button appearance="secondary" onClick={onClose}>取消</Button>
-            <Button disabled={busy} onClick={() => void onSave(payloadForSave(), "draft")}>{saving ? "保存中..." : "保存草稿"}</Button>
+            <Button appearance="secondary" disabled={busy} onClick={onClose}>取消</Button>
+            <Button disabled={busy} onClick={() => void onSave(payloadForSave(), "draft")}>{saving ? "保存中..." : isEditing ? "保存" : "保存草稿"}</Button>
             <Button appearance="primary" disabled={busy} onClick={() => void onSave(payloadForSave(), "running")}>{starting ? "启动中..." : "保存并启动"}</Button>
           </DialogActions>
         </DialogBody>
