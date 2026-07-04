@@ -208,6 +208,8 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
   const [aiPreviewOpen, setAiPreviewOpen] = useState(false);
   const [aiPreviewResults, setAiPreviewResults] = useState<string[]>([]);
   const [aiPreviewLoading, setAiPreviewLoading] = useState(false);
+  const [aiPreviewError, setAiPreviewError] = useState("");
+  const [aiPreviewPrompt, setAiPreviewPrompt] = useState("");
   const [feedback, setFeedback] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -230,6 +232,10 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     setSelectedTargetLinks(new Set());
     setTargetPage(1);
     setSelectedAttachment(null);
+    setAiPreviewOpen(false);
+    setAiPreviewResults([]);
+    setAiPreviewError("");
+    setAiPreviewPrompt("");
     setFeedback("");
   }, [open, editingTask]);
 
@@ -289,22 +295,40 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     });
   }
 
-  async function previewAiMessages() {
+  function currentPreviewSampleGroups() {
+    return (preview?.items || []).slice(0, 3).map((item) => ({
+      group_name: item.group_name || item.display_link || item.group_link,
+      group_link: item.group_link,
+    }));
+  }
+
+  async function runAiPreview() {
     if (!onPreviewAi) return;
+    const prompt = draft.group_message_config.ai_prompt;
+    if (!prompt.trim()) {
+      setAiPreviewPrompt("");
+      setAiPreviewResults([]);
+      setAiPreviewError("请先填写 AI 提示词");
+      return;
+    }
+    setAiPreviewPrompt(prompt);
     setAiPreviewLoading(true);
+    setAiPreviewError("");
+    setAiPreviewResults([]);
     try {
-      const sampleGroups = (preview?.items || []).slice(0, 3).map((item) => ({
-        group_name: item.group_name || item.display_link || item.group_link,
-        group_link: item.group_link,
-      }));
-      const results = await onPreviewAi(draft.group_message_config.ai_prompt, sampleGroups);
+      const results = await onPreviewAi(prompt, currentPreviewSampleGroups());
       setAiPreviewResults(results);
-      setAiPreviewOpen(true);
     } catch (exc) {
-      setFeedback(feedbackText(exc instanceof Error ? exc.message : exc, "AI 预览失败"));
+      setAiPreviewError(feedbackText(exc instanceof Error ? exc.message : exc, "AI 预览失败"));
     } finally {
       setAiPreviewLoading(false);
     }
+  }
+
+  function previewAiMessages() {
+    if (!onPreviewAi) return;
+    setAiPreviewOpen(true);
+    void runAiPreview();
   }
 
   const paginatedTargets = useMemo(() => {
@@ -643,7 +667,14 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
             <DialogBody>
               <DialogTitle>AI 预览结果</DialogTitle>
               <DialogContent>
-                {aiPreviewResults.length > 0 ? (
+                <div className="asset-gmt-ai-preview-prompt">
+                  <strong>本次使用提示词</strong>
+                  <p>{aiPreviewPrompt || "尚未生成"}</p>
+                </div>
+                {aiPreviewError && <div className="form-error">{aiPreviewError}</div>}
+                {aiPreviewLoading ? (
+                  <p>正在生成 AI 预览...</p>
+                ) : aiPreviewResults.length > 0 ? (
                   <div className="asset-gmt-ai-preview-list">
                     {aiPreviewResults.map((result, index) => (
                       <div key={index} className="asset-gmt-ai-preview-item">
@@ -653,10 +684,11 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
                     ))}
                   </div>
                 ) : (
-                  <p>无预览结果</p>
+                  <p>{aiPreviewError ? "请调整提示词后重新生成。" : "无预览结果"}</p>
                 )}
               </DialogContent>
               <DialogActions>
+                <Button disabled={aiPreviewLoading || !draft.group_message_config.ai_prompt.trim()} onClick={() => void runAiPreview()}>{aiPreviewLoading ? "生成中..." : "重新生成"}</Button>
                 <Button onClick={() => setAiPreviewOpen(false)}>关闭</Button>
               </DialogActions>
             </DialogBody>
