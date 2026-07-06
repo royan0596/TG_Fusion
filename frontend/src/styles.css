@@ -1701,9 +1701,9 @@
 }
 
 .tg-import-dialog {
-  width: min(1480px, calc(100vw - 32px));
-  max-width: min(1480px, calc(100vw - 32px));
-  max-height: calc(100vh - 32px);
+  width: min(92vw, 1800px) !important;
+  max-width: min(1800px, calc(100vw - 32px)) !important;
+  max-height: calc(100vh - 32px) !important;
 }
 
 .tg-import-dialog .fui-DialogContent {
@@ -1760,9 +1760,9 @@
 
 @media (max-width: 760px) {
   .tg-import-dialog {
-    width: calc(100vw - 24px);
-    max-width: calc(100vw - 24px);
-    max-height: calc(100vh - 24px);
+    width: calc(100vw - 24px) !important;
+    max-width: calc(100vw - 24px) !important;
+    max-height: calc(100vh - 24px) !important;
   }
 
   .tg-import-dialog .tg-resource-form-row {
