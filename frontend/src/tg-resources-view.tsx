@@ -8,8 +8,10 @@ import {
   DialogContent,
   DialogSurface,
   DialogTitle,
+  Dropdown,
   Field,
   Input,
+  Option,
   Select,
   Tab,
   TabList,
@@ -157,6 +159,15 @@ export function TgResourcesView({
   );
   const pageStart = items.length === 0 ? 0 : (currentPage - 1) * PAGE_SIZE + 1;
   const pageEnd = Math.min(items.length, currentPage * PAGE_SIZE);
+  const importDefaultTagSet = useMemo(
+    () => new Set(importDefaultTags),
+    [importDefaultTags],
+  );
+  const selectedImportTags = useMemo(
+    () => categories.filter((category) => importDefaultTagSet.has(String(category.id))),
+    [categories, importDefaultTagSet],
+  );
+  const selectedImportTagNames = selectedImportTags.map((category) => category.name);
 
   async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     const headers = new Headers(init?.headers);
@@ -2097,7 +2108,7 @@ export function TgResourcesView({
               </TabList>
               <div className="tg-resource-form import-form">
                 <Textarea
-                  rows={8}
+                  rows={14}
                   value={importText}
                   onChange={(_, data) => {
                     setImportText(data.value);
@@ -2105,9 +2116,13 @@ export function TgResourcesView({
                   }}
                   placeholder={importPlaceholder(importMode)}
                 />
-                <div className="tg-resource-form-row">
-                  <Field label={t("tgResources.conflictStrategy")}>
+                <div className="tg-resource-form-row tg-import-options-row">
+                  <Field
+                    className="tg-import-conflict-field"
+                    label={t("tgResources.conflictStrategy")}
+                  >
                     <Select
+                      className="tg-import-conflict-select"
                       value={onConflict}
                       onChange={(_, data) => setOnConflict(data.value)}
                     >
@@ -2116,30 +2131,41 @@ export function TgResourcesView({
                       <option value="fill_empty">{t("tgResources.fillEmptyOnly")}</option>
                     </Select>
                   </Field>
-                  <Field label={t("tgResources.defaultTagsOptional")}>
-                    <select
-                      multiple
-                      value={importDefaultTags}
-                      onChange={(e) => {
-                        const selected = Array.from(e.target.selectedOptions).map(
-                          (opt) => opt.value
-                        );
-                        setImportDefaultTags(selected);
-                      }}
-                      style={{
-                        minHeight: `${Math.min(6, Math.max(3, categories.length)) * 24}px`,
-                        padding: "4px",
-                        borderRadius: "4px",
-                        border: "1px solid #ccc",
-                        width: "100%",
+                  <Field
+                    className="tg-import-default-tags-field"
+                    label={t("tgResources.defaultTagsOptional")}
+                  >
+                    <Dropdown
+                      multiselect
+                      className="tg-import-default-tags-dropdown"
+                      placeholder={t("tgResources.chooseDefaultTags")}
+                      selectedOptions={importDefaultTags}
+                      value={
+                        selectedImportTagNames.length > 0
+                          ? selectedImportTagNames.join(", ")
+                          : undefined
+                      }
+                      onOptionSelect={(_, data) => {
+                        setImportDefaultTags(data.selectedOptions);
+                        setImportMessage(null);
                       }}
                     >
-                      {categories.map((category) => (
-                        <option key={category.id} value={String(category.id)}>
-                          {category.name}
-                        </option>
-                      ))}
-                    </select>
+                      {categories.length === 0 ? (
+                        <Option disabled value="__empty__">
+                          {t("tgResources.noCategories")}
+                        </Option>
+                      ) : (
+                        categories.map((category) => (
+                          <Option
+                            key={category.id}
+                            text={category.name}
+                            value={String(category.id)}
+                          >
+                            {category.name}
+                          </Option>
+                        ))
+                      )}
+                    </Dropdown>
                   </Field>
                 </div>
                 <div className="tg-import-actions">

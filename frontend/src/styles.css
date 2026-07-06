@@ -1701,11 +1701,17 @@
 }
 
 .tg-import-dialog {
-  width: min(960px, calc(100vw - 48px));
-  max-width: min(960px, calc(100vw - 48px));
+  width: min(1480px, calc(100vw - 32px));
+  max-width: min(1480px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+}
+
+.tg-import-dialog .fui-DialogContent {
+  overflow: auto;
 }
 
 .tg-import-dialog .fui-Select,
+.tg-import-dialog .fui-Dropdown,
 .tg-import-dialog .fui-Input,
 .tg-import-dialog .fui-Textarea {
   width: 100%;
@@ -1713,6 +1719,10 @@
 
 .tg-import-dialog .tg-resource-form-row {
   align-items: start;
+}
+
+.tg-import-dialog .fui-Textarea {
+  min-height: min(42vh, 360px);
 }
 
 .tg-import-actions {
@@ -1724,6 +1734,48 @@
 
 .import-form {
   margin-top: 16px;
+}
+
+.tg-import-options-row {
+  grid-template-columns: max-content minmax(360px, 1fr);
+}
+
+.tg-import-conflict-field {
+  width: max-content;
+}
+
+.tg-import-dialog .tg-import-conflict-select {
+  width: max-content;
+  min-width: 148px;
+  max-width: 220px;
+}
+
+.tg-import-default-tags-field {
+  min-width: 0;
+}
+
+.tg-import-dialog .tg-import-default-tags-dropdown {
+  width: 100%;
+}
+
+@media (max-width: 760px) {
+  .tg-import-dialog {
+    width: calc(100vw - 24px);
+    max-width: calc(100vw - 24px);
+    max-height: calc(100vh - 24px);
+  }
+
+  .tg-import-dialog .tg-resource-form-row {
+    grid-template-columns: 1fr;
+  }
+
+  .tg-import-dialog .fui-Textarea {
+    min-height: min(36vh, 280px);
+  }
+
+  .tg-import-actions {
+    flex-wrap: wrap;
+  }
 }
 
 .import-preview {
