@@ -141,6 +141,7 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
   const [resourcePage, setResourcePage] = useState(1);
   const [selectedTargetPage, setSelectedTargetPage] = useState(1);
   const [resourceTotal, setResourceTotal] = useState(0);
+  const [resourceTagsLoading, setResourceTagsLoading] = useState(false);
   const [resourcesLoading, setResourcesLoading] = useState(false);
   const [progressTargets, setProgressTargets] = useState<TargetRow[]>([]);
 
@@ -161,8 +162,10 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
     });
     setImportText("");
     setResourceSearch("");
+    setResourceTags([]);
     setResourceTagFilter([]);
     setResourcePage(1);
+    setResourceTagsLoading(false);
     setSelectedTargetPage(1);
     setProgressTargets([]);
   }, [open, editingTask]);
@@ -170,12 +173,18 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
   useEffect(() => {
     if (!open || drawerOpen !== "groups") return;
     let cancelled = false;
+    setResourceTagsLoading(true);
     void fetch(`${apiBase}/api/tg-resource-tags`).then((res) => res.json()).then((data) => {
       if (!cancelled) setResourceTags(data.items || []);
     }).catch(() => {
       if (!cancelled) setResourceTags([]);
+    }).finally(() => {
+      if (!cancelled) setResourceTagsLoading(false);
     });
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      setResourceTagsLoading(false);
+    };
   }, [open, drawerOpen, apiBase]);
 
   useEffect(() => {
@@ -235,6 +244,9 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
     const selectedNames = accountGroups.filter((group) => draft.account_group_ids.includes(group.id)).map((group) => group.name);
     return selectedNames.length <= 2 ? selectedNames.join("、") : `已选择 ${selectedNames.length} 个账号分组`;
   }, [accountGroups, draft.account_group_ids]);
+  const hasResourceTags = resourceTags.length > 0;
+  const resourceTagPlaceholder = resourceTagsLoading && !hasResourceTags ? "正在加载标签…" : "不限标签";
+  const resourceTagSummary = resourceTagFilter.length ? `已选择 ${resourceTagFilter.length} 个标签` : hasResourceTags ? undefined : "全部标签";
 
   const updateDraft = (updates: Partial<BulkJoinGroupsTaskPayload>) => setDraft((current) => ({ ...current, ...updates }));
   const normalizeTargetLink = (link?: string) => {
@@ -446,23 +458,23 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
             <span className="bulk-join-pane-count">{resourcePageLabel}</span>
           </div>
         </DrawerHeader>
-        <DrawerBody className="bulk-join-drawer-body">
+        <DrawerBody className="bulk-join-drawer-body bulk-join-groups-drawer-body">
           <div className="bulk-join-library-tools">
             <Input placeholder="搜索群名或链接" value={resourceSearch} onChange={(_, data) => setResourceSearch(data.value)} />
-            <select 
-              multiple 
-              size={1}
-              value={resourceTagFilter} 
-              onChange={(event) => {
-                const selected = Array.from(event.target.selectedOptions).map(opt => opt.value);
-                setResourceTagFilter(selected);
-              }} 
+            <Dropdown
+              multiselect
               aria-label="群库标签筛选"
-              style={{ minWidth: "150px" }}
+              disabled={resourceTagsLoading && !hasResourceTags}
+              placeholder={resourceTagPlaceholder}
+              selectedOptions={resourceTagFilter}
+              value={resourceTagSummary}
+              onOptionSelect={(_, data) => setResourceTagFilter(hasResourceTags ? data.selectedOptions : [])}
             >
-              {resourceTags.map((tag) => <option key={tag.id} value={String(tag.id)}>{tag.name}</option>)}
-            </select>
-            <Button size="small" disabled={!availableResources.length} onClick={addAvailableResources}>添加当前结果</Button>
+              {hasResourceTags
+                ? resourceTags.map((tag) => <Option key={tag.id} value={String(tag.id)}>{tag.name}</Option>)
+                : <Option value="__all_tags">全部标签</Option>}
+            </Dropdown>
+            <Button disabled={!availableResources.length} onClick={addAvailableResources}>添加当前结果</Button>
           </div>
           <div className="bulk-join-resource-list" aria-busy={resourcesLoading}>
             {resourcesLoading && <div className="bulk-join-empty-state">正在加载群库资源…</div>}
