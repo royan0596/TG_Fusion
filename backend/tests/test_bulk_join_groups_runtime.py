@@ -361,6 +361,9 @@ def test_bulk_join_task_replaces_failed_account_while_targets_remain(monkeypatch
     async def fake_restore_due(task_id: int):
         return 0
 
+    async def fake_record_preexisting(task_id: int):
+        return {"ok": True, "recorded": 0}
+
     async def fake_fetch_pending(task_id: int, limit: int):
         return pending_batches.pop(0) if pending_batches else []
 
@@ -381,6 +384,7 @@ def test_bulk_join_task_replaces_failed_account_while_targets_remain(monkeypatch
     async def run_test():
         monkeypatch.setattr(runtime, "_release_stale_running_records", fake_release_stale)
         monkeypatch.setattr(runtime, "fetch_bulk_join_groups_config", fake_config)
+        monkeypatch.setattr(runtime, "_record_preexisting_memberships", fake_record_preexisting)
         monkeypatch.setattr(runtime, "_is_task_stopped", fake_is_task_stopped)
         monkeypatch.setattr(runtime, "_has_unfinished_targets", fake_has_unfinished)
         monkeypatch.setattr(runtime, "restore_due_bulk_join_accounts", fake_restore_due)
@@ -420,6 +424,9 @@ def test_bulk_join_task_refills_finished_worker_without_waiting_for_other_worker
     async def fake_restore_due(task_id: int):
         return 0
 
+    async def fake_record_preexisting(task_id: int):
+        return {"ok": True, "recorded": 0}
+
     async def fake_fetch_pending(task_id: int, limit: int):
         assert limit <= 2
         return pending_batches.pop(0)[:limit] if pending_batches else []
@@ -450,6 +457,7 @@ def test_bulk_join_task_refills_finished_worker_without_waiting_for_other_worker
     async def run_test():
         monkeypatch.setattr(runtime, "_release_stale_running_records", fake_release_stale)
         monkeypatch.setattr(runtime, "fetch_bulk_join_groups_config", fake_config)
+        monkeypatch.setattr(runtime, "_record_preexisting_memberships", fake_record_preexisting)
         monkeypatch.setattr(runtime, "_is_task_stopped", fake_is_task_stopped)
         monkeypatch.setattr(runtime, "_has_unfinished_targets", fake_has_unfinished)
         monkeypatch.setattr(runtime, "restore_due_bulk_join_accounts", fake_restore_due)
@@ -489,6 +497,9 @@ def test_bulk_join_task_does_not_exceed_max_concurrent_accounts(monkeypatch):
     async def fake_restore_due(task_id: int):
         return 0
 
+    async def fake_record_preexisting(task_id: int):
+        return {"ok": True, "recorded": 0}
+
     async def fake_fetch_pending(task_id: int, limit: int):
         assert limit <= 2
         return pending_batches.pop(0)[:limit] if pending_batches else []
@@ -516,6 +527,7 @@ def test_bulk_join_task_does_not_exceed_max_concurrent_accounts(monkeypatch):
     async def run_test():
         monkeypatch.setattr(runtime, "_release_stale_running_records", fake_release_stale)
         monkeypatch.setattr(runtime, "fetch_bulk_join_groups_config", fake_config)
+        monkeypatch.setattr(runtime, "_record_preexisting_memberships", fake_record_preexisting)
         monkeypatch.setattr(runtime, "_is_task_stopped", fake_is_task_stopped)
         monkeypatch.setattr(runtime, "_has_unfinished_targets", fake_has_unfinished)
         monkeypatch.setattr(runtime, "restore_due_bulk_join_accounts", fake_restore_due)
@@ -730,6 +742,409 @@ def test_release_stale_running_records_frees_attempts_and_accounts(monkeypatch, 
         assert other_attempt == ("running",)
         assert state == ("pending", "")
         assert other_state == ("running", "other task")
+
+    asyncio.run(run_test())
+
+
+def test_record_preexisting_memberships_counts_already_joined_accounts(monkeypatch, tmp_path):
+    async def run_test():
+        monkeypatch.setattr(runtime, "DB_PATH", tmp_path / "runtime.sqlite3")
+
+        async with aiosqlite.connect(runtime.DB_PATH) as db:
+            await db.execute(
+                """
+                CREATE TABLE bulk_join_group_targets (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id INTEGER NOT NULL,
+                    tg_resource_id INTEGER,
+                    tg_chat_id TEXT NOT NULL DEFAULT '',
+                    group_link TEXT NOT NULL DEFAULT '',
+                    display_link TEXT NOT NULL DEFAULT '',
+                    target_count INTEGER NOT NULL DEFAULT 3,
+                    success_count INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    updated_at TEXT
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE bulk_join_group_attempts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id INTEGER NOT NULL,
+                    target_id INTEGER NOT NULL,
+                    account_id INTEGER NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    error_code TEXT NOT NULL DEFAULT '',
+                    error_message TEXT NOT NULL DEFAULT '',
+                    started_at TEXT,
+                    completed_at TEXT
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE bulk_join_group_account_states (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id INTEGER NOT NULL,
+                    account_id INTEGER NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending'
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE account_joined_groups (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    account_id INTEGER NOT NULL,
+                    tg_resource_id INTEGER,
+                    tg_chat_id TEXT NOT NULL,
+                    link TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'active'
+                )
+                """
+            )
+            # Insert target group
+            await db.execute(
+                """
+                INSERT INTO bulk_join_group_targets(id, task_id, tg_resource_id, tg_chat_id, group_link, display_link, target_count, success_count, status)
+                VALUES (10, 200, 5, '1001', 'https://t.me/test_group', 'https://t.me/test_group', 3, 0, 'pending')
+                """
+            )
+            # Insert account states (3 accounts in pool)
+            await db.execute(
+                """
+                INSERT INTO bulk_join_group_account_states(task_id, account_id, status)
+                VALUES (200, 1, 'pending'), (200, 2, 'pending'), (200, 3, 'pending')
+                """
+            )
+            # Two accounts already in the group
+            await db.execute(
+                """
+                INSERT INTO account_joined_groups(account_id, tg_resource_id, tg_chat_id, link, status)
+                VALUES (1, 5, '1001', 'https://t.me/test_group', 'active'),
+                       (2, 5, '1001', 'https://t.me/test_group', 'active')
+                """
+            )
+            await db.commit()
+
+        logged_events = []
+
+        async def fake_log_event(level: str, event_type: str, message: str, details: dict):
+            logged_events.append((level, event_type, message, details))
+
+        monkeypatch.setattr(runtime, "_log_event", fake_log_event)
+
+        result = await runtime._record_preexisting_memberships(200)
+
+        assert result["ok"] is True
+        assert result["recorded"] == 2
+
+        async with aiosqlite.connect(runtime.DB_PATH) as db:
+            # Check attempts were created
+            attempt_cursor = await db.execute(
+                "SELECT account_id, status, error_code, error_message FROM bulk_join_group_attempts WHERE task_id = 200 ORDER BY account_id"
+            )
+            attempts = await attempt_cursor.fetchall()
+            await attempt_cursor.close()
+
+            # Check target success_count was updated
+            target_cursor = await db.execute(
+                "SELECT success_count, status FROM bulk_join_group_targets WHERE id = 10"
+            )
+            target = await target_cursor.fetchone()
+            await target_cursor.close()
+
+        assert len(attempts) == 2
+        assert attempts[0] == (1, "success", "ALREADY_JOINED", "已在群内，计入覆盖数")
+        assert attempts[1] == (2, "success", "ALREADY_JOINED", "已在群内，计入覆盖数")
+        assert target == (2, "pending")  # success_count=2, still pending (need 3 total)
+
+        assert len(logged_events) == 1
+        assert logged_events[0][0] == "info"
+        assert logged_events[0][1] == "bulk_join_preexisting_recorded"
+        assert "2 个预存在的群成员关系" in logged_events[0][2]
+
+    asyncio.run(run_test())
+
+
+def test_record_preexisting_memberships_marks_target_success_when_quota_met(monkeypatch, tmp_path):
+    async def run_test():
+        monkeypatch.setattr(runtime, "DB_PATH", tmp_path / "runtime.sqlite3")
+
+        async with aiosqlite.connect(runtime.DB_PATH) as db:
+            await db.execute(
+                """
+                CREATE TABLE bulk_join_group_targets (
+                    id INTEGER PRIMARY KEY,
+                    task_id INTEGER NOT NULL,
+                    tg_resource_id INTEGER,
+                    tg_chat_id TEXT NOT NULL DEFAULT '',
+                    group_link TEXT NOT NULL DEFAULT '',
+                    display_link TEXT NOT NULL DEFAULT '',
+                    target_count INTEGER NOT NULL DEFAULT 2,
+                    success_count INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    updated_at TEXT
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE bulk_join_group_attempts (
+                    id INTEGER PRIMARY KEY,
+                    task_id INTEGER NOT NULL,
+                    target_id INTEGER NOT NULL,
+                    account_id INTEGER NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    error_code TEXT NOT NULL DEFAULT '',
+                    error_message TEXT NOT NULL DEFAULT '',
+                    started_at TEXT,
+                    completed_at TEXT
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE bulk_join_group_account_states (
+                    id INTEGER PRIMARY KEY,
+                    task_id INTEGER NOT NULL,
+                    account_id INTEGER NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending'
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE account_joined_groups (
+                    id INTEGER PRIMARY KEY,
+                    account_id INTEGER NOT NULL,
+                    tg_resource_id INTEGER,
+                    tg_chat_id TEXT NOT NULL,
+                    link TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'active'
+                )
+                """
+            )
+            # Target needs 2 accounts
+            await db.execute(
+                """
+                INSERT INTO bulk_join_group_targets(id, task_id, tg_chat_id, group_link, display_link, target_count, success_count, status)
+                VALUES (11, 201, '2002', 'https://t.me/full_group', 'https://t.me/full_group', 2, 0, 'pending')
+                """
+            )
+            await db.execute(
+                """
+                INSERT INTO bulk_join_group_account_states(task_id, account_id, status)
+                VALUES (201, 10, 'pending'), (201, 11, 'pending')
+                """
+            )
+            # Both accounts already in group
+            await db.execute(
+                """
+                INSERT INTO account_joined_groups(account_id, tg_chat_id, link, status)
+                VALUES (10, '2002', 'https://t.me/full_group', 'active'),
+                       (11, '2002', 'https://t.me/full_group', 'active')
+                """
+            )
+            await db.commit()
+
+        async def fake_log_event(*args, **kwargs):
+            pass
+
+        monkeypatch.setattr(runtime, "_log_event", fake_log_event)
+
+        result = await runtime._record_preexisting_memberships(201)
+
+        assert result["ok"] is True
+        assert result["recorded"] == 2
+
+        async with aiosqlite.connect(runtime.DB_PATH) as db:
+            target_cursor = await db.execute(
+                "SELECT success_count, status FROM bulk_join_group_targets WHERE id = 11"
+            )
+            target = await target_cursor.fetchone()
+            await target_cursor.close()
+
+        assert target == (2, "success")  # Reached target_count, marked as success
+
+    asyncio.run(run_test())
+
+
+def test_record_preexisting_memberships_does_not_overcount_past_target_quota(monkeypatch, tmp_path):
+    async def run_test():
+        monkeypatch.setattr(runtime, "DB_PATH", tmp_path / "runtime.sqlite3")
+
+        async with aiosqlite.connect(runtime.DB_PATH) as db:
+            await db.execute(
+                """
+                CREATE TABLE bulk_join_group_targets (
+                    id INTEGER PRIMARY KEY,
+                    task_id INTEGER NOT NULL,
+                    tg_resource_id INTEGER,
+                    tg_chat_id TEXT NOT NULL DEFAULT '',
+                    group_link TEXT NOT NULL DEFAULT '',
+                    display_link TEXT NOT NULL DEFAULT '',
+                    target_count INTEGER NOT NULL DEFAULT 2,
+                    success_count INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    updated_at TEXT
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE bulk_join_group_attempts (
+                    id INTEGER PRIMARY KEY,
+                    task_id INTEGER NOT NULL,
+                    target_id INTEGER NOT NULL,
+                    account_id INTEGER NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    error_code TEXT NOT NULL DEFAULT '',
+                    error_message TEXT NOT NULL DEFAULT '',
+                    started_at TEXT,
+                    completed_at TEXT
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE bulk_join_group_account_states (
+                    id INTEGER PRIMARY KEY,
+                    task_id INTEGER NOT NULL,
+                    account_id INTEGER NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending'
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE account_joined_groups (
+                    id INTEGER PRIMARY KEY,
+                    account_id INTEGER NOT NULL,
+                    tg_resource_id INTEGER,
+                    tg_chat_id TEXT NOT NULL,
+                    link TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'active'
+                )
+                """
+            )
+            await db.execute(
+                """
+                INSERT INTO bulk_join_group_targets(id, task_id, tg_chat_id, group_link, display_link, target_count, success_count, status)
+                VALUES (12, 202, '3003', 'https://t.me/quota_group', 'https://t.me/quota_group', 2, 0, 'pending')
+                """
+            )
+            await db.execute(
+                """
+                INSERT INTO bulk_join_group_account_states(task_id, account_id, status)
+                VALUES (202, 20, 'pending'), (202, 21, 'pending'), (202, 22, 'pending')
+                """
+            )
+            await db.execute(
+                """
+                INSERT INTO account_joined_groups(account_id, tg_chat_id, link, status)
+                VALUES (20, '3003', 'https://t.me/quota_group', 'active'),
+                       (21, '3003', 'https://t.me/quota_group', 'active'),
+                       (22, '3003', 'https://t.me/quota_group', 'active')
+                """
+            )
+            await db.commit()
+
+        async def fake_log_event(*args, **kwargs):
+            pass
+
+        monkeypatch.setattr(runtime, "_log_event", fake_log_event)
+
+        result = await runtime._record_preexisting_memberships(202)
+
+        async with aiosqlite.connect(runtime.DB_PATH) as db:
+            target = await (await db.execute("SELECT success_count, status FROM bulk_join_group_targets WHERE id = 12")).fetchone()
+            attempt_count = await (await db.execute("SELECT COUNT(*) FROM bulk_join_group_attempts WHERE task_id = 202 AND target_id = 12")).fetchone()
+
+        assert result["recorded"] == 2
+        assert target == (2, "success")
+        assert attempt_count == (2,)
+
+    asyncio.run(run_test())
+
+
+def test_run_account_treats_already_joined_error_as_success(monkeypatch, tmp_path):
+    calls: dict[str, object] = {"attempts": [], "events": [], "states": [], "record_joined": []}
+    targets = [{"id": 9, "display_link": "https://t.me/already_member_group"}]
+
+    async def fake_update_account_state(*args, **kwargs):
+        calls["states"].append((args, kwargs))
+        return None
+
+    async def fake_runtime_ready(*args, **kwargs):
+        return {"ok": True}
+
+    async def fake_is_task_stopped(task_id: int):
+        return False
+
+    async def fake_claim_next_target(task_id: int, account_id: int):
+        if targets:
+            return targets.pop(0)
+        return None
+
+    async def fake_check_account_risk(*args, **kwargs):
+        return {"allow": True}
+
+    async def fake_join_group(*args, **kwargs):
+        raise Exception("USER_ALREADY_PARTICIPANT")
+
+    async def fake_update_attempt_result(*args, **kwargs):
+        calls["attempts"].append((args, kwargs))
+        return None
+
+    async def fake_log_event(*args, **kwargs):
+        calls["events"].append((args, kwargs))
+        return None
+
+    async def fake_record_account_joined_group(account_id: int, group_link: str, entity: object):
+        calls["record_joined"].append((account_id, group_link, entity))
+        return None
+
+    async def fake_sleep(*args, **kwargs):
+        return None
+
+    async def run_test():
+        monkeypatch.setattr(runtime, "DB_PATH", tmp_path / "runtime.sqlite3")
+        monkeypatch.setattr(runtime, "TELEGRAM_CLIENTS", {40: object()})
+        monkeypatch.setattr(runtime, "update_bulk_join_account_state", fake_update_account_state)
+        monkeypatch.setattr(runtime, "_ensure_account_runtime_ready", fake_runtime_ready)
+        monkeypatch.setattr(runtime, "_is_task_stopped", fake_is_task_stopped)
+        monkeypatch.setattr(runtime, "claim_next_bulk_join_target", fake_claim_next_target)
+        monkeypatch.setattr(runtime, "_check_account_risk", fake_check_account_risk)
+        monkeypatch.setattr(runtime, "_join_group", fake_join_group)
+        monkeypatch.setattr(runtime, "update_bulk_join_attempt_result", fake_update_attempt_result)
+        monkeypatch.setattr(runtime, "_log_event", fake_log_event)
+        monkeypatch.setattr(runtime, "_record_account_joined_group", fake_record_account_joined_group)
+        monkeypatch.setattr(runtime.asyncio, "sleep", fake_sleep)
+
+        result = await runtime._run_account(100, 40, {"join_interval_seconds": 1, "account_cooldown_hours": 0})
+
+        assert result == {"ok": True}
+        attempt_args, attempt_kwargs = calls["attempts"][0]
+        assert attempt_args[3] == "success"
+        assert attempt_kwargs["error_code"] == "ALREADY_JOINED"
+        assert "已在群内，计入覆盖数" in attempt_kwargs["error_message"]
+
+        event_args, _ = calls["events"][0]
+        assert event_args[0] == "info"
+        assert event_args[1] == "bulk_join_group_already_joined"
+        assert "已在群内" in event_args[2]
+
+        final_state_args, final_state_kwargs = calls["states"][-1]
+        assert final_state_args[2] == "completed"
+        assert final_state_kwargs["success_delta"] == 1
+        assert final_state_kwargs["failed_delta"] == 0
+        assert final_state_kwargs["skipped_delta"] == 0
+
+        assert len(calls["record_joined"]) == 1
+        assert calls["record_joined"][0][0] == 40
+        assert calls["record_joined"][0][1] == "https://t.me/already_member_group"
 
     asyncio.run(run_test())
 

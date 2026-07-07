@@ -243,6 +243,13 @@ async def _run_account(task_id: int, account_id: int, config: dict) -> dict:
                 await update_bulk_join_account_state(task_id, account_id, "cooldown", success_delta=success, failed_delta=failed, skipped_delta=skipped, next_available_at=next_available_at, floodwait_until=floodwait.get("floodwait_until") or None, error_message=floodwait["error_message"])
                 return {"ok": False, "message": floodwait["error_message"], "error_code": floodwait["error_code"]}
             code = _target_error_code(exc)
+            if code == "ALREADY_JOINED":
+                success += 1
+                message = "已在群内，计入覆盖数"
+                await update_bulk_join_attempt_result(task_id, target_id, account_id, "success", error_code=code, error_message=message)
+                await _record_account_joined_group(account_id, group_link, None)
+                await _log_event("info", "bulk_join_group_already_joined", f"批量加群已在群内：账号 {account_id} 已在 {group_link}，计入覆盖数", {"task_id": task_id, "account_id": account_id, "target_id": target_id, "group_link": group_link})
+                continue
             if code == "USER_CHANNELS_TOO_MUCH":
                 skipped += 1
                 message = "账号已达到 Telegram 加群/频道数量上限，停止继续给该账号派发加群目标"
@@ -255,11 +262,8 @@ async def _run_account(task_id: int, account_id: int, config: dict) -> dict:
                     {"task_id": task_id, "account_id": account_id, "target_id": target_id, "group_link": group_link, "error_code": code, "reason": message, "error": str(exc)},
                 )
                 return {"ok": False, "message": message, "error_code": code}
-            status = "skipped" if code == "ALREADY_JOINED" else "failed"
-            if status == "skipped":
-                skipped += 1
-            else:
-                failed += 1
+            status = "failed"
+            failed += 1
             await update_bulk_join_attempt_result(task_id, target_id, account_id, status, error_code=code, error_message=str(exc))
             await _log_event("warning", "bulk_join_group_failed", f"批量加群失败：账号 {account_id} 加入 {group_link} 失败：{exc}", {"task_id": task_id, "account_id": account_id, "target_id": target_id, "group_link": group_link, "error_code": code, "error": str(exc)})
             if _is_disconnected_error(exc):
@@ -274,6 +278,79 @@ async def _run_account(task_id: int, account_id: int, config: dict) -> dict:
     return {"ok": True}
 
 
+async def _record_preexisting_memberships(task_id: int) -> dict:
+    """Scan account_joined_groups and record pre-existing memberships as successful attempts."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            """
+            SELECT t.id as target_id, t.tg_resource_id, t.tg_chat_id, t.group_link, t.display_link,
+                   s.account_id
+            FROM bulk_join_group_targets t
+            INNER JOIN bulk_join_group_account_states s ON s.task_id = t.task_id
+            LEFT JOIN account_joined_groups g ON g.account_id = s.account_id
+              AND g.status = 'active'
+              AND (
+                (t.tg_resource_id IS NOT NULL AND g.tg_resource_id = t.tg_resource_id)
+                OR (t.tg_chat_id != '' AND g.tg_chat_id = t.tg_chat_id)
+                OR (t.group_link != '' AND g.link = t.group_link)
+              )
+            WHERE t.task_id = ?
+              AND t.success_count < t.target_count
+              AND g.id IS NOT NULL
+              AND NOT EXISTS (
+                SELECT 1 FROM bulk_join_group_attempts a
+                WHERE a.task_id = t.task_id AND a.target_id = t.id AND a.account_id = s.account_id
+              )
+            """,
+            (task_id,),
+        )
+        pairs = await cursor.fetchall()
+        await cursor.close()
+        recorded = 0
+        for pair in pairs:
+            target_id = int(pair["target_id"])
+            account_id = int(pair["account_id"])
+            group_link = str(pair["display_link"] or pair["group_link"] or "")
+            insert_cursor = await db.execute(
+                """
+                INSERT OR IGNORE INTO bulk_join_group_attempts(task_id, target_id, account_id, status, error_code, error_message, started_at, completed_at)
+                VALUES (?, ?, ?, 'success', 'ALREADY_JOINED', '已在群内，计入覆盖数', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                """,
+                (task_id, target_id, account_id),
+            )
+            inserted = int(insert_cursor.rowcount or 0) > 0
+            await insert_cursor.close()
+            if inserted:
+                update_cursor = await db.execute(
+                    """
+                    UPDATE bulk_join_group_targets
+                    SET success_count = success_count + 1,
+                        status = CASE WHEN success_count + 1 >= target_count THEN 'success' ELSE status END,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ? AND success_count < target_count
+                    """,
+                    (target_id,),
+                )
+                counted = int(update_cursor.rowcount or 0) > 0
+                await update_cursor.close()
+                if counted:
+                    recorded += 1
+                else:
+                    await db.execute(
+                        """
+                        DELETE FROM bulk_join_group_attempts
+                        WHERE task_id = ? AND target_id = ? AND account_id = ?
+                          AND status = 'success' AND error_code = 'ALREADY_JOINED'
+                        """,
+                        (task_id, target_id, account_id),
+                    )
+        await db.commit()
+    if recorded > 0:
+        await _log_event("info", "bulk_join_preexisting_recorded", f"批量加群任务 {task_id} 已记录 {recorded} 个预存在的群成员关系", {"task_id": task_id, "recorded": recorded})
+    return {"ok": True, "recorded": recorded}
+
+
 async def run_bulk_join_groups_task(task_id: int) -> None:
     active_workers: dict[asyncio.Task, int] = {}
     try:
@@ -282,6 +359,7 @@ async def run_bulk_join_groups_task(task_id: int) -> None:
         if not config:
             await _set_task_status(task_id, "error")
             return
+        await _record_preexisting_memberships(task_id)
         max_concurrent = max(1, int(config.get("max_concurrent_accounts") or 5))
         while not await _is_task_stopped(task_id):
             if not await _has_unfinished_targets(task_id):
