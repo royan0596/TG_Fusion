@@ -15,6 +15,10 @@ from app import bulk_join_groups_runtime as runtime
 from app import db as app_db
 
 
+def test_no_user_has_username_error_is_target_group_not_found():
+    assert runtime._target_error_code(Exception('No user has "jfy9998" as username')) == "GROUP_NOT_FOUND"
+
+
 class FakeDisconnectedClient:
     def is_connected(self):
         return False
@@ -337,6 +341,186 @@ def test_requested_join_success_result_increments_target_and_keeps_pending_messa
 
         assert target == (1, 0, 0, "running", "REQUESTED_JOIN_PENDING", message)
         assert attempt == ("success", "REQUESTED_JOIN_PENDING", message)
+
+    asyncio.run(run_test())
+
+
+def test_missing_username_terminal_error_marks_zero_success_target_failed_and_unclaimable(monkeypatch, tmp_path):
+    async def run_test():
+        monkeypatch.setattr(app_db, "DB_PATH", tmp_path / "db.sqlite3")
+
+        async with aiosqlite.connect(app_db.DB_PATH) as db:
+            await db.execute(
+                """
+                CREATE TABLE bulk_join_group_targets (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id INTEGER NOT NULL,
+                    tg_resource_id INTEGER,
+                    tg_chat_id TEXT NOT NULL DEFAULT '',
+                    group_link TEXT NOT NULL DEFAULT '',
+                    display_link TEXT NOT NULL DEFAULT '',
+                    success_count INTEGER NOT NULL DEFAULT 0,
+                    failed_count INTEGER NOT NULL DEFAULT 0,
+                    skipped_count INTEGER NOT NULL DEFAULT 0,
+                    target_count INTEGER NOT NULL DEFAULT 3,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    error_code TEXT NOT NULL DEFAULT '',
+                    error_message TEXT NOT NULL DEFAULT '',
+                    group_name TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE bulk_join_group_attempts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id INTEGER NOT NULL,
+                    target_id INTEGER NOT NULL,
+                    account_id INTEGER NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    error_code TEXT NOT NULL DEFAULT '',
+                    error_message TEXT NOT NULL DEFAULT '',
+                    floodwait_until TEXT NOT NULL DEFAULT '',
+                    started_at TEXT,
+                    completed_at TEXT,
+                    updated_at TEXT
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE account_joined_groups (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    account_id INTEGER NOT NULL,
+                    tg_resource_id INTEGER,
+                    tg_chat_id TEXT NOT NULL DEFAULT '',
+                    link TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'active'
+                )
+                """
+            )
+            await db.execute(
+                """
+                INSERT INTO bulk_join_group_targets(id, task_id, group_link, display_link, target_count, success_count, status)
+                VALUES (17, 100, 'https://t.me/jfy9998', 'https://t.me/jfy9998', 3, 0, 'running')
+                """
+            )
+            await db.execute(
+                """
+                INSERT INTO bulk_join_group_attempts(task_id, target_id, account_id, status)
+                VALUES (100, 17, 36, 'running')
+                """
+            )
+            await db.commit()
+
+        error_message = 'No user has "jfy9998" as username'
+        await app_db.update_bulk_join_attempt_result(
+            100,
+            17,
+            36,
+            "failed",
+            error_code=runtime._target_error_code(Exception(error_message)),
+            error_message=error_message,
+        )
+
+        async with aiosqlite.connect(app_db.DB_PATH) as db:
+            target = await (await db.execute(
+                "SELECT success_count, failed_count, status, error_code, error_message FROM bulk_join_group_targets WHERE id = 17"
+            )).fetchone()
+
+        assert target == (0, 1, "failed", "GROUP_NOT_FOUND", error_message)
+        assert await app_db.claim_next_bulk_join_target(100, 37) is None
+
+    asyncio.run(run_test())
+
+
+def test_missing_username_terminal_error_marks_successful_target_partial_and_unclaimable(monkeypatch, tmp_path):
+    async def run_test():
+        monkeypatch.setattr(app_db, "DB_PATH", tmp_path / "db.sqlite3")
+
+        async with aiosqlite.connect(app_db.DB_PATH) as db:
+            await db.execute(
+                """
+                CREATE TABLE bulk_join_group_targets (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id INTEGER NOT NULL,
+                    tg_resource_id INTEGER,
+                    tg_chat_id TEXT NOT NULL DEFAULT '',
+                    group_link TEXT NOT NULL DEFAULT '',
+                    display_link TEXT NOT NULL DEFAULT '',
+                    success_count INTEGER NOT NULL DEFAULT 0,
+                    failed_count INTEGER NOT NULL DEFAULT 0,
+                    skipped_count INTEGER NOT NULL DEFAULT 0,
+                    target_count INTEGER NOT NULL DEFAULT 3,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    error_code TEXT NOT NULL DEFAULT '',
+                    error_message TEXT NOT NULL DEFAULT '',
+                    group_name TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE bulk_join_group_attempts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id INTEGER NOT NULL,
+                    target_id INTEGER NOT NULL,
+                    account_id INTEGER NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    error_code TEXT NOT NULL DEFAULT '',
+                    error_message TEXT NOT NULL DEFAULT '',
+                    floodwait_until TEXT NOT NULL DEFAULT '',
+                    started_at TEXT,
+                    completed_at TEXT,
+                    updated_at TEXT
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE account_joined_groups (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    account_id INTEGER NOT NULL,
+                    tg_resource_id INTEGER,
+                    tg_chat_id TEXT NOT NULL DEFAULT '',
+                    link TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'active'
+                )
+                """
+            )
+            await db.execute(
+                """
+                INSERT INTO bulk_join_group_targets(id, task_id, group_link, display_link, target_count, success_count, status)
+                VALUES (18, 100, 'https://t.me/jfy9998', 'https://t.me/jfy9998', 3, 1, 'running')
+                """
+            )
+            await db.execute(
+                """
+                INSERT INTO bulk_join_group_attempts(task_id, target_id, account_id, status)
+                VALUES (100, 18, 36, 'success'), (100, 18, 37, 'running')
+                """
+            )
+            await db.commit()
+
+        error_message = 'No user has "jfy9998" as username'
+        await app_db.update_bulk_join_attempt_result(
+            100,
+            18,
+            37,
+            "failed",
+            error_code=runtime._target_error_code(Exception(error_message)),
+            error_message=error_message,
+        )
+
+        async with aiosqlite.connect(app_db.DB_PATH) as db:
+            target = await (await db.execute(
+                "SELECT success_count, failed_count, status, error_code, error_message FROM bulk_join_group_targets WHERE id = 18"
+            )).fetchone()
+
+        assert target == (1, 1, "partial", "GROUP_NOT_FOUND", error_message)
+        assert await app_db.claim_next_bulk_join_target(100, 38) is None
 
     asyncio.run(run_test())
 

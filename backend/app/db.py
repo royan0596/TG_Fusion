@@ -11982,6 +11982,7 @@ async def claim_next_bulk_join_target(task_id: int, account_id: int) -> dict | N
                     )
                   ) < t.target_count
                   AND t.status IN ('pending', 'running', 'partial')
+                  AND NOT (t.status = 'partial' AND t.error_code IN ('INVALID_GROUP_LINK', 'GROUP_NOT_FOUND'))
                   AND NOT EXISTS (
                     SELECT 1 FROM bulk_join_group_attempts a
                     WHERE a.task_id = t.task_id AND a.target_id = t.id AND a.account_id = ?

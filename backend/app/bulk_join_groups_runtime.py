@@ -168,7 +168,12 @@ def _target_error_code(exc: Exception) -> str:
     text = f"{type(exc).__name__} {exc}".upper()
     if "USERNAME_INVALID" in text or "INVITE_HASH_INVALID" in text:
         return "INVALID_GROUP_LINK"
-    if "USERNAME_NOT_OCCUPIED" in text or "CHANNEL_PRIVATE" in text or "INVITE_HASH_EXPIRED" in text:
+    if (
+        "USERNAME_NOT_OCCUPIED" in text
+        or "CHANNEL_PRIVATE" in text
+        or "INVITE_HASH_EXPIRED" in text
+        or ("NO USER HAS" in text and "AS USERNAME" in text)
+    ):
         return "GROUP_NOT_FOUND"
     if "USER_ALREADY_PARTICIPANT" in text or "ALREADY" in text:
         return "ALREADY_JOINED"
