@@ -327,6 +327,29 @@ def _bot_message_text(bot_username: str, message: Any) -> str:
     return f"🤖 @{bot_username}\n{text}"
 
 
+async def _bot_message_verification_media_payload(client: Any, message: Any) -> list[dict[str, Any]]:
+    """Return bounded image media payloads for proxied bot private-chat captcha messages."""
+    mime = _verification_media_mime(message)
+    if not mime.startswith("image/"):
+        return []
+    media_bytes = None
+    download_media = getattr(message, "download_media", None)
+    try:
+        if callable(download_media):
+            media_bytes = await download_media(file=bytes)
+        elif client is not None:
+            media_bytes = await client.download_media(message, file=bytes)
+    except Exception:
+        return []
+    if not media_bytes:
+        return []
+    size = len(media_bytes)
+    if size > MAX_VERIFICATION_MEDIA_BYTES:
+        return [{"type": "image", "mime": mime, "size": size, "skipped": True, "reason": "media_too_large"}]
+    data_url = f"data:{mime};base64,{base64.b64encode(media_bytes).decode('ascii')}"
+    return [{"type": "image", "mime": mime, "size": size, "data_url": data_url}]
+
+
 async def _append_bot_messages(conversation_id: int, client: Any, peer: Any, bot_username: str, *, limit: int = 5) -> list[dict[str, Any]]:
     fetched: list[Any] = []
     async for message in client.iter_messages(peer, limit=max(1, limit)):
