@@ -216,6 +216,7 @@ CHANNEL_PATTERNS = (
     r"telegram\.me/([+a-zA-Z0-9_\-/]{3,80})",
     r"@([a-zA-Z0-9_]{5,32})",
 )
+TELEGRAM_USERNAME_RE = re.compile(r"[A-Za-z0-9_]{4,32}")
 
 
 @dataclass
@@ -466,21 +467,99 @@ def normalize_bot_start_url(url: str) -> dict[str, str] | None:
     if "start" not in query:
         return None
     username = str(username or "").lstrip("@").strip()
-    if not re.fullmatch(r"[A-Za-z0-9_]{5,32}", username):
-        return None
-    if not username.lower().endswith("bot"):
+    if not TELEGRAM_USERNAME_RE.fullmatch(username):
         return None
     return {"bot_username": username, "start_payload": str(payload or ""), "url": value}
 
 
-def bot_start_metadata_from_button(button: dict[str, Any]) -> dict[str, str] | None:
+def normalize_bare_telegram_username_url(url: str) -> dict[str, str] | None:
+    """Return username metadata for a bare Telegram username/profile URL.
+
+    This intentionally does not mean every bare ``t.me/<name>`` URL is a bot. Callers
+    must only use this in a verification-button context, because a Telegram username
+    can also point to a normal channel or group.
+    """
+    value = str(url or "").strip()
+    if not value:
+        return None
+    if TELEGRAM_USERNAME_RE.fullmatch(value.lstrip("@")):
+        username = value.lstrip("@")
+        return {"bot_username": username, "start_payload": "", "url": value}
+    parsed = urlparse(value if re.match(r"^[a-z][a-z0-9+.-]*://", value, re.IGNORECASE) else f"https://{value.lstrip('/')}")
+    scheme = parsed.scheme.lower()
+    host = parsed.netloc.lower()
+    query = parse_qs(parsed.query, keep_blank_values=True)
+    if query:
+        return None
+    if scheme in {"http", "https"} and host in {"t.me", "www.t.me", "telegram.me", "www.telegram.me"}:
+        path_parts = [part for part in parsed.path.strip("/").split("/") if part]
+        if len(path_parts) != 1:
+            return None
+        username = path_parts[0].lstrip("@").strip()
+    elif scheme == "tg" and parsed.netloc.lower() == "resolve":
+        username = (query.get("domain") or [""])[0].lstrip("@").strip()
+    else:
+        return None
+    if not TELEGRAM_USERNAME_RE.fullmatch(username):
+        return None
+    return {"bot_username": username, "start_payload": "", "url": value}
+
+
+def _has_bare_bot_verification_context(context_text: str, button_text: str) -> bool:
+    """Whether surrounding text is strong enough to treat a bare username as a bot start."""
+    if not any(keyword.lower() in (button_text or "").lower() for keyword in VERIFY_BUTTON_KEYWORDS):
+        return False
+    lower_text = (context_text or "").lower()
+    has_bot_or_verify_keyword = any(
+        keyword in lower_text
+        for keyword in (
+            "验证",
+            "驗證",
+            "机器人",
+            "機器人",
+            "禁言",
+            "发言",
+            "發言",
+            "verify",
+            "verification",
+            "captcha",
+            "bot",
+            "human",
+            "spam",
+            "muted",
+        )
+    )
+    has_consequence = _has_any_phrase(context_text, VERIFY_CONSEQUENCE_PHRASES)
+    has_joined_user = _has_joined_user_reference(context_text)
+    return (
+        has_bot_or_verify_keyword
+        or _has_any_phrase(context_text, STRONG_VERIFY_PHRASES)
+        or (has_consequence and has_joined_user)
+    )
+
+
+def _bare_bot_start_metadata_from_context(button: dict[str, Any], context_text: str = "") -> dict[str, str] | None:
+    metadata = normalize_bare_telegram_username_url(str(button.get("url") or ""))
+    if not metadata:
+        return None
+    action_hint = str(button.get("action_hint") or "").strip()
+    if action_hint == "start_bot_verification":
+        return metadata
+    if _has_bare_bot_verification_context(context_text, str(button.get("text") or "")):
+        return metadata
+    return None
+
+
+def bot_start_metadata_from_button(button: dict[str, Any], context_text: str = "") -> dict[str, str] | None:
     """Return bot-start metadata from current or legacy verification button payloads.
 
     New records store ``action_hint=start_bot_verification`` plus normalized metadata.
     Older pending verification records may only have a URL button with a Telegram bot
     ``start`` link, or may have stored the derived ``bot_username`` / ``start_payload``
     fields before the action hint existed. Keep this intentionally conservative: never
-    infer a bot from display text alone.
+    infer a bot from display text alone. Bare username/profile URLs are accepted only
+    when the stored action hint already says this is a bot verification button, or
+    when callers provide verification-message context strong enough to disambiguate.
     """
     if not isinstance(button, dict):
         return None
@@ -491,10 +570,12 @@ def bot_start_metadata_from_button(button: dict[str, Any]) -> dict[str, str] | N
     if url_metadata:
         return url_metadata
 
+    bare_metadata = _bare_bot_start_metadata_from_context(button, context_text)
+    if bare_metadata:
+        return bare_metadata
+
     bot_username = str(button.get("bot_username") or "").lstrip("@").strip()
-    if not re.fullmatch(r"[A-Za-z0-9_]{5,32}", bot_username):
-        return None
-    if not bot_username.lower().endswith("bot"):
+    if not TELEGRAM_USERNAME_RE.fullmatch(bot_username):
         return None
     metadata = {
         "bot_username": bot_username,
@@ -506,7 +587,7 @@ def bot_start_metadata_from_button(button: dict[str, Any]) -> dict[str, str] | N
     return metadata
 
 
-def extract_buttons(message: Any) -> list[dict[str, Any]]:
+def extract_buttons(message: Any, context_text: str = "") -> list[dict[str, Any]]:
     markup = getattr(message, "reply_markup", None)
     rows = getattr(markup, "rows", None)
     if not rows:
@@ -519,6 +600,8 @@ def extract_buttons(message: Any) -> list[dict[str, Any]]:
             text = str(getattr(button, "text", "") or "")
             button_type = "callback" if data else "url" if url else "text"
             bot_start = normalize_bot_start_url(url)
+            if not bot_start and button_type == "url":
+                bot_start = _bare_bot_start_metadata_from_context({"text": text, "url": url}, context_text)
             action_hint = "start_bot_verification" if bot_start else "confirm_joined" if _is_confirm_button(text) else "join_channel" if _extract_channel_links(url) else ""
             bot_payload = bot_start or {}
             buttons.append({
@@ -837,7 +920,7 @@ def _has_channel_follow_instruction(text: str) -> bool:
 
 async def _match_message(message: Any, chat_id: Any, client: Any = None, chat: Any = None, account_identity: AccountIdentity | None = None) -> VerificationMatch | None:
     text = _message_text(message)
-    buttons = extract_buttons(message)
+    buttons = extract_buttons(message, text)
     channel_links = _extract_channel_links(text)
     for link in _button_channel_links(buttons):
         if link not in channel_links:

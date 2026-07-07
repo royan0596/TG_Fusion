@@ -1,0 +1,331 @@
+# 会话人工消息发送
+
+> 记录实时聊天窗口的人工文本和图片发送契约，覆盖普通私聊会话与待验证会话。
+
+---
+
+## Scenario: 聊天窗口文本与图片发送
+
+### 1. Scope / Trigger
+
+触发条件：前端实时聊天窗口向会话发送人工消息，消息可以是纯文本、纯图片，或图片带文字说明。
+
+问题背景：普通会话和 `pending_verification` 会话有不同后端入口。验证会话必须继续走验证回答 API，否则图片发送会绕过验证状态、风控检查和完成验证逻辑。
+
+### 2. Signatures
+
+普通会话入口：
+
+```http
+POST /api/tasks/conversations/{conversation_id}/messages
+```
+
+验证会话入口：
+
+```http
+POST /api/verification/conversations/{conversation_id}/answer
+```
+
+共享 JSON 请求字段：
+
+```json
+{
+  "text": "optional caption or message",
+  "image_data_url": "data:image/png;base64,...",
+  "image_name": "screenshot.png",
+  "image_mime": "image/png"
+}
+```
+
+运行时入口：
+
+```python
+await send_conversation_message(
+    conversation_id,
+    text,
+    image_data_url=image_data_url,
+    image_name=image_name,
+    image_mime=image_mime,
+)
+```
+
+### 3. Contracts
+
+* `text` 可为空；为空但有 `image_data_url` 时发送纯图片。
+* `image_data_url` 可为空；为空但有 `text` 时发送纯文本。
+* `text` 和 `image_data_url` 不能同时为空。
+* `image_data_url` 必须是 base64 data URL 或可被后端 base64 解码的字符串。
+* `image_name` 只用于安全推断临时文件后缀和聊天记录标签，不应作为磁盘路径使用。
+* `image_mime` 只用于安全推断临时文件后缀；未知 MIME 回退 `.jpg`。
+* 普通会话使用 `TaskRuntimeManager.send_manual_message()` 并最终通过 Telethon `send_message` 或 `send_file` 投递。
+* 验证会话必须使用 `/api/verification/conversations/{conversation_id}/answer`，通过验证上下文的 `chat_id` 发送，并保留验证风控与 `finalize_manual_verification()` 流程。
+* 数据库 `conversation_messages.text` 保存可读文本；图片消息保存 `[图片: <name>]` fallback，不要求存储图片二进制或 data URL。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 行为 |
+|---|---|
+| `text == ""` 且 `image_data_url == ""` | 返回 `ok=false`，提示消息/回答不能为空 |
+| `image_data_url` base64 无法解码 | 返回发送失败，不能写入成功消息 |
+| 普通会话发送图片 | 使用 `send_file(entity, tmp_path, caption=text or None)` |
+| 验证会话发送图片 | 使用 `send_file(verification_data["chat_id"], tmp_path, caption=text or None)` 后完成验证流程 |
+| 验证会话状态不是 `pending_verification` | 返回 `ok=false`，不发送 |
+| Telegram 发送失败 | 普通会话进入现有失败处理；验证会话返回发送回答失败 |
+
+### 5. Good/Base/Bad Cases
+
+* Good：待验证会话中发送截图时仍调用验证回答 API，发送成功后会话完成验证。
+* Base：普通人工会话中发送文字继续使用原有 JSON payload 的 `text` 字段。
+* Bad：前端看到有图片就统一调用普通消息 API，导致 `pending_verification` 会话绕过验证流程。
+
+### 6. Tests Required
+
+修改聊天发送链路时，应至少断言：
+
+* 普通会话纯文本 payload 仍可发送。
+* 普通会话纯图片 payload 通过 `send_file` 发送，并写入 `[图片: name]` 聊天记录 fallback。
+* `pending_verification` 会话纯文本和图片 payload 都走 `/api/verification/conversations/{id}/answer`。
+* 空文本且无图片时前端禁用发送，后端也返回 `ok=false`。
+* `Shift+Enter` 保留换行，`Enter` 只在可发送时触发发送。
+
+### 7. Wrong vs Correct
+
+#### Wrong
+
+```tsx
+await requestJson(`/api/tasks/conversations/${conversation.id}/messages`, {
+  method: "POST",
+  body: JSON.stringify({ text, image_data_url }),
+});
+```
+
+#### Correct
+
+```tsx
+const endpoint = conversation.status === "pending_verification"
+  ? `/api/verification/conversations/${conversation.id}/answer`
+  : `/api/tasks/conversations/${conversation.id}/messages`;
+
+await requestJson(endpoint, {
+  method: "POST",
+  body: JSON.stringify({ text, image_data_url, image_name, image_mime }),
+});
+```
+
+---
+
+## Scenario: 待验证会话按钮与权限确认完成
+
+### Contracts
+
+* 待验证会话的 inline button 点击入口必须保持严格成功语义：只有 Telegram callback、加入频道或其它真实动作成功后，才能自动调用 `finalize_manual_verification()`。
+* 群验证识别不能只凭 `限时`、`分钟内`、`within` 等泛后果词和多个 callback 按钮创建待验证会话；这类后果词必须结合验证关键词、入群用户引用或验证语义按钮才可进入 `button_quiz` / `manual_unknown` 路径。
+* 普通广告/推广上下文（例如 `限时活动`、`注册就送`、`大额秒提`、赛事或充值推广）即使来自 bot 且带 callback 按钮，也应优先排除，避免批量加群任务被无关广告暂停为人工验证。
+* 如果 Telegram 返回原消息已失效、消息 ID 无效、消息不可操作等 callback 错误，API 应返回清晰的人可读失败提示，并保持会话为 `pending_verification`。
+* 用户无法可靠确认账号是否已恢复发言权限，因此“完成验证”入口必须由系统检查 Telegram 群发言权限后决定是否完成。
+* 权限确认入口同样必须校验会话仍是 `pending_verification`，避免重复完成或错误状态切换。
+* 权限确认入口只有在 `inspect_group_send_permission()` 返回 `known=true` 且 `can_send_messages=true` 时才能调用 `finalize_manual_verification()`。
+* 权限未知、账号未连接、账号仍不可发言时，必须保持会话为 `pending_verification` 并返回可读原因。
+* 按钮验证码验证必须展示足够完整的原验证内容；如果 Telegram 原消息包含图片验证码，人工验证消息应保存并展示有界的 `verification_media` payload。
+* 图片按钮验证码应先尝试 AI 识别：`ai_mode=builtin` 必须携带 `image_data_url` 和 `candidate_buttons` 调用授权/内置 AI 视觉服务，`ai_mode=custom` 使用已配置的视觉模型；不能因为内置 AI 模式直接跳过图片识别。
+* 图片按钮验证码只有 AI 返回精确候选按钮且置信度达到保守阈值时，才允许自动点击；否则必须回退人工处理。
+* AI 图片验证码失败或保守回退时，`verification_data.ai_captcha_decision` 必须保存脱敏后的结构化原因，人工消息正文必须显示可读的 `AI 识别状态`，不能只显示笼统的“当前验证类型需人工处理”。
+* 待验证会话的 `verification_data` 应保留轻量审计字段：`debug_snapshot` 记录命中消息与候选消息摘要，`action_history` 记录按钮点击、加入频道、失败和权限确认动作。
+* 批量账号并发进入同一个群时，群验证候选消息必须按当前账号身份做归属判断：明确引用当前账号的消息优先，明确引用其它账号的消息不能创建当前账号的 `pending_verification` 会话，无用户引用的通用验证消息才作为兜底。
+* 归属判断中的 `@username` 必须保守：只有出现在欢迎/入群用户位置的 username 才视为账号引用；频道/链接类 `@channel` 不能误判为其它账号并阻断通用验证。
+* `debug_snapshot`、`verification_media` 和 `action_history` 不应存储 session、auth key、代理密码或其它账号凭据；按钮 callback data 仅沿用现有可执行按钮字段。
+* `ai_captcha_decision` 不应保存模型原始大段输出、图片 data URL、API Key、Authorization、access token、auth key 等敏感信息。
+
+### Validation & Error Matrix
+
+| 条件 | 行为 |
+|---|---|
+| `ai_mode=builtin` 且图片/候选按钮齐全 | 调用授权/内置 AI 视觉服务，payload 包含 `image_data_url` 与 `candidate_buttons` |
+| 内置 AI 服务额度不足或请求失败 | 回退人工，`ai_captcha_decision.reason` 保存结构化失败码，人工消息展示可读状态 |
+| 自定义 AI 未配置 API Key | 回退人工，提示自定义 AI API Key 未配置 |
+| AI 返回候选按钮且 `confidence >= 0.85` | 点击对应 callback 按钮并记录 `ai_auto` 成功 |
+| AI 返回非候选按钮 | 不点击，回退人工并展示“答案不在候选按钮中” |
+| AI 返回候选按钮但 `confidence < 0.85` | 不点击，回退人工并展示低置信度和阈值 |
+| 图片缺失、图片过大或没有 callback 候选按钮 | 不调用或不继续 AI 自动点击，回退人工并展示具体原因 |
+
+### Good/Base/Bad Cases
+
+* Good：`GetBotCallbackAnswerRequest` 提示 message ID invalid 时返回“原验证消息已失效或不可点击”，会话仍待验证，前端显示“检查是否已恢复发言”。
+* Good：按钮验证码消息的题目图片出现在候选按钮上方，用户能基于图片选择正确按钮。
+* Good：AI 从验证码图片中识别出 `cadd`，候选按钮存在 `cadd` 且置信度足够高，系统自动点击该按钮。
+* Good：内置 AI 模式下图片验证码识别请求包含图片 data URL 和候选按钮，远端返回低置信度时会进入人工并显示低置信度原因。
+* Good：同一群中同时有账号 A 和账号 B 的验证消息时，账号 A 的会话只选择引用账号 A 的消息。
+* Good：`限时活动：注册就送68U` 这类广告消息即使有两个同名 callback 按钮，也不会生成 `pending_verification` 会话。
+* Base：频道关注验证仍先执行加入频道，再点击确认按钮；成功后完成会话。
+* Base：验证消息没有任何用户引用时，仍可作为通用验证进入人工处理。
+* Bad：按钮验证码只显示候选按钮，不显示图片/完整题目，导致用户只能猜。
+* Bad：账号 B 的欢迎验证码被账号 A 的检测流程选中，导致聊天界面不同账号展示同一份不属于自己的验证码快照。
+* Bad：把“请关注 @example_channel 后验证”里的频道 username 当成其它账号引用，导致合法通用验证被忽略。
+* Bad：AI 返回不在候选列表里的文本或低置信度时仍自动点击。
+* Bad：`ai_mode=builtin` 时直接返回 `vision_requires_custom_ai_provider`，导致有视觉能力的内置 AI 永远不会尝试识别图片验证码。
+* Bad：把模型原始输出、图片 data URL 或 API Key 写入 `verification_data.ai_captcha_decision` 或系统消息正文。
+* Bad：只因为广告文案包含 `限时` 且带多个按钮，就误判为 `button_quiz` 并暂停批量加群任务。
+* Bad：点击 `我已加入`、`解禁我` 或其它 callback 失败后直接把会话标记为 completed，或要求用户主观确认“我已完成”。
+
+### Tests Required
+
+修改图片按钮验证码自动识别链路时，应至少断言：
+
+* `ai_mode=builtin` 会调用授权/内置 AI 视觉服务，且请求中包含 `image_data_url` 和 `candidate_buttons`。
+* 内置 AI 请求失败、额度不可用、返回非候选按钮或低置信度时，不会自动点击 Telegram callback。
+* 低置信度和非候选按钮回退会写入脱敏后的 `verification_data.ai_captcha_decision`，人工消息包含 `AI 识别状态`。
+* 成功路径仍要求精确候选按钮和 `confidence >= 0.85`。
+* 测试不能进行真实网络请求，需 mock 授权/内置 AI 调用。
+
+---
+
+## Scenario: Bot 私聊群验证代理
+
+### 1. Scope / Trigger
+
+触发条件：群验证消息的按钮会打开 Telegram bot 私聊，例如 `https://t.me/<bot>?start=<payload>`、`tg://resolve?domain=<bot>&start=<payload>`，或在强验证上下文中的裸 Telegram 用户名/链接（如 `mbot`、`t.me/mbot`），需要让操作者在系统聊天窗口内完成 bot 问答、按钮或投票验证。
+
+问题背景：这类验证不是群内 callback，也不是频道关注确认。bot 可能返回普通文本、inline callback、poll/quiz 或后续编辑消息；系统必须代理同一账号与 bot 的交互，但完成验证仍要回到群发言权限检查。
+
+### 2. Signatures
+
+启动群验证 bot 私聊仍复用验证按钮入口：
+
+```http
+POST /api/verification/conversations/{conversation_id}/click-button
+```
+
+bot 私聊内按钮/投票动作入口：
+
+```http
+POST /api/verification/conversations/{conversation_id}/bot-action
+```
+
+请求体：
+
+```json
+{
+  "message_id": "123",
+  "control_index": 0
+}
+```
+
+bot 私聊已启动后，操作者输入框仍使用验证回答入口，但目标 peer 切换为 bot：
+
+```http
+POST /api/verification/conversations/{conversation_id}/answer
+```
+
+关键按钮字段：
+
+```json
+{
+  "type": "url",
+  "url": "https://t.me/TGBot?start=abc",
+  "action_hint": "start_bot_verification",
+  "bot_username": "TGBot",
+  "start_payload": "abc"
+}
+```
+
+bot 消息控件字段：
+
+```json
+{
+  "type": "poll_option",
+  "action_hint": "bot_poll_option",
+  "text": "10",
+  "option": "<base64 option bytes>"
+}
+```
+
+### 3. Contracts
+
+* bot start URL 只识别显式 `start` 参数；`startgroup` 不能当作私聊验证启动链接。
+* 裸 Telegram 用户名/链接没有 `start` 参数时，只能在“按钮文本是验证动作”且“群验证消息上下文强烈指向验证/验证码/禁言/恢复发言，或限时后果 + 入群用户引用”时标记为 `start_bot_verification`，并使用空 `start_payload` 发送 `/start`。
+* 旧记录兼容必须保守：只有 URL 按钮里能解析出 bot start，或 URL 按钮携带明确 bot metadata 时才自动执行；不能仅凭 `点我验证`、`tgbot` 这类文本猜测目标 bot。
+* 普通频道/群链接即使按钮文案像“点我验证”，只要缺少强验证上下文，不得被重分类为 bot 私聊入口。
+* 启动 bot 验证后，`verification_data` 只能保存轻量状态，例如 bot username、start payload、peer id、last message id 和 action history；不得保存 session、auth key、代理密码或 API key。
+* 启动 bot 验证发送 `/start` 后必须短暂轮询 bot 私聊消息再返回接口结果；如果 bot 已回复或稍后回复，应把可见 bot 消息追加到当前验证会话。
+* 如果短暂轮询后仍没有可见 bot 回复，必须追加一条可读、可操作的 no-reply 状态，提示操作者稍后重试按钮或重新打开 Telegram 侧群验证入口；不能只保留“Bot verification started”。
+* bot 私聊消息必须序列化成现有 `conversation_messages` 可展示结构；重复抓到同一条 bot 消息且文本或控件变化时，应更新已有消息，避免 bot 编辑后 UI 保持旧题目/旧选项。
+* bot poll/quiz 消息如果普通文本为空，必须从 `message.media.poll.question` 或 `title` 提取可读题目；不能显示 `[Bot message with unsupported media]` 让操作者无法答题。
+* bot inline callback 和 poll/quiz 选项只表示 bot 私聊动作；成功后不得自动完成群验证。
+* 群验证会话只能由现有权限确认入口完成：`inspect_group_send_permission()` 返回 `known=true` 且 `can_send_messages=true` 后才能 `finalize_manual_verification()`。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 行为 |
+|---|---|
+| URL 为 `https://t.me/TGBot?start=abc` | 标记/兼容为 `start_bot_verification`，点击后启动 bot 私聊 |
+| URL 为 `tg://resolve?domain=TGBot&start=abc` | 标记/兼容为 `start_bot_verification` |
+| 强验证上下文中按钮为 `点我验证` 且 URL 为 `t.me/mbot` 或 `mbot` | 标记为 `start_bot_verification`，`start_payload=""`，点击后向 bot 发送 `/start` |
+| URL 为 `https://t.me/TGBot?startgroup=abc` | 不标记为私聊 bot 验证 |
+| 普通欢迎/公告上下文中按钮为 `点我验证` 且 URL 为 `https://t.me/example_channel` | 不标记为私聊 bot 验证 |
+| 旧按钮只有 `text=点我验证` 且无 URL/metadata | 不执行 bot 验证，保持人工处理 |
+| bot `/start` 后短暂延迟才回复 | 在接口返回前轮询并追加 bot 回复 |
+| bot `/start` 后无可见回复 | 追加可读 no-reply 状态，提示重试或重新打开 Telegram 侧入口 |
+| bot poll/quiz 无普通文本但有 question/title | 使用 question/title 作为消息正文并保留选项控件 |
+| bot action 成功但群仍不可发言 | 会话保持 `pending_verification`，提示继续检查/处理 |
+| bot action 失败或控件不可执行 | 记录失败并保持 `pending_verification` |
+
+### 5. Good/Base/Bad Cases
+
+* Good：群内 `点我验证` 是 `https://t.me/TGBot?start=token`，系统打开 `@TGBot` 私聊，显示 “请选择正确答案 9 + 1” 和 `14/10/1/15` 选项。
+* Good：群内验证正文提示“请在 1 分钟内点击按钮完成验证”，按钮 `点我验证 -> t.me/mbot`，系统打开 `@mbot` 私聊并发送 `/start`。
+* Good：bot 编辑同一条 quiz 消息后，系统更新已存 bot 消息文本和控件，而不是追加重复旧消息。
+* Base：bot 返回普通文字问题，操作者在验证会话输入框发送答案到 bot 私聊。
+* Bad：bot quiz 只有选项没有题目，正文显示 `[Bot message with unsupported media]`。
+* Bad：把 `startgroup` 或普通频道链接当成私聊 bot 验证，导致错误打开 bot 或误导操作者。
+* Bad：只因为按钮文本是 `点我验证` 就把任意裸 `t.me/<username>` 当成 bot；必须同时检查群验证上下文。
+* Bad：bot 按钮点击成功后直接把群验证会话标记为 completed，绕过群发言权限检查。
+
+### 6. Tests Required
+
+修改 bot 私聊验证链路时，应至少断言：
+
+* bot start URL 识别覆盖 `https://t.me/<bot>?start=...` 和 `tg://resolve?domain=...&start=...`。
+* 裸 `t.me/<username>` / `<username>` 只在强验证上下文中识别为 bot 私聊入口，断言 `start_payload == ""`。
+* `startgroup` 和普通频道 URL 不会被识别为私聊 bot 验证。
+* 旧 URL 按钮可通过 URL 或明确 metadata 兼容启动，纯文本旧按钮不会被猜测执行。
+* bot `/start` 后延迟回复时，启动入口会在返回前追加 bot 回复。
+* bot `/start` 后没有回复时，会话会追加可读 no-reply 状态。
+* bot poll/quiz 普通文本为空时，序列化消息正文包含 question/title，且选项仍为 `bot_poll_option` 控件。
+* bot action 成功不调用 `finalize_manual_verification()`；完成仍由权限检查路径决定。
+
+### 7. Wrong vs Correct
+
+#### Wrong
+
+```python
+if "tgbot" in button_text.lower() or "验证" in button_text:
+    await start_bot_verification(button_text)
+```
+
+#### Correct
+
+```python
+metadata = bot_start_metadata_from_button(button)
+if button.get("type") == "url" and metadata:
+    await start_bot_verification(metadata)
+```
+
+#### Correct
+
+```python
+metadata = bot_start_metadata_from_button(button, verification_context_text)
+if button.get("type") == "url" and metadata:
+    await start_bot_verification({**button, **metadata})
+```
+
+#### Wrong
+
+```python
+text = message.text or "[Bot message with unsupported media]"
+```
+
+#### Correct
+
+```python
+text = message.text or poll.question or poll.title or "[Bot message with unsupported media]"
+```

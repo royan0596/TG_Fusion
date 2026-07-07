@@ -912,7 +912,8 @@ async def click_verification_button(conversation_id: int, request: Request) -> d
     try:
         button_type = str(button.get("type") or "")
         action_hint = str(button.get("action_hint") or "")
-        bot_start_metadata = bot_start_metadata_from_button(button)
+        verification_context_text = str(verification_data.get("question") or verification_data.get("text") or "")
+        bot_start_metadata = bot_start_metadata_from_button(button, verification_context_text)
 
         if button_type == "callback" and action_hint == "confirm_joined":
             result = await finalize_manual_verification(conversation_id, action_text="人工确认已加入 / Manual join confirmed")
@@ -929,7 +930,10 @@ async def click_verification_button(conversation_id: int, request: Request) -> d
             return {"ok": False, "message": "账号客户端未连接"}
 
         if button_type == "url" and (action_hint == "start_bot_verification" or bot_start_metadata):
-            result = await _start_bot_verification(conversation_id, client, button)
+            bot_button = {**button, **(bot_start_metadata or {})}
+            if bot_start_metadata:
+                bot_button["action_hint"] = "start_bot_verification"
+            result = await _start_bot_verification(conversation_id, client, bot_button)
             await _append_verification_action_history(conversation_id, {**action_base, "action": "start_bot_verification", "ok": bool(result.get("ok")), "message": str(result.get("message") or ""), "bot_username": str((bot_start_metadata or {}).get("bot_username") or button.get("bot_username") or "")})
             return result
 
