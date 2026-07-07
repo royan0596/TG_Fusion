@@ -19,6 +19,10 @@ def test_no_user_has_username_error_is_target_group_not_found():
     assert runtime._target_error_code(Exception('No user has "jfy9998" as username')) == "GROUP_NOT_FOUND"
 
 
+def test_cannot_find_entity_error_is_target_invalid_group_link():
+    assert runtime._target_error_code(Exception('Cannot find any entity corresponding to "tg://chat/3579410128"')) == "INVALID_GROUP_LINK"
+
+
 class FakeDisconnectedClient:
     def is_connected(self):
         return False
@@ -345,7 +349,7 @@ def test_requested_join_success_result_increments_target_and_keeps_pending_messa
     asyncio.run(run_test())
 
 
-def test_missing_username_terminal_error_marks_zero_success_target_failed_and_unclaimable(monkeypatch, tmp_path):
+def test_cannot_find_entity_terminal_error_marks_zero_success_target_failed_and_unclaimable(monkeypatch, tmp_path):
     async def run_test():
         monkeypatch.setattr(app_db, "DB_PATH", tmp_path / "db.sqlite3")
 
@@ -403,7 +407,7 @@ def test_missing_username_terminal_error_marks_zero_success_target_failed_and_un
             await db.execute(
                 """
                 INSERT INTO bulk_join_group_targets(id, task_id, group_link, display_link, target_count, success_count, status)
-                VALUES (17, 100, 'https://t.me/jfy9998', 'https://t.me/jfy9998', 3, 0, 'running')
+                VALUES (17, 100, 'tg://chat/3579410128', 'tg://chat/3579410128', 3, 0, 'running')
                 """
             )
             await db.execute(
@@ -414,7 +418,7 @@ def test_missing_username_terminal_error_marks_zero_success_target_failed_and_un
             )
             await db.commit()
 
-        error_message = 'No user has "jfy9998" as username'
+        error_message = 'Cannot find any entity corresponding to "tg://chat/3579410128"'
         await app_db.update_bulk_join_attempt_result(
             100,
             17,
@@ -429,7 +433,7 @@ def test_missing_username_terminal_error_marks_zero_success_target_failed_and_un
                 "SELECT success_count, failed_count, status, error_code, error_message FROM bulk_join_group_targets WHERE id = 17"
             )).fetchone()
 
-        assert target == (0, 1, "failed", "GROUP_NOT_FOUND", error_message)
+        assert target == (0, 1, "failed", "INVALID_GROUP_LINK", error_message)
         assert await app_db.claim_next_bulk_join_target(100, 37) is None
 
     asyncio.run(run_test())

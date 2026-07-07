@@ -1,0 +1,2 @@
+{"file":".trellis/tasks/07-08-stop-assigning-accounts-to-invalid-bulk-join-tg-chat-target/prd.md","reason":"Task requirements and accepted MVP scope for stopping reassignment of invalid bulk-join tg://chat targets."}
+{"file":".trellis/spec/backend/bulk-join-groups-runtime.md","reason":"Defines bulk join runtime contracts for target-terminal errors, account replacement, and tests required."}
