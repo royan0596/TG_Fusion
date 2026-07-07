@@ -122,10 +122,10 @@ await requestJson(endpoint, {
 * 群验证识别不能只凭 `限时`、`分钟内`、`within` 等泛后果词和多个 callback 按钮创建待验证会话；这类后果词必须结合验证关键词、入群用户引用或验证语义按钮才可进入 `button_quiz` / `manual_unknown` 路径。
 * 普通广告/推广上下文（例如 `限时活动`、`注册就送`、`大额秒提`、赛事或充值推广）即使来自 bot 且带 callback 按钮，也应优先排除，避免批量加群任务被无关广告暂停为人工验证。
 * 如果 Telegram 返回原消息已失效、消息 ID 无效、消息不可操作等 callback 错误，API 应返回清晰的人可读失败提示，并保持会话为 `pending_verification`。
-* 用户无法可靠确认账号是否已恢复发言权限，因此“完成验证”入口必须由系统检查 Telegram 群发言权限后决定是否完成。
-* 权限确认入口同样必须校验会话仍是 `pending_verification`，避免重复完成或错误状态切换。
-* 权限确认入口只有在 `inspect_group_send_permission()` 返回 `known=true` 且 `can_send_messages=true` 时才能调用 `finalize_manual_verification()`。
-* 权限未知、账号未连接、账号仍不可发言时，必须保持会话为 `pending_verification` 并返回可读原因。
+* 新成员冷却/慢速模式可能让账号暂时不可发言，但这不代表验证失败；“完成验证”入口必须由系统检查账号当前是否已成功入群后决定是否完成。
+* 入群确认入口同样必须校验会话仍是 `pending_verification`，避免重复完成或错误状态切换。
+* 入群确认入口只有在 `inspect_group_membership()` 返回 `known=true` 且 `joined=true` 时才能调用 `finalize_manual_verification()`；`inspect_group_send_permission()` 只能作为记录/展示发言限制的辅助快照，不能阻塞完成。
+* 入群状态未知、账号未连接、账号明确未入群时，必须保持会话为 `pending_verification` 并返回可读原因。
 * 按钮验证码验证必须展示足够完整的原验证内容；如果 Telegram 原消息包含图片验证码，人工验证消息应保存并展示有界的 `verification_media` payload。
 * 图片按钮验证码应先尝试 AI 识别：`ai_mode=builtin` 必须携带 `image_data_url` 和 `candidate_buttons` 调用授权/内置 AI 视觉服务，`ai_mode=custom` 使用已配置的视觉模型；不能因为内置 AI 模式直接跳过图片识别。
 * 图片按钮验证码只有 AI 返回精确候选按钮且置信度达到保守阈值时，才允许自动点击；否则必须回退人工处理。
@@ -185,7 +185,7 @@ await requestJson(endpoint, {
 
 触发条件：群验证消息的按钮会打开 Telegram bot 私聊，例如 `https://t.me/<bot>?start=<payload>`、`tg://resolve?domain=<bot>&start=<payload>`，或在强验证上下文中的裸 Telegram 用户名/链接（如 `mbot`、`t.me/mbot`），需要让操作者在系统聊天窗口内完成 bot 问答、按钮或投票验证。
 
-问题背景：这类验证不是群内 callback，也不是频道关注确认。bot 可能返回普通文本、inline callback、poll/quiz 或后续编辑消息；系统必须代理同一账号与 bot 的交互，但完成验证仍要回到群发言权限检查。
+问题背景：这类验证不是群内 callback，也不是频道关注确认。bot 可能返回普通文本、inline callback、poll/quiz 或后续编辑消息；系统必须代理同一账号与 bot 的交互，但完成验证仍要回到群成员关系检查。
 
 ### 2. Signatures
 
@@ -268,7 +268,7 @@ bot 图片验证码媒体字段复用 `conversation_messages.verification_media`
 * 重复抓到同一条 bot 消息时，若 `text`、`verification_buttons` 或 `verification_media` 任一变化，都必须更新已有 `conversation_messages` 行。
 * bot poll/quiz 消息如果普通文本为空，必须从 `message.media.poll.question` 或 `title` 提取可读题目；不能显示 `[Bot message with unsupported media]` 让操作者无法答题。
 * bot inline callback 和 poll/quiz 选项只表示 bot 私聊动作；成功后不得自动完成群验证。
-* 群验证会话只能由现有权限确认入口完成：`inspect_group_send_permission()` 返回 `known=true` 且 `can_send_messages=true` 后才能 `finalize_manual_verification()`。
+* 群验证会话只能由现有确认入口完成：`inspect_group_membership()` 返回 `known=true` 且 `joined=true` 后才能 `finalize_manual_verification()`；发言权限/慢速模式只记录为辅助信息，不能作为完成门槛。
 
 ### 4. Validation & Error Matrix
 
@@ -306,7 +306,7 @@ bot 图片验证码媒体字段复用 `conversation_messages.verification_media`
 * Bad：为显示 bot 图片把原始大图或账号/session/auth/proxy 信息写入聊天记录。
 * Bad：把 `startgroup` 或普通频道链接当成私聊 bot 验证，导致错误打开 bot 或误导操作者。
 * Bad：只因为按钮文本是 `点我验证` 就把任意裸 `t.me/<username>` 当成 bot；必须同时检查群验证上下文。
-* Bad：bot 按钮点击成功后直接把群验证会话标记为 completed，绕过群发言权限检查。
+* Bad：bot 按钮点击成功后直接把群验证会话标记为 completed，绕过群成员关系检查。
 
 ### 6. Tests Required
 

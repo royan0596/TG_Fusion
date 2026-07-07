@@ -183,6 +183,7 @@ from app.db import deactivate_license_state
 from app.db import save_group_profile
 from app.db import fetch_group_profile
 from app.db import inspect_group_send_permission
+from app.db import inspect_group_membership
 from app.db import clear_group_profiles
 from app.db import clear_tg_resource_ai_classification_suggestions
 from app.db import save_tg_resource_ai_classification_suggestions
@@ -1139,7 +1140,7 @@ async def click_verification_button(conversation_id: int, request: Request) -> d
 
 @router.post("/verification/conversations/{conversation_id}/manual-complete")
 async def complete_verification_manually(conversation_id: int) -> dict:
-    """检查账号是否已恢复群内发言权限，确认后完成验证会话。"""
+    """检查账号是否已入群，确认后完成验证会话。"""
     from app.db import TELEGRAM_CLIENTS
 
     async with aiosqlite.connect(DB_PATH) as db:
@@ -1149,12 +1150,12 @@ async def complete_verification_manually(conversation_id: int) -> dict:
         await cursor.close()
     if not row:
         result = {"ok": False, "message": "验证会话不存在"}
-        await _append_verification_action_history(conversation_id, {"action": "permission_check_complete", "ok": False, "message": result["message"]})
+        await _append_verification_action_history(conversation_id, {"action": "membership_check_complete", "ok": False, "message": result["message"]})
         return result
     conversation = dict(row)
     if conversation.get("status") != "pending_verification":
         result = {"ok": False, "message": "会话不是待验证状态"}
-        await _append_verification_action_history(conversation_id, {"action": "permission_check_complete", "ok": False, "message": result["message"]})
+        await _append_verification_action_history(conversation_id, {"action": "membership_check_complete", "ok": False, "message": result["message"]})
         return result
 
     account_id = int(conversation.get("account_id") or 0)
@@ -1162,23 +1163,27 @@ async def complete_verification_manually(conversation_id: int) -> dict:
     client = TELEGRAM_CLIENTS.get(account_id)
     is_connected = getattr(client, "is_connected", None)
     if client is None or (callable(is_connected) and not is_connected()):
-        message = "账号客户端未连接，无法确认验证是否完成 / Account client is not connected; cannot verify completion."
-        await _append_verification_action_history(conversation_id, {"action": "permission_check_complete", "ok": False, "message": message})
+        message = "账号客户端未连接，无法确认是否已入群 / Account client is not connected; cannot confirm group membership."
+        await _append_verification_action_history(conversation_id, {"action": "membership_check_complete", "ok": False, "message": message})
         return {"ok": False, "message": message}
 
-    permission = await inspect_group_send_permission(client, group_link)
-    if permission.get("known") and permission.get("can_send_messages") is True:
-        result = await finalize_manual_verification(conversation_id, action_text="系统确认账号已恢复发言权限 / Send permission restored")
-        await _append_verification_action_history(conversation_id, {"action": "permission_check_complete", "ok": bool(result.get("ok")), "message": str(result.get("message") or ""), "permission": permission})
+    membership = await inspect_group_membership(client, group_link)
+    try:
+        permission = await inspect_group_send_permission(client, group_link)
+    except Exception as exc:
+        permission = {"known": False, "can_send_messages": None, "send_permission_status": "unknown", "send_permission_scope": "unknown", "reason": str(exc).strip() or type(exc).__name__}
+    if membership.get("known") and membership.get("joined") is True:
+        result = await finalize_manual_verification(conversation_id, action_text="系统确认账号已入群 / Group membership confirmed")
+        await _append_verification_action_history(conversation_id, {"action": "membership_check_complete", "ok": bool(result.get("ok")), "message": str(result.get("message") or ""), "membership": membership, "permission": permission})
         return result
 
-    reason = str(permission.get("reason") or permission.get("send_permission_status") or "仍无法确认账号已恢复发言权限")
-    if permission.get("known") and permission.get("can_send_messages") is False:
-        message = f"账号仍无法在群内发言：{reason} / Account still cannot send messages in the group."
+    reason = str(membership.get("reason") or membership.get("membership_status") or "仍无法确认账号是否已入群")
+    if membership.get("known") and membership.get("joined") is False:
+        message = f"尚未确认账号已加入该群：{reason} / Account is not confirmed as a group member yet."
     else:
-        message = f"暂时无法确认账号是否已恢复发言权限：{reason} / Cannot confirm send permission yet."
-    await _append_verification_action_history(conversation_id, {"action": "permission_check_complete", "ok": False, "message": message, "permission": permission})
-    result = {"ok": False, "message": message, "permission": permission}
+        message = f"暂时无法确认账号是否已入群：{reason} / Cannot confirm group membership yet."
+    await _append_verification_action_history(conversation_id, {"action": "membership_check_complete", "ok": False, "message": message, "membership": membership, "permission": permission})
+    result = {"ok": False, "message": message, "membership": membership, "permission": permission}
     return result
 
 

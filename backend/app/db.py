@@ -9676,6 +9676,71 @@ def _group_send_permission_from_entity(entity: object, full_chat: object | None 
     return {"known": True, "can_send_messages": True, "send_permission_status": "can_send", "send_permission_scope": "none", "slow_mode_seconds": slow_mode_seconds, "reason": ""}
 
 
+def _telegram_not_participant_error(exc: Exception) -> bool:
+    error_type = type(exc).__name__
+    text = str(exc).lower()
+    return (
+        "usernotparticipant" in error_type.lower()
+        or "notparticipant" in error_type.lower()
+        or "not a participant" in text
+        or "not participant" in text
+        or "participant_id_invalid" in text
+    )
+
+
+def _participant_represents_joined(participant: object | None) -> bool:
+    if participant is None:
+        return False
+    participant_type = type(participant).__name__.lower()
+    if bool(getattr(participant, "left", False)):
+        return False
+    if bool(getattr(participant, "kicked", False)):
+        return False
+    if "left" in participant_type:
+        return False
+    if "banned" in participant_type and bool(getattr(participant, "left", False)):
+        return False
+    return True
+
+
+async def inspect_group_membership(client: object, raw_link: str) -> dict:
+    """Confirm whether the current account is a member of a group without sending messages."""
+    from telethon.tl.functions.channels import GetParticipantRequest
+    from telethon.tl.types import Channel
+    from telethon.tl.types import Chat
+
+    target = (raw_link or "").strip()
+    if not target:
+        return {"known": False, "joined": None, "membership_status": "unknown", "reason": "群链接为空"}
+    try:
+        entity = await client.get_entity(target)
+    except Exception as exc:
+        if _telegram_not_participant_error(exc):
+            return {"known": True, "joined": False, "membership_status": "not_member", "reason": str(exc).strip() or type(exc).__name__}
+        return {"known": False, "joined": None, "membership_status": "unknown", "reason": str(exc).strip() or type(exc).__name__}
+
+    if isinstance(entity, Channel):
+        if bool(getattr(entity, "broadcast", False)) and not bool(getattr(entity, "megagroup", False) or getattr(entity, "gigagroup", False)):
+            return {"known": True, "joined": False, "membership_status": "not_group", "reason": "目标是频道，不是群组"}
+        participant = None
+        try:
+            me = await client.get_me()
+            participant_result = await client(GetParticipantRequest(channel=entity, participant=me))
+            participant = getattr(participant_result, "participant", None)
+        except Exception as exc:
+            if _telegram_not_participant_error(exc):
+                return {"known": True, "joined": False, "membership_status": "not_member", "reason": str(exc).strip() or type(exc).__name__}
+            return {"known": False, "joined": None, "membership_status": "unknown", "reason": str(exc).strip() or type(exc).__name__}
+        joined = _participant_represents_joined(participant)
+        return {"known": True, "joined": joined, "membership_status": "member" if joined else "not_member", "reason": "" if joined else "账号不在该群中"}
+
+    if isinstance(entity, Chat):
+        # Telethon has no non-visible send-free participant probe for every basic Chat shape.
+        # Resolving a basic Chat through the current account normally means the account has access.
+        return {"known": True, "joined": True, "membership_status": "member", "reason": "basic_chat_accessible"}
+
+    return {"known": False, "joined": None, "membership_status": "unknown", "reason": f"不支持的群实体类型：{type(entity).__name__}"}
+
 def _availability_from_send_permission(permission: dict | None, *, fallback: str = "accessible") -> str:
     status = str((permission or {}).get("send_permission_status") or "").strip()
     scope = str((permission or {}).get("send_permission_scope") or "").strip()

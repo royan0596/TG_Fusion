@@ -109,6 +109,68 @@ class GroupSendPermissionTest(unittest.TestCase):
         self.assertEqual(permission["send_permission_scope"], "group")
 
 
+class GroupMembershipInspectionTest(unittest.IsolatedAsyncioTestCase):
+    async def test_participant_success_confirms_joined(self):
+        from telethon.tl.types import Channel
+
+        class FakeClient:
+            async def get_entity(self, target):
+                return Channel(id=1001, title="Example", photo=None, date=None, megagroup=True, access_hash=123)
+
+            async def get_me(self):
+                return SimpleNamespace(id=88)
+
+            async def __call__(self, request):
+                return SimpleNamespace(participant=SimpleNamespace())
+
+        result = await app_db.inspect_group_membership(FakeClient(), "https://t.me/example_group")
+
+        self.assertTrue(result["known"])
+        self.assertTrue(result["joined"])
+        self.assertEqual(result["membership_status"], "member")
+
+    async def test_not_participant_error_confirms_not_joined(self):
+        from telethon.tl.types import Channel
+
+        class UserNotParticipantError(Exception):
+            pass
+
+        class FakeClient:
+            async def get_entity(self, target):
+                return Channel(id=1001, title="Example", photo=None, date=None, megagroup=True, access_hash=123)
+
+            async def get_me(self):
+                return SimpleNamespace(id=88)
+
+            async def __call__(self, request):
+                raise UserNotParticipantError("The user is not a participant of this channel")
+
+        result = await app_db.inspect_group_membership(FakeClient(), "https://t.me/example_group")
+
+        self.assertTrue(result["known"])
+        self.assertFalse(result["joined"])
+        self.assertEqual(result["membership_status"], "not_member")
+
+    async def test_broadcast_channel_is_not_confirmed_as_joined_group(self):
+        from telethon.tl.types import Channel
+
+        class FakeClient:
+            async def get_entity(self, target):
+                return Channel(id=1001, title="Example Channel", photo=None, date=None, broadcast=True, megagroup=False, access_hash=123)
+
+            async def get_me(self):
+                raise AssertionError("broadcast channels should not require participant lookup")
+
+            async def __call__(self, request):
+                raise AssertionError("broadcast channels should not require participant lookup")
+
+        result = await app_db.inspect_group_membership(FakeClient(), "https://t.me/example_channel")
+
+        self.assertTrue(result["known"])
+        self.assertFalse(result["joined"])
+        self.assertEqual(result["membership_status"], "not_group")
+
+
 class GroupVerificationRuntimeTest(unittest.IsolatedAsyncioTestCase):
     async def assert_no_match(self, text, buttons=None):
         match = await _match_message(FakeMessage(text, buttons), 1001)
@@ -983,9 +1045,11 @@ class GroupVerificationFinalizeBulkJoinTest(unittest.IsolatedAsyncioTestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self._original_app_db_path = app_db.DB_PATH
         self._original_runtime_db_path = runtime.DB_PATH
+        self._original_api_db_path = app_api.DB_PATH
         self.db_path = Path(self._tmp.name) / "db.sqlite3"
         app_db.DB_PATH = self.db_path
         runtime.DB_PATH = self.db_path
+        app_api.DB_PATH = self.db_path
         async with aiosqlite.connect(self.db_path) as db:
             await db.executescript(
                 """
@@ -1099,6 +1163,8 @@ class GroupVerificationFinalizeBulkJoinTest(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         app_db.DB_PATH = self._original_app_db_path
         runtime.DB_PATH = self._original_runtime_db_path
+        app_api.DB_PATH = self._original_api_db_path
+        app_db.TELEGRAM_CLIENTS.pop(88, None)
         self._tmp.cleanup()
 
     async def _seed_bulk_join_pending_conversation(self, *, source="bulk_join_groups", target_count=1, target_success_count=0):
@@ -1227,6 +1293,120 @@ class GroupVerificationFinalizeBulkJoinTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(account_state[1], 0)
         self.assertEqual(attempt[0], "success")
         self.assertEqual(attempt[1], "")
+
+    async def test_manual_complete_finalizes_when_membership_joined_even_if_muted(self):
+        conversation_id, target_id = await self._seed_bulk_join_pending_conversation()
+        app_db.TELEGRAM_CLIENTS[88] = SimpleNamespace(is_connected=lambda: True)
+        original_membership = app_api.inspect_group_membership
+        original_permission = app_api.inspect_group_send_permission
+        async def fake_membership(client, link):
+            return {"known": True, "joined": True, "membership_status": "member", "reason": ""}
+
+        async def fake_permission(client, link):
+            return {"known": True, "can_send_messages": False, "send_permission_status": "muted", "reason": "new member cooldown"}
+
+        app_api.inspect_group_membership = fake_membership
+        app_api.inspect_group_send_permission = fake_permission
+        try:
+            result = await app_api.complete_verification_manually(conversation_id)
+        finally:
+            app_api.inspect_group_membership = original_membership
+            app_api.inspect_group_send_permission = original_permission
+
+        self.assertTrue(result["ok"])
+        async with aiosqlite.connect(self.db_path) as db:
+            target = await (await db.execute("SELECT status, success_count, skipped_count FROM bulk_join_group_targets WHERE id = ?", (target_id,))).fetchone()
+            conversation = await (await db.execute("SELECT status FROM conversations WHERE id = ?", (conversation_id,))).fetchone()
+        self.assertEqual(target[0], "success")
+        self.assertEqual(target[1], 1)
+        self.assertEqual(target[2], 0)
+        self.assertEqual(conversation[0], "completed")
+
+    async def test_manual_complete_finalizes_when_membership_joined_even_if_permission_snapshot_fails(self):
+        conversation_id, target_id = await self._seed_bulk_join_pending_conversation()
+        app_db.TELEGRAM_CLIENTS[88] = SimpleNamespace(is_connected=lambda: True)
+        original_membership = app_api.inspect_group_membership
+        original_permission = app_api.inspect_group_send_permission
+
+        async def fake_membership(client, link):
+            return {"known": True, "joined": True, "membership_status": "member", "reason": ""}
+
+        async def fake_permission(client, link):
+            raise RuntimeError("slow mode probe failed")
+
+        app_api.inspect_group_membership = fake_membership
+        app_api.inspect_group_send_permission = fake_permission
+        try:
+            result = await app_api.complete_verification_manually(conversation_id)
+        finally:
+            app_api.inspect_group_membership = original_membership
+            app_api.inspect_group_send_permission = original_permission
+
+        self.assertTrue(result["ok"])
+        async with aiosqlite.connect(self.db_path) as db:
+            target = await (await db.execute("SELECT status, success_count FROM bulk_join_group_targets WHERE id = ?", (target_id,))).fetchone()
+            conversation = await (await db.execute("SELECT status FROM conversations WHERE id = ?", (conversation_id,))).fetchone()
+        self.assertEqual(target[0], "success")
+        self.assertEqual(target[1], 1)
+        self.assertEqual(conversation[0], "completed")
+
+    async def test_manual_complete_keeps_pending_when_membership_known_false(self):
+        conversation_id, target_id = await self._seed_bulk_join_pending_conversation()
+        app_db.TELEGRAM_CLIENTS[88] = SimpleNamespace(is_connected=lambda: True)
+        original_membership = app_api.inspect_group_membership
+        original_permission = app_api.inspect_group_send_permission
+        async def fake_membership(client, link):
+            return {"known": True, "joined": False, "membership_status": "not_member", "reason": "not a participant"}
+
+        async def fake_permission(client, link):
+            return {"known": False, "can_send_messages": None, "send_permission_status": "unknown", "reason": "not checked"}
+
+        app_api.inspect_group_membership = fake_membership
+        app_api.inspect_group_send_permission = fake_permission
+        try:
+            result = await app_api.complete_verification_manually(conversation_id)
+        finally:
+            app_api.inspect_group_membership = original_membership
+            app_api.inspect_group_send_permission = original_permission
+
+        self.assertFalse(result["ok"])
+        self.assertIn("not confirmed", result["message"])
+        async with aiosqlite.connect(self.db_path) as db:
+            target = await (await db.execute("SELECT status, success_count, skipped_count FROM bulk_join_group_targets WHERE id = ?", (target_id,))).fetchone()
+            conversation = await (await db.execute("SELECT status FROM conversations WHERE id = ?", (conversation_id,))).fetchone()
+        self.assertEqual(target[0], "running")
+        self.assertEqual(target[1], 0)
+        self.assertEqual(target[2], 1)
+        self.assertEqual(conversation[0], "pending_verification")
+
+    async def test_manual_complete_keeps_pending_when_membership_unknown(self):
+        conversation_id, target_id = await self._seed_bulk_join_pending_conversation()
+        app_db.TELEGRAM_CLIENTS[88] = SimpleNamespace(is_connected=lambda: True)
+        original_membership = app_api.inspect_group_membership
+        original_permission = app_api.inspect_group_send_permission
+        async def fake_membership(client, link):
+            return {"known": False, "joined": None, "membership_status": "unknown", "reason": "RPC failed"}
+
+        async def fake_permission(client, link):
+            return {"known": False, "can_send_messages": None, "send_permission_status": "unknown", "reason": "not checked"}
+
+        app_api.inspect_group_membership = fake_membership
+        app_api.inspect_group_send_permission = fake_permission
+        try:
+            result = await app_api.complete_verification_manually(conversation_id)
+        finally:
+            app_api.inspect_group_membership = original_membership
+            app_api.inspect_group_send_permission = original_permission
+
+        self.assertFalse(result["ok"])
+        self.assertIn("Cannot confirm group membership", result["message"])
+        async with aiosqlite.connect(self.db_path) as db:
+            target = await (await db.execute("SELECT status, success_count, skipped_count FROM bulk_join_group_targets WHERE id = ?", (target_id,))).fetchone()
+            conversation = await (await db.execute("SELECT status FROM conversations WHERE id = ?", (conversation_id,))).fetchone()
+        self.assertEqual(target[0], "running")
+        self.assertEqual(target[1], 0)
+        self.assertEqual(target[2], 1)
+        self.assertEqual(conversation[0], "pending_verification")
 
 
 class ProxySubscriptionNodeSpeedTestTest(unittest.IsolatedAsyncioTestCase):
