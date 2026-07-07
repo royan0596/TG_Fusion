@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 from datetime import datetime
@@ -13,6 +14,10 @@ from pydantic import BaseModel
 import aiosqlite
 
 from app.db import DB_PATH
+
+
+BOT_REPLY_POLL_TIMEOUT_SECONDS = 5.0
+BOT_REPLY_POLL_INTERVAL_SECONDS = 0.5
 
 from app.db import bulk_import_proxies
 from app.db import bulk_import_tg_resources
@@ -350,11 +355,35 @@ async def _bot_message_verification_media_payload(client: Any, message: Any) -> 
     return [{"type": "image", "mime": mime, "size": size, "data_url": data_url}]
 
 
-async def _append_bot_messages(conversation_id: int, client: Any, peer: Any, bot_username: str, *, limit: int = 5) -> list[dict[str, Any]]:
+async def _append_bot_messages(
+    conversation_id: int,
+    client: Any,
+    peer: Any,
+    bot_username: str,
+    *,
+    limit: int = 5,
+    after_message_id: int | None = None,
+    before_context_messages: int = 0,
+) -> list[dict[str, Any]]:
     fetched: list[Any] = []
     async for message in client.iter_messages(peer, limit=max(1, limit)):
         fetched.append(message)
     fetched.reverse()
+    before_context_ids: set[str] = set()
+    if after_message_id is not None and before_context_messages > 0:
+        prior_inbound_ids: list[str] = []
+        for message in fetched:
+            if getattr(message, "out", False):
+                continue
+            message_id = str(getattr(message, "id", "") or "")
+            if not message_id:
+                continue
+            try:
+                if int(message_id) < int(after_message_id):
+                    prior_inbound_ids.append(message_id)
+            except (TypeError, ValueError):
+                continue
+        before_context_ids = set(prior_inbound_ids[-max(0, int(before_context_messages or 0)):])
     appended: list[dict[str, Any]] = []
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
@@ -364,6 +393,16 @@ async def _append_bot_messages(conversation_id: int, client: Any, peer: Any, bot
             message_id = str(getattr(message, "id", "") or "")
             if not message_id:
                 continue
+            is_after_message_id = True
+            if after_message_id is not None:
+                try:
+                    numeric_message_id = int(message_id)
+                    numeric_after_message_id = int(after_message_id)
+                    is_after_message_id = numeric_message_id > numeric_after_message_id
+                    if not is_after_message_id and message_id not in before_context_ids:
+                        continue
+                except (TypeError, ValueError):
+                    pass
             controls = _serialize_bot_message_controls(message)
             text = _bot_message_text(bot_username, message)
             controls_json = json.dumps(controls, ensure_ascii=False) if controls else ""
@@ -381,15 +420,73 @@ async def _append_bot_messages(conversation_id: int, client: Any, peer: Any, bot
                         "UPDATE conversation_messages SET text = ?, verification_buttons = ?, verification_media = ? WHERE id = ?",
                         (text, controls_json, media_json, exists["id"]),
                     )
-                    appended.append({"message_id": message_id, "controls": len(controls), "updated": True})
+                    appended.append({"message_id": message_id, "controls": len(controls), "updated": True, "after_message_id": is_after_message_id})
                 continue
             await db.execute(
                 "INSERT INTO conversation_messages(conversation_id, role, text, tg_message_id, verification_buttons, verification_media) VALUES (?, 'system', ?, ?, ?, ?)",
                 (conversation_id, text, f"bot:{message_id}", controls_json, media_json),
             )
-            appended.append({"message_id": message_id, "controls": len(controls)})
+            appended.append({"message_id": message_id, "controls": len(controls), "after_message_id": is_after_message_id})
         await db.commit()
     return appended
+
+
+async def _append_bot_no_reply_status(conversation_id: int, bot_username: str) -> None:
+    """Append/update a readable status when a started bot verification produced no visible reply."""
+    text = (
+        f"⚠️ 未收到 @{bot_username} 的 Bot 验证回复 / No bot verification reply was received from @{bot_username}.\n"
+        "请稍后重试该按钮，或在 Telegram 中重新打开群验证入口后再回到这里继续处理。 / "
+        "Please retry the button shortly, or reopen the Telegram-side group verification entry and continue here."
+    )
+    tg_message_id = f"bot-status:no-reply:{bot_username.lower()}"
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            "SELECT id, text FROM conversation_messages WHERE conversation_id = ? AND tg_message_id = ?",
+            (conversation_id, tg_message_id),
+        )
+        exists = await cursor.fetchone()
+        await cursor.close()
+        if exists:
+            if str(exists[1] or "") != text:
+                await db.execute("UPDATE conversation_messages SET text = ? WHERE id = ?", (text, exists[0]))
+        else:
+            await db.execute(
+                "INSERT INTO conversation_messages(conversation_id, role, text, tg_message_id) VALUES (?, 'system', ?, ?)",
+                (conversation_id, text, tg_message_id),
+            )
+        await db.commit()
+
+
+async def _append_bot_messages_until_reply(
+    conversation_id: int,
+    client: Any,
+    peer: Any,
+    bot_username: str,
+    *,
+    limit: int = 6,
+    after_message_id: int | None = None,
+    before_context_messages: int = 0,
+    timeout_seconds: float = BOT_REPLY_POLL_TIMEOUT_SECONDS,
+    interval_seconds: float = BOT_REPLY_POLL_INTERVAL_SECONDS,
+) -> list[dict[str, Any]]:
+    """Poll briefly for bot replies and append them before returning to the UI."""
+    deadline = asyncio.get_running_loop().time() + max(0.0, timeout_seconds)
+    all_appended: list[dict[str, Any]] = []
+    while True:
+        appended = await _append_bot_messages(
+            conversation_id,
+            client,
+            peer,
+            bot_username,
+            limit=limit,
+            after_message_id=after_message_id,
+            before_context_messages=before_context_messages,
+        )
+        all_appended.extend(appended)
+        has_reply_after_start = after_message_id is None or any(item.get("after_message_id", True) for item in appended)
+        if (appended and has_reply_after_start) or asyncio.get_running_loop().time() >= deadline:
+            return all_appended
+        await asyncio.sleep(max(0.0, interval_seconds))
 
 
 async def _update_bot_interaction_state(conversation_id: int, updates: dict[str, Any]) -> dict[str, Any]:
@@ -422,7 +519,8 @@ async def _start_bot_verification(conversation_id: int, client: Any, button: dic
     peer = await client.get_entity(bot_username)
     payload = str(metadata.get("start_payload") or "").strip()
     command = f"/start {payload}".strip()
-    await client.send_message(peer, command)
+    sent_message = await client.send_message(peer, command)
+    sent_message_id = getattr(sent_message, "id", None)
     peer_id = str(getattr(peer, "id", "") or bot_username)
     await _update_bot_interaction_state(conversation_id, {"bot_username": bot_username, "start_payload": payload, "peer_id": peer_id})
     async with aiosqlite.connect(DB_PATH) as db:
@@ -431,9 +529,19 @@ async def _start_bot_verification(conversation_id: int, client: Any, button: dic
             (conversation_id, f"已打开 Bot 验证 / Bot verification started: @{bot_username}"),
         )
         await db.commit()
-    import asyncio
-    await asyncio.sleep(1)
-    await _append_bot_messages(conversation_id, client, peer, bot_username, limit=6)
+    appended = await _append_bot_messages_until_reply(
+        conversation_id,
+        client,
+        peer,
+        bot_username,
+        limit=8,
+        after_message_id=sent_message_id if isinstance(sent_message_id, int) else None,
+        before_context_messages=1,
+        timeout_seconds=BOT_REPLY_POLL_TIMEOUT_SECONDS,
+        interval_seconds=BOT_REPLY_POLL_INTERVAL_SECONDS,
+    )
+    if not appended or not any(item.get("after_message_id", True) for item in appended):
+        await _append_bot_no_reply_status(conversation_id, bot_username)
     return {"ok": True, "message": "已打开 Bot 私聊验证，请在当前会话继续回答；完成后点击检查发言权限 / Bot private verification opened. Continue here, then check send permission."}
 
 
@@ -1138,9 +1246,7 @@ async def click_bot_verification_control(conversation_id: int, request: Request)
                 (conversation_id, f"已选择 Bot 选项 / Bot option selected: {control.get('text') or control_index}"),
             )
             await db.commit()
-        import asyncio
-        await asyncio.sleep(1)
-        await _append_bot_messages(conversation_id, client, peer, bot_username, limit=6)
+        await _append_bot_messages_until_reply(conversation_id, client, peer, bot_username, limit=6, timeout_seconds=2.0)
         await _append_verification_action_history(conversation_id, {"action": action_name, "ok": True, "message": str(control.get("text") or ""), "bot_username": bot_username, "bot_message_id": message_id})
         return {"ok": True, "message": "Bot 操作已发送，请继续处理或检查发言权限 / Bot action sent. Continue or check send permission."}
     except Exception as exc:
@@ -1229,9 +1335,7 @@ async def answer_verification_text(conversation_id: int, request: Request) -> di
                     (conversation_id, message_text),
                 )
                 await db.commit()
-            import asyncio
-            await asyncio.sleep(1)
-            await _append_bot_messages(conversation_id, client, peer, bot_username, limit=6)
+            await _append_bot_messages_until_reply(conversation_id, client, peer, bot_username, limit=6, timeout_seconds=2.0)
             await _append_verification_action_history(conversation_id, {"action": "bot_answer", "ok": True, "message": "operator message sent", "bot_username": bot_username})
             return {"ok": True, "message": "Bot 回答已发送，请继续处理或检查发言权限 / Bot answer sent. Continue or check send permission."}
 

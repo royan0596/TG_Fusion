@@ -9,7 +9,9 @@ from types import SimpleNamespace
 import aiosqlite
 
 from app import db as app_db
+from app import api as app_api
 from app.api import _bot_message_text
+from app.api import _start_bot_verification
 from app.api import _serialize_bot_message_controls
 from app.group_verification_runtime import VerificationMatch
 from app.group_verification_runtime import AccountIdentity
@@ -140,6 +142,10 @@ class GroupVerificationRuntimeTest(unittest.IsolatedAsyncioTestCase):
             {"bot_username": "GuardBot", "start_payload": "abc123", "url": "https://t.me/GuardBot?start=abc123"},
         )
         self.assertEqual(
+            normalize_bot_start_url("https://t.me/xiaoku?start=join_123"),
+            {"bot_username": "xiaoku", "start_payload": "join_123", "url": "https://t.me/xiaoku?start=join_123"},
+        )
+        self.assertEqual(
             normalize_bot_start_url("tg://resolve?domain=GuardBot&start=payload")["start_payload"],
             "payload",
         )
@@ -163,23 +169,76 @@ class GroupVerificationRuntimeTest(unittest.IsolatedAsyncioTestCase):
             bot_start_metadata_from_button({"type": "url", "text": "点我验证", "bot_username": "GuardBot", "start_payload": "abc123"}),
             {"bot_username": "GuardBot", "start_payload": "abc123"},
         )
+        self.assertEqual(
+            bot_start_metadata_from_button({"type": "url", "text": "点我验证", "url": "https://t.me/xiaoku?start=join_123"}),
+            {"bot_username": "xiaoku", "start_payload": "join_123", "url": "https://t.me/xiaoku?start=join_123"},
+        )
         self.assertIsNone(bot_start_metadata_from_button({"type": "url", "text": "点我验证", "url": "https://t.me/example_channel"}))
         self.assertIsNone(bot_start_metadata_from_button({"type": "url", "text": "点我验证 tgbot"}))
 
     async def test_bot_start_button_is_preserved_with_action_hint(self):
         message = FakeMessage(
             "欢迎 @newuser，请点击按钮完成机器人验证后再回群发言",
-            [[url_button("开始 Bot 验证", "t.me/GuardBot?start=join_123")]],
+            [[url_button("开始 Bot 验证", "t.me/xiaoku?start=join_123")]],
         )
         buttons = extract_buttons(message)
 
         self.assertEqual(buttons[0]["action_hint"], "start_bot_verification")
-        self.assertEqual(buttons[0]["bot_username"], "GuardBot")
+        self.assertEqual(buttons[0]["bot_username"], "xiaoku")
         self.assertEqual(buttons[0]["start_payload"], "join_123")
 
         match = await _match_message(message, 1001)
         self.assertIsNotNone(match)
         self.assertEqual(match.buttons[0]["action_hint"], "start_bot_verification")
+
+    async def test_bare_bot_username_verification_button_starts_bot_with_empty_payload(self):
+        message = FakeMessage(
+            "欢迎 @newuser，请点击下方按钮完成机器人验证后再回群发言",
+            [[url_button("点我验证", "t.me/mbot")]],
+        )
+
+        buttons = extract_buttons(message, message.text)
+
+        self.assertEqual(buttons[0]["action_hint"], "start_bot_verification")
+        self.assertEqual(buttons[0]["bot_username"], "mbot")
+        self.assertEqual(buttons[0]["start_payload"], "")
+        self.assertEqual(
+            bot_start_metadata_from_button(buttons[0]),
+            {"bot_username": "mbot", "start_payload": "", "url": "t.me/mbot"},
+        )
+
+        match = await _match_message(message, 1001)
+
+        self.assertIsNotNone(match)
+        self.assertEqual(match.buttons[0]["action_hint"], "start_bot_verification")
+        self.assertEqual(match.buttons[0]["bot_username"], "mbot")
+        self.assertEqual(match.buttons[0]["start_payload"], "")
+
+    async def test_bare_channel_url_without_verification_context_is_not_bot_start(self):
+        await self.assert_no_match(
+            "欢迎加入，官方频道 https://t.me/example_channel 会发布公告",
+            [[url_button("官方频道", "https://t.me/example_channel")]],
+        )
+
+        buttons = extract_buttons(FakeMessage("官方频道", [[url_button("官方频道", "https://t.me/example_channel")]]), "官方频道")
+
+        self.assertNotEqual(buttons[0].get("action_hint"), "start_bot_verification")
+        self.assertIsNone(bot_start_metadata_from_button(buttons[0], "官方频道"))
+
+    async def test_bare_channel_url_with_generic_welcome_and_verify_button_is_not_bot_start(self):
+        context = "欢迎 @newuser 加入，官方频道会发布公告"
+        buttons = extract_buttons(FakeMessage(context, [[url_button("点我验证", "https://t.me/example_channel")]]), context)
+
+        self.assertNotEqual(buttons[0].get("action_hint"), "start_bot_verification")
+        self.assertIsNone(bot_start_metadata_from_button(buttons[0], context))
+
+    async def test_bare_bot_username_with_timed_join_context_is_bot_start(self):
+        context = "欢迎 @newuser 加入，请在 2 分钟内点击下方按钮，否则将被移除"
+        buttons = extract_buttons(FakeMessage(context, [[url_button("点我验证", "mbot")]]), context)
+
+        self.assertEqual(buttons[0]["action_hint"], "start_bot_verification")
+        self.assertEqual(buttons[0]["bot_username"], "mbot")
+        self.assertEqual(buttons[0]["start_payload"], "")
 
     def test_bot_poll_question_is_used_as_message_text(self):
         message = SimpleNamespace(
@@ -644,6 +703,237 @@ class GroupVerificationRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("raw", decision)
         self.assertNotIn(secret, json.dumps(decision, ensure_ascii=False))
         self.assertNotIn("image answer debug", json.dumps(decision, ensure_ascii=False))
+
+
+class BotPrivateVerificationStartTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._original_api_db_path = app_api.DB_PATH
+        self._original_timeout = app_api.BOT_REPLY_POLL_TIMEOUT_SECONDS
+        self._original_interval = app_api.BOT_REPLY_POLL_INTERVAL_SECONDS
+        self.db_path = Path(self._tmp.name) / "db.sqlite3"
+        app_api.DB_PATH = self.db_path
+        app_api.BOT_REPLY_POLL_TIMEOUT_SECONDS = 0.08
+        app_api.BOT_REPLY_POLL_INTERVAL_SECONDS = 0.001
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.executescript(
+                """
+                CREATE TABLE conversations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id INTEGER NOT NULL DEFAULT 1,
+                    account_id INTEGER,
+                    status TEXT NOT NULL DEFAULT 'pending_verification',
+                    verification_data TEXT NOT NULL DEFAULT '{}',
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE TABLE conversation_messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    conversation_id INTEGER NOT NULL,
+                    role TEXT NOT NULL DEFAULT 'system',
+                    text TEXT NOT NULL DEFAULT '',
+                    tg_message_id TEXT NOT NULL DEFAULT '',
+                    verification_buttons TEXT NOT NULL DEFAULT '',
+                    verification_media TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                """
+            )
+            cursor = await db.execute("INSERT INTO conversations(account_id, verification_data) VALUES (88, '{}')")
+            self.conversation_id = int(cursor.lastrowid)
+            await db.commit()
+
+    async def asyncTearDown(self):
+        app_api.DB_PATH = self._original_api_db_path
+        app_api.BOT_REPLY_POLL_TIMEOUT_SECONDS = self._original_timeout
+        app_api.BOT_REPLY_POLL_INTERVAL_SECONDS = self._original_interval
+        self._tmp.cleanup()
+
+    async def _message_texts(self):
+        async with aiosqlite.connect(self.db_path) as db:
+            cursor = await db.execute("SELECT role, text, tg_message_id FROM conversation_messages ORDER BY id")
+            rows = await cursor.fetchall()
+            await cursor.close()
+        return [(row[0], row[1], row[2]) for row in rows]
+
+    async def _message_rows(self):
+        async with aiosqlite.connect(self.db_path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT role, text, tg_message_id, verification_media FROM conversation_messages ORDER BY id"
+            )
+            rows = await cursor.fetchall()
+            await cursor.close()
+        return [dict(row) for row in rows]
+
+    async def test_start_bot_verification_polls_and_appends_delayed_reply(self):
+        class FakeClient:
+            def __init__(self):
+                self.iter_calls = 0
+
+            async def get_entity(self, username):
+                return SimpleNamespace(id=7001, username=username)
+
+            async def send_message(self, peer, text):
+                return SimpleNamespace(id=10, out=True, raw_text=text)
+
+            async def iter_messages(self, peer, limit=6):
+                self.iter_calls += 1
+                messages = [] if self.iter_calls == 1 else [
+                    SimpleNamespace(
+                        id=11,
+                        out=False,
+                        raw_text="请选择正确答案 9 + 1",
+                        message="请选择正确答案 9 + 1",
+                        text="请选择正确答案 9 + 1",
+                        reply_markup=None,
+                        media=None,
+                    )
+                ]
+                for message in messages:
+                    yield message
+
+        result = await _start_bot_verification(
+            self.conversation_id,
+            FakeClient(),
+            {"type": "url", "url": "https://t.me/GuardBot?start=abc"},
+        )
+
+        self.assertTrue(result["ok"])
+        texts = self._text_blob(await self._message_texts())
+        self.assertIn("Bot verification started: @GuardBot", texts)
+        self.assertIn("🤖 @GuardBot", texts)
+        self.assertIn("请选择正确答案 9 + 1", texts)
+        self.assertNotIn("No bot verification reply", texts)
+
+    async def test_start_bot_verification_appends_actionable_status_when_no_reply(self):
+        class SilentClient:
+            async def get_entity(self, username):
+                return SimpleNamespace(id=7001, username=username)
+
+            async def send_message(self, peer, text):
+                return SimpleNamespace(id=20, out=True, raw_text=text)
+
+            async def iter_messages(self, peer, limit=6):
+                if False:
+                    yield None
+
+        result = await _start_bot_verification(
+            self.conversation_id,
+            SilentClient(),
+            {"type": "url", "url": "https://t.me/GuardBot?start=abc"},
+        )
+
+        self.assertTrue(result["ok"])
+        texts = self._text_blob(await self._message_texts())
+        self.assertIn("Bot verification started: @GuardBot", texts)
+        self.assertIn("未收到 @GuardBot 的 Bot 验证回复", texts)
+        self.assertIn("No bot verification reply was received", texts)
+        self.assertIn("reopen the Telegram-side group verification", texts)
+
+    async def test_start_bot_verification_includes_bounded_prior_captcha_context_for_shown_above_prompt(self):
+        class CaptchaMessage:
+            def __init__(self, message_id, text, *, media_bytes=None, out=False):
+                self.id = message_id
+                self.out = out
+                self.raw_text = text
+                self.message = text
+                self.text = text
+                self.reply_markup = None
+                self.media = object() if media_bytes is not None else None
+                self.file = SimpleNamespace(mime_type="image/png") if media_bytes is not None else None
+                self.photo = object() if media_bytes is not None else None
+                self._media_bytes = media_bytes
+
+            async def download_media(self, file=bytes):
+                return self._media_bytes
+
+        class ContextClient:
+            async def get_entity(self, username):
+                return SimpleNamespace(id=7001, username=username)
+
+            async def send_message(self, peer, text):
+                return SimpleNamespace(id=100, out=True, raw_text=text)
+
+            async def iter_messages(self, peer, limit=8):
+                messages = [
+                    CaptchaMessage(101, "Type the text shown above. You have 3 attempt(s)."),
+                    CaptchaMessage(100, "/start abc", out=True),
+                    CaptchaMessage(98, "Captcha image is above this prompt", media_bytes=b"captcha-image"),
+                    CaptchaMessage(96, "unrelated old bot message"),
+                ]
+                for message in messages[-limit:]:
+                    yield message
+
+        result = await _start_bot_verification(
+            self.conversation_id,
+            ContextClient(),
+            {"type": "url", "url": "https://t.me/GuardBot?start=abc"},
+        )
+
+        self.assertTrue(result["ok"])
+        rows = await self._message_rows()
+        texts = self._text_blob([(row["role"], row["text"], row["tg_message_id"]) for row in rows])
+        self.assertIn("Captcha image is above this prompt", texts)
+        self.assertIn("Type the text shown above. You have 3 attempt(s).", texts)
+        self.assertNotIn("unrelated old bot message", texts)
+        media_rows = [row for row in rows if row["tg_message_id"] == "bot:98"]
+        self.assertEqual(len(media_rows), 1)
+        media = json.loads(media_rows[0]["verification_media"])
+        self.assertEqual(media[0]["type"], "image")
+        self.assertEqual(media[0]["size"], len(b"captcha-image"))
+        self.assertTrue(media[0]["data_url"].startswith("data:image/png;base64,"))
+        self.assertNotIn("No bot verification reply", texts)
+
+    async def test_prior_captcha_context_uses_message_count_not_numeric_id_distance(self):
+        class CaptchaMessage:
+            def __init__(self, message_id, text, *, media_bytes=None, out=False):
+                self.id = message_id
+                self.out = out
+                self.raw_text = text
+                self.message = text
+                self.text = text
+                self.reply_markup = None
+                self.media = object() if media_bytes is not None else None
+                self.file = SimpleNamespace(mime_type="image/png") if media_bytes is not None else None
+                self.photo = object() if media_bytes is not None else None
+                self._media_bytes = media_bytes
+
+            async def download_media(self, file=bytes):
+                return self._media_bytes
+
+        class ContextClient:
+            async def get_entity(self, username):
+                return SimpleNamespace(id=7001, username=username)
+
+            async def send_message(self, peer, text):
+                return SimpleNamespace(id=1000, out=True, raw_text=text)
+
+            async def iter_messages(self, peer, limit=8):
+                messages = [
+                    CaptchaMessage(1001, "Type the text shown above. You have 3 attempt(s)."),
+                    CaptchaMessage(1000, "/start abc", out=True),
+                    CaptchaMessage(900, "Captcha image separated by service messages", media_bytes=b"captcha-image"),
+                    CaptchaMessage(100, "unrelated old bot message"),
+                ]
+                for message in messages[-limit:]:
+                    yield message
+
+        result = await _start_bot_verification(
+            self.conversation_id,
+            ContextClient(),
+            {"type": "url", "url": "https://t.me/GuardBot?start=abc"},
+        )
+
+        self.assertTrue(result["ok"])
+        rows = await self._message_rows()
+        texts = self._text_blob([(row["role"], row["text"], row["tg_message_id"]) for row in rows])
+        self.assertIn("Captcha image separated by service messages", texts)
+        self.assertIn("Type the text shown above. You have 3 attempt(s).", texts)
+        self.assertNotIn("unrelated old bot message", texts)
+
+    @staticmethod
+    def _text_blob(rows):
+        return "\n".join(row[1] for row in rows)
 
 
 class GroupVerificationFinalizeBulkJoinTest(unittest.IsolatedAsyncioTestCase):

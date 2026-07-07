@@ -260,6 +260,7 @@ bot 图片验证码媒体字段复用 `conversation_messages.verification_media`
 * 普通频道/群链接即使按钮文案像“点我验证”，只要缺少强验证上下文，不得被重分类为 bot 私聊入口。
 * 启动 bot 验证后，`verification_data` 只能保存轻量状态，例如 bot username、start payload、peer id、last message id 和 action history；不得保存 session、auth key、代理密码或 API key。
 * 启动 bot 验证发送 `/start` 后必须短暂轮询 bot 私聊消息再返回接口结果；如果 bot 已回复或稍后回复，应把可见 bot 消息追加到当前验证会话。
+* 如果 bot 回复引用“上方内容”（例如 `Type the text shown above`），启动后可带入 `/start` 前紧邻的少量入站 bot 消息作为上下文；这个窗口必须按抓取后的消息顺序计数，不能按 Telegram message ID 数值距离判断，因为 message ID 可能存在大间隔。
 * 如果短暂轮询后仍没有可见 bot 回复，必须追加一条可读、可操作的 no-reply 状态，提示操作者稍后重试按钮或重新打开 Telegram 侧群验证入口；不能只保留“Bot verification started”。
 * bot 私聊消息必须序列化成现有 `conversation_messages` 可展示结构；重复抓到同一条 bot 消息且文本或控件变化时，应更新已有消息，避免 bot 编辑后 UI 保持旧题目/旧选项。
 * bot 私聊图片/照片验证码必须写入同一条代理消息的 `verification_media` 字段，使用现有 data URL 格式和大小限制；前端应通过已有验证媒体展示路径显示图片，不新增 UI 协议。
@@ -280,6 +281,8 @@ bot 图片验证码媒体字段复用 `conversation_messages.verification_media`
 | 普通欢迎/公告上下文中按钮为 `点我验证` 且 URL 为 `https://t.me/example_channel` | 不标记为私聊 bot 验证 |
 | 旧按钮只有 `text=点我验证` 且无 URL/metadata | 不执行 bot 验证，保持人工处理 |
 | bot `/start` 后短暂延迟才回复 | 在接口返回前轮询并追加 bot 回复 |
+| bot `/start` 后回复 `Type the text shown above` 且前一条入站 bot 消息是图片验证码 | 同时追加前一条入站 bot 消息及其 `verification_media`，但不追加更旧无关历史 |
+| `/start` 前紧邻验证码消息的 message ID 与 `/start` ID 数值差距很大 | 仍按消息顺序把这条紧邻入站消息纳入上下文 |
 | bot `/start` 后无可见回复 | 追加可读 no-reply 状态，提示重试或重新打开 Telegram 侧入口 |
 | bot 消息包含图片验证码且大小在限制内 | `verification_media` 保存 `data:image/...;base64,...`，候选按钮仍写入 `verification_buttons` |
 | bot 图片验证码超过大小限制 | `verification_media` 保存 skipped payload，文本/按钮继续展示 |
@@ -294,10 +297,12 @@ bot 图片验证码媒体字段复用 `conversation_messages.verification_media`
 * Good：群内 `点我验证` 是 `https://t.me/TGBot?start=token`，系统打开 `@TGBot` 私聊，显示 “请选择正确答案 9 + 1” 和 `14/10/1/15` 选项。
 * Good：群内验证正文提示“请在 1 分钟内点击按钮完成验证”，按钮 `点我验证 -> t.me/mbot`，系统打开 `@mbot` 私聊并发送 `/start`。
 * Good：bot 回复“请点击图片中正确的验证码”并附带图片和 `YZKL/Y1KL/GEAS/210A` 按钮，系统消息同时展示图片、文字和候选按钮。
+* Good：bot 回复 `Type the text shown above`，系统同时展示 `/start` 前紧邻的验证码图片消息，即使两条 Telegram message ID 数值相差很大。
 * Good：bot 编辑同一条 quiz 消息后，系统更新已存 bot 消息文本和控件，而不是追加重复旧消息。
 * Base：bot 返回普通文字问题，操作者在验证会话输入框发送答案到 bot 私聊。
 * Bad：bot quiz 只有选项没有题目，正文显示 `[Bot message with unsupported media]`。
 * Bad：bot 图片验证码只显示文字和选项，不保存 `verification_media`，导致操作者无法看图选择。
+* Bad：用 `after_message_id - 1` 这类数值距离推断“上一条消息”，导致 Telegram message ID 有间隔时漏掉真正紧邻的验证码图片。
 * Bad：为显示 bot 图片把原始大图或账号/session/auth/proxy 信息写入聊天记录。
 * Bad：把 `startgroup` 或普通频道链接当成私聊 bot 验证，导致错误打开 bot 或误导操作者。
 * Bad：只因为按钮文本是 `点我验证` 就把任意裸 `t.me/<username>` 当成 bot；必须同时检查群验证上下文。
@@ -312,6 +317,8 @@ bot 图片验证码媒体字段复用 `conversation_messages.verification_media`
 * `startgroup` 和普通频道 URL 不会被识别为私聊 bot 验证。
 * 旧 URL 按钮可通过 URL 或明确 metadata 兼容启动，纯文本旧按钮不会被猜测执行。
 * bot `/start` 后延迟回复时，启动入口会在返回前追加 bot 回复。
+* bot 回复 `Type the text shown above` 时，会展示 `/start` 前紧邻的验证码上下文，并断言更旧无关历史不会被追加。
+* `/start` 前紧邻验证码消息与 `/start` message ID 存在大数值间隔时，仍按消息顺序纳入该验证码上下文。
 * bot `/start` 后没有回复时，会话会追加可读 no-reply 状态。
 * bot 图片验证码消息会写入 `verification_media` data URL，且 `verification_buttons` 仍包含候选按钮。
 * bot 图片过大、下载失败或无 bytes 时不抛异常，并保留文本/按钮展示。
