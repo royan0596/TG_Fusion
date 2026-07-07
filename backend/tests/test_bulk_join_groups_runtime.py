@@ -23,6 +23,14 @@ def test_cannot_find_entity_error_is_target_invalid_group_link():
     assert runtime._target_error_code(Exception('Cannot find any entity corresponding to "tg://chat/3579410128"')) == "INVALID_GROUP_LINK"
 
 
+def test_nobody_is_using_username_error_is_target_invalid_group_link():
+    error = (
+        'Nobody is using this username, or the username is unacceptable. If the latter, '
+        'it must match r"[a-zA-Z][\\w\\d]{3,30}[a-zA-Z\\d]" (caused by ResolveUsernameRequest)'
+    )
+    assert runtime._target_error_code(Exception(error)) == "INVALID_GROUP_LINK"
+
+
 class FakeDisconnectedClient:
     def is_connected(self):
         return False
@@ -525,6 +533,99 @@ def test_missing_username_terminal_error_marks_successful_target_partial_and_unc
 
         assert target == (1, 1, "partial", "GROUP_NOT_FOUND", error_message)
         assert await app_db.claim_next_bulk_join_target(100, 38) is None
+
+    asyncio.run(run_test())
+
+
+def test_nobody_using_username_terminal_error_marks_target_failed_and_unclaimable(monkeypatch, tmp_path):
+    async def run_test():
+        monkeypatch.setattr(app_db, "DB_PATH", tmp_path / "db.sqlite3")
+
+        async with aiosqlite.connect(app_db.DB_PATH) as db:
+            await db.execute(
+                """
+                CREATE TABLE bulk_join_group_targets (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id INTEGER NOT NULL,
+                    tg_resource_id INTEGER,
+                    tg_chat_id TEXT NOT NULL DEFAULT '',
+                    group_link TEXT NOT NULL DEFAULT '',
+                    display_link TEXT NOT NULL DEFAULT '',
+                    success_count INTEGER NOT NULL DEFAULT 0,
+                    failed_count INTEGER NOT NULL DEFAULT 0,
+                    skipped_count INTEGER NOT NULL DEFAULT 0,
+                    target_count INTEGER NOT NULL DEFAULT 3,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    error_code TEXT NOT NULL DEFAULT '',
+                    error_message TEXT NOT NULL DEFAULT '',
+                    group_name TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE bulk_join_group_attempts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id INTEGER NOT NULL,
+                    target_id INTEGER NOT NULL,
+                    account_id INTEGER NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    error_code TEXT NOT NULL DEFAULT '',
+                    error_message TEXT NOT NULL DEFAULT '',
+                    floodwait_until TEXT NOT NULL DEFAULT '',
+                    started_at TEXT,
+                    completed_at TEXT,
+                    updated_at TEXT
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE account_joined_groups (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    account_id INTEGER NOT NULL,
+                    tg_resource_id INTEGER,
+                    tg_chat_id TEXT NOT NULL DEFAULT '',
+                    link TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'active'
+                )
+                """
+            )
+            await db.execute(
+                """
+                INSERT INTO bulk_join_group_targets(id, task_id, group_link, display_link, target_count, success_count, status)
+                VALUES (19, 100, 'https://t.me/example1', 'https://t.me/example1', 3, 0, 'running')
+                """
+            )
+            await db.execute(
+                """
+                INSERT INTO bulk_join_group_attempts(task_id, target_id, account_id, status)
+                VALUES (100, 19, 266, 'running')
+                """
+            )
+            await db.commit()
+
+        error_message = (
+            'Nobody is using this username, or the username is unacceptable. If the latter, '
+            'it must match r"[a-zA-Z][\\w\\d]{3,30}[a-zA-Z\\d]" (caused by ResolveUsernameRequest)'
+        )
+        await app_db.update_bulk_join_attempt_result(
+            100,
+            19,
+            266,
+            "failed",
+            error_code=runtime._target_error_code(Exception(error_message)),
+            error_message=error_message,
+        )
+
+        async with aiosqlite.connect(app_db.DB_PATH) as db:
+            target = await (await db.execute(
+                "SELECT success_count, failed_count, status, error_code, error_message FROM bulk_join_group_targets WHERE id = 19"
+            )).fetchone()
+
+        assert target == (0, 1, "failed", "INVALID_GROUP_LINK", error_message)
+        assert await app_db.claim_next_bulk_join_target(100, 267) is None
 
     asyncio.run(run_test())
 

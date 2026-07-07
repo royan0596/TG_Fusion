@@ -166,7 +166,12 @@ def _floodwait_result(exc: Exception) -> dict | None:
 
 def _target_error_code(exc: Exception) -> str:
     text = f"{type(exc).__name__} {exc}".upper()
-    if "USERNAME_INVALID" in text or "INVITE_HASH_INVALID" in text or "CANNOT FIND ANY ENTITY" in text:
+    if (
+        "USERNAME_INVALID" in text
+        or "INVITE_HASH_INVALID" in text
+        or "CANNOT FIND ANY ENTITY" in text
+        or "NOBODY IS USING THIS USERNAME" in text
+    ):
         return "INVALID_GROUP_LINK"
     if (
         "USERNAME_NOT_OCCUPIED" in text
