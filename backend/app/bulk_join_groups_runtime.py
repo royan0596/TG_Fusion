@@ -243,7 +243,19 @@ async def _run_account(task_id: int, account_id: int, config: dict) -> dict:
                 await update_bulk_join_account_state(task_id, account_id, "cooldown", success_delta=success, failed_delta=failed, skipped_delta=skipped, next_available_at=next_available_at, floodwait_until=floodwait.get("floodwait_until") or None, error_message=floodwait["error_message"])
                 return {"ok": False, "message": floodwait["error_message"], "error_code": floodwait["error_code"]}
             code = _target_error_code(exc)
-            status = "skipped" if code in {"ALREADY_JOINED", "USER_CHANNELS_TOO_MUCH"} else "failed"
+            if code == "USER_CHANNELS_TOO_MUCH":
+                skipped += 1
+                message = "账号已达到 Telegram 加群/频道数量上限，停止继续给该账号派发加群目标"
+                await update_bulk_join_attempt_result(task_id, target_id, account_id, "skipped", error_code=code, error_message=message)
+                await update_bulk_join_account_state(task_id, account_id, "error", success_delta=success, failed_delta=failed, skipped_delta=skipped, error_message=message)
+                await _log_event(
+                    "warning",
+                    "bulk_join_account_join_limit_reached",
+                    f"批量加群账号达到加群/频道数量上限：任务 {task_id} 账号 {account_id} 目标 {target_id}（{group_link}）停止派发：{message}",
+                    {"task_id": task_id, "account_id": account_id, "target_id": target_id, "group_link": group_link, "error_code": code, "reason": message, "error": str(exc)},
+                )
+                return {"ok": False, "message": message, "error_code": code}
+            status = "skipped" if code == "ALREADY_JOINED" else "failed"
             if status == "skipped":
                 skipped += 1
             else:
@@ -277,6 +289,7 @@ async def run_bulk_join_groups_task(task_id: int) -> None:
             await restore_due_bulk_join_accounts(task_id)
             account_ids = await fetch_pending_bulk_join_account_ids(task_id, max_concurrent)
             if not account_ids:
+                await _log_event("warning", "bulk_join_no_available_accounts", f"批量加群任务 {task_id} 仍有未完成目标，但没有可用账号继续派发，停止任务派发", {"task_id": task_id, "reason": "NO_AVAILABLE_ACCOUNTS"})
                 await finalize_unmet_bulk_join_targets(task_id)
                 await _set_task_status(task_id, "completed")
                 return

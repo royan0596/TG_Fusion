@@ -171,6 +171,87 @@ def test_run_account_treats_requested_join_as_success_without_failure(monkeypatc
     asyncio.run(run_test())
 
 
+def test_run_account_stops_dispatch_when_account_hits_join_limit(monkeypatch, tmp_path):
+    calls: dict[str, object] = {"attempts": [], "events": [], "states": [], "claimed": []}
+    targets = [
+        {"id": 7, "display_link": "https://t.me/limit_group"},
+        {"id": 8, "display_link": "https://t.me/should_not_be_claimed"},
+    ]
+
+    async def fake_update_account_state(*args, **kwargs):
+        calls["states"].append((args, kwargs))
+        return None
+
+    async def fake_runtime_ready(*args, **kwargs):
+        return {"ok": True}
+
+    async def fake_is_task_stopped(task_id: int):
+        return False
+
+    async def fake_claim_next_target(task_id: int, account_id: int):
+        if targets:
+            target = targets.pop(0)
+            calls["claimed"].append(target["id"])
+            return target
+        return None
+
+    async def fake_check_account_risk(*args, **kwargs):
+        return {"allow": True}
+
+    async def fake_join_group(*args, **kwargs):
+        raise Exception("USER_CHANNELS_TOO_MUCH")
+
+    async def fake_update_attempt_result(*args, **kwargs):
+        calls["attempts"].append((args, kwargs))
+        return None
+
+    async def fake_log_event(*args, **kwargs):
+        calls["events"].append((args, kwargs))
+        return None
+
+    async def fake_sleep(*args, **kwargs):
+        raise AssertionError("account should stop before sleeping for another dispatch")
+
+    async def run_test():
+        monkeypatch.setattr(runtime, "DB_PATH", tmp_path / "runtime.sqlite3")
+        monkeypatch.setattr(runtime, "TELEGRAM_CLIENTS", {36: object()})
+        monkeypatch.setattr(runtime, "update_bulk_join_account_state", fake_update_account_state)
+        monkeypatch.setattr(runtime, "_ensure_account_runtime_ready", fake_runtime_ready)
+        monkeypatch.setattr(runtime, "_is_task_stopped", fake_is_task_stopped)
+        monkeypatch.setattr(runtime, "claim_next_bulk_join_target", fake_claim_next_target)
+        monkeypatch.setattr(runtime, "_check_account_risk", fake_check_account_risk)
+        monkeypatch.setattr(runtime, "_join_group", fake_join_group)
+        monkeypatch.setattr(runtime, "update_bulk_join_attempt_result", fake_update_attempt_result)
+        monkeypatch.setattr(runtime, "_log_event", fake_log_event)
+        monkeypatch.setattr(runtime.asyncio, "sleep", fake_sleep)
+
+        result = await runtime._run_account(100, 36, {"join_interval_seconds": 1, "account_cooldown_hours": 0})
+
+        assert result["ok"] is False
+        assert result["error_code"] == "USER_CHANNELS_TOO_MUCH"
+        assert calls["claimed"] == [7]
+
+        attempt_args, attempt_kwargs = calls["attempts"][0]
+        assert attempt_args[3] == "skipped"
+        assert attempt_kwargs["error_code"] == "USER_CHANNELS_TOO_MUCH"
+        assert "加群/频道数量上限" in attempt_kwargs["error_message"]
+
+        final_state_args, final_state_kwargs = calls["states"][-1]
+        assert final_state_args[2] == "error"
+        assert final_state_kwargs["success_delta"] == 0
+        assert final_state_kwargs["failed_delta"] == 0
+        assert final_state_kwargs["skipped_delta"] == 1
+        assert "加群/频道数量上限" in final_state_kwargs["error_message"]
+
+        event_args, _ = calls["events"][0]
+        assert event_args[0] == "warning"
+        assert event_args[1] == "bulk_join_account_join_limit_reached"
+        assert "停止派发" in event_args[2]
+        assert "批量加群失败" not in event_args[2]
+
+    asyncio.run(run_test())
+
+
 def test_requested_join_success_result_increments_target_and_keeps_pending_message(monkeypatch, tmp_path):
     async def run_test():
         monkeypatch.setattr(app_db, "DB_PATH", tmp_path / "db.sqlite3")
@@ -313,6 +394,117 @@ def test_bulk_join_task_replaces_failed_account_while_targets_remain(monkeypatch
         assert calls["accounts"] == [1, 2]
         assert calls["completed"] is True
         assert calls["finalized"] is False
+
+    asyncio.run(run_test())
+
+
+def test_bulk_join_task_logs_when_unfinished_targets_have_no_pending_accounts(monkeypatch):
+    calls: dict[str, object] = {"completed": False, "finalized": False, "events": []}
+
+    async def fake_release_stale(task_id: int):
+        return None
+
+    async def fake_config(task_id: int):
+        return {"max_concurrent_accounts": 1, "join_interval_seconds": 1, "account_cooldown_hours": 0}
+
+    async def fake_is_task_stopped(task_id: int):
+        return False
+
+    async def fake_has_unfinished(task_id: int):
+        return True
+
+    async def fake_restore_due(task_id: int):
+        return 0
+
+    async def fake_fetch_pending(task_id: int, limit: int):
+        return []
+
+    async def fake_run_account(*args, **kwargs):
+        raise AssertionError("no account should run when pending account list is empty")
+
+    async def fake_set_task_status(task_id: int, status: str):
+        if status == "completed":
+            calls["completed"] = True
+
+    async def fake_finalize_unmet(task_id: int):
+        calls["finalized"] = True
+        return {"ok": True, "updated": 1}
+
+    async def fake_log_event(*args, **kwargs):
+        calls["events"].append((args, kwargs))
+        return None
+
+    async def run_test():
+        monkeypatch.setattr(runtime, "_release_stale_running_records", fake_release_stale)
+        monkeypatch.setattr(runtime, "fetch_bulk_join_groups_config", fake_config)
+        monkeypatch.setattr(runtime, "_is_task_stopped", fake_is_task_stopped)
+        monkeypatch.setattr(runtime, "_has_unfinished_targets", fake_has_unfinished)
+        monkeypatch.setattr(runtime, "restore_due_bulk_join_accounts", fake_restore_due)
+        monkeypatch.setattr(runtime, "fetch_pending_bulk_join_account_ids", fake_fetch_pending)
+        monkeypatch.setattr(runtime, "_run_account", fake_run_account)
+        monkeypatch.setattr(runtime, "_set_task_status", fake_set_task_status)
+        monkeypatch.setattr(runtime, "finalize_unmet_bulk_join_targets", fake_finalize_unmet)
+        monkeypatch.setattr(runtime, "_log_event", fake_log_event)
+
+        await runtime.run_bulk_join_groups_task(100)
+
+        assert calls["finalized"] is True
+        assert calls["completed"] is True
+        assert len(calls["events"]) == 1
+        event_args, _ = calls["events"][0]
+        assert event_args[0] == "warning"
+        assert event_args[1] == "bulk_join_no_available_accounts"
+        assert "没有可用账号继续派发" in event_args[2]
+
+    asyncio.run(run_test())
+
+
+def test_join_limit_error_account_state_is_not_restored_by_due_cooldown(monkeypatch, tmp_path):
+    async def run_test():
+        monkeypatch.setattr(app_db, "DB_PATH", tmp_path / "db.sqlite3")
+
+        async with aiosqlite.connect(app_db.DB_PATH) as db:
+            await db.execute(
+                """
+                CREATE TABLE bulk_join_group_account_states (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id INTEGER NOT NULL,
+                    account_id INTEGER NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    next_available_at TEXT,
+                    floodwait_until TEXT,
+                    error_message TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT
+                )
+                """
+            )
+            await db.execute(
+                """
+                INSERT INTO bulk_join_group_account_states(task_id, account_id, status, next_available_at, floodwait_until, error_message)
+                VALUES
+                    (100, 36, 'error', '2000-01-01 00:00:00', '2000-01-01T00:00:00+00:00', '账号已达到 Telegram 加群/频道数量上限'),
+                    (100, 37, 'cooldown', '2000-01-01 00:00:00', '2000-01-01T00:00:00+00:00', '触发限流')
+                """
+            )
+            await db.commit()
+
+        restored = await app_db.restore_due_bulk_join_accounts(100)
+
+        async with aiosqlite.connect(app_db.DB_PATH) as db:
+            cursor = await db.execute(
+                """
+                SELECT account_id, status, next_available_at, floodwait_until, error_message
+                FROM bulk_join_group_account_states
+                WHERE task_id = 100
+                ORDER BY account_id
+                """
+            )
+            rows = await cursor.fetchall()
+            await cursor.close()
+
+        assert restored == 1
+        assert rows[0] == (36, "error", "2000-01-01 00:00:00", "2000-01-01T00:00:00+00:00", "账号已达到 Telegram 加群/频道数量上限")
+        assert rows[1] == (37, "pending", None, None, "")
 
     asyncio.run(run_test())
 
