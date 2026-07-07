@@ -14,7 +14,7 @@
 
 ### 2. Signatures
 
-权限检测结果由 `backend/app/db.py` 的 `_group_send_permission_from_entity(entity, full_chat)` 和 `inspect_group_send_permission(client, raw_link)` 产出。
+权限检测结果由 `backend/app/db.py` 的 `_group_send_permission_from_entity(entity, full_chat, participant=None)` 和 `inspect_group_send_permission(client, raw_link)` 产出。
 
 ```python
 {
@@ -49,6 +49,8 @@
 * `send_permission_scope == "group"` 且 `status == "muted"` 时，可写入 `availability="muted"`。
 * `status == "channel"` 或 `kind == "channel"` 时，可写入 `availability="read_only"`。
 * `status == "can_send"` 时，可写入 `availability="can_send"`。
+* `inspect_group_send_permission()` 检查频道/超级群时，应优先用当前账号的 fresh participant `banned_rights` 判断账号级禁言；`entity.banned_rights` 只能作为无法取得 participant 时的兜底，避免验证码解除后使用 stale entity 权限误报仍被禁言。
+* `entity.default_banned_rights` 表示群默认限制，必须优先于 participant/account 维度权限。
 
 ### 4. Validation & Error Matrix
 

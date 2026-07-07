@@ -67,6 +67,48 @@ def url_button(text, url="https://t.me/example"):
     return {"text": text, "data": b"", "url": url}
 
 
+class GroupSendPermissionTest(unittest.TestCase):
+    def test_fresh_participant_overrides_stale_entity_account_ban(self):
+        entity = SimpleNamespace(broadcast=False, megagroup=True, default_banned_rights=None, banned_rights=SimpleNamespace(send_messages=True))
+        participant = SimpleNamespace(banned_rights=None)
+
+        permission = app_db._group_send_permission_from_entity(entity, None, participant)
+
+        self.assertTrue(permission["known"])
+        self.assertTrue(permission["can_send_messages"])
+        self.assertEqual(permission["send_permission_status"], "can_send")
+        self.assertEqual(permission["send_permission_scope"], "none")
+
+    def test_fresh_participant_active_ban_is_account_muted(self):
+        entity = SimpleNamespace(broadcast=False, megagroup=True, default_banned_rights=None, banned_rights=None)
+        participant = SimpleNamespace(banned_rights=SimpleNamespace(send_messages=True))
+
+        permission = app_db._group_send_permission_from_entity(entity, None, participant)
+
+        self.assertFalse(permission["can_send_messages"])
+        self.assertEqual(permission["send_permission_status"], "muted")
+        self.assertEqual(permission["send_permission_scope"], "account")
+
+    def test_group_default_ban_precedes_participant_permission(self):
+        entity = SimpleNamespace(broadcast=False, megagroup=True, default_banned_rights=SimpleNamespace(send_messages=True), banned_rights=None)
+        participant = SimpleNamespace(banned_rights=None)
+
+        permission = app_db._group_send_permission_from_entity(entity, None, participant)
+
+        self.assertFalse(permission["can_send_messages"])
+        self.assertEqual(permission["send_permission_status"], "muted")
+        self.assertEqual(permission["send_permission_scope"], "group")
+
+    def test_broadcast_channel_remains_read_only(self):
+        entity = SimpleNamespace(broadcast=True, megagroup=False, gigagroup=False, default_banned_rights=None, banned_rights=None)
+
+        permission = app_db._group_send_permission_from_entity(entity)
+
+        self.assertFalse(permission["can_send_messages"])
+        self.assertEqual(permission["send_permission_status"], "channel")
+        self.assertEqual(permission["send_permission_scope"], "group")
+
+
 class GroupVerificationRuntimeTest(unittest.IsolatedAsyncioTestCase):
     async def assert_no_match(self, text, buttons=None):
         match = await _match_message(FakeMessage(text, buttons), 1001)

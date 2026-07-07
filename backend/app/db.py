@@ -9662,13 +9662,16 @@ def _banned_rights_block_text(rights: object) -> bool:
     return bool(getattr(rights, "send_messages", False) or getattr(rights, "send_plain", False))
 
 
-def _group_send_permission_from_entity(entity: object, full_chat: object | None = None) -> dict:
+def _group_send_permission_from_entity(entity: object, full_chat: object | None = None, participant: object | None = None) -> dict:
     slow_mode_seconds = int(getattr(full_chat, "slowmode_seconds", 0) or 0)
     if bool(getattr(entity, "broadcast", False)) and not bool(getattr(entity, "megagroup", False) or getattr(entity, "gigagroup", False)):
         return {"known": True, "can_send_messages": False, "send_permission_status": "channel", "send_permission_scope": "group", "slow_mode_seconds": slow_mode_seconds, "reason": "目标是频道，普通账号不能直接群内发言"}
     if _banned_rights_block_text(getattr(entity, "default_banned_rights", None)):
         return {"known": True, "can_send_messages": False, "send_permission_status": "muted", "send_permission_scope": "group", "slow_mode_seconds": slow_mode_seconds, "reason": "该群默认禁止成员发言"}
-    if _banned_rights_block_text(getattr(entity, "banned_rights", None)):
+    participant_rights = getattr(participant, "banned_rights", None) if participant is not None else None
+    if _banned_rights_block_text(participant_rights):
+        return {"known": True, "can_send_messages": False, "send_permission_status": "muted", "send_permission_scope": "account", "slow_mode_seconds": slow_mode_seconds, "reason": "当前账号在该群被禁言"}
+    if participant is None and _banned_rights_block_text(getattr(entity, "banned_rights", None)):
         return {"known": True, "can_send_messages": False, "send_permission_status": "muted", "send_permission_scope": "account", "slow_mode_seconds": slow_mode_seconds, "reason": "当前账号在该群被禁言"}
     return {"known": True, "can_send_messages": True, "send_permission_status": "can_send", "send_permission_scope": "none", "slow_mode_seconds": slow_mode_seconds, "reason": ""}
 
@@ -9777,6 +9780,7 @@ async def _update_tg_resource_probe_status(db: aiosqlite.Connection, raw_link: s
 
 
 async def inspect_group_send_permission(client: object, raw_link: str) -> dict:
+    from telethon.tl.functions.channels import GetParticipantRequest
     from telethon.tl.functions.channels import GetFullChannelRequest
     from telethon.tl.functions.messages import GetFullChatRequest
     from telethon.tl.types import Channel
@@ -9799,7 +9803,19 @@ async def inspect_group_send_permission(client: object, raw_link: str) -> dict:
             full_chat = getattr(full, "full_chat", None)
     except Exception:
         full_chat = None
-    return _group_send_permission_from_entity(entity, full_chat)
+    participant = None
+    if isinstance(entity, Channel):
+        try:
+            participant_result = await client(GetParticipantRequest(entity, "me"))
+            participant = getattr(participant_result, "participant", None)
+        except Exception:
+            try:
+                me = await client.get_me()
+                participant_result = await client(GetParticipantRequest(entity, me))
+                participant = getattr(participant_result, "participant", None)
+            except Exception:
+                participant = None
+    return _group_send_permission_from_entity(entity, full_chat, participant)
 
 
 async def _fetch_telegram_group_snapshot(raw_link: str, account_ids: set[int]) -> dict | None:
