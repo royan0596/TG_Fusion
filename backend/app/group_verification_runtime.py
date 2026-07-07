@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import mimetypes
 import re
 from dataclasses import dataclass
 from datetime import datetime
@@ -390,39 +391,78 @@ def build_verification_debug_snapshot(request: GroupVerificationRequest, match: 
 def _verification_media_mime(message: Any) -> str:
     file_info = getattr(message, "file", None)
     mime = str(getattr(file_info, "mime_type", "") or "")
-    if mime:
+    if mime and mime.lower() not in {"application/octet-stream", "binary/octet-stream"}:
         return mime
     media = getattr(message, "media", None)
     document = getattr(media, "document", None)
-    mime = str(getattr(document, "mime_type", "") or "")
-    if mime:
-        return mime
+    document_mime = str(getattr(document, "mime_type", "") or "")
+    if document_mime and document_mime.lower() not in {"application/octet-stream", "binary/octet-stream"}:
+        return document_mime
+    filename = str(getattr(file_info, "name", "") or getattr(file_info, "file_name", "") or "")
+    if not filename:
+        for attribute in list(getattr(document, "attributes", None) or []):
+            filename = str(getattr(attribute, "file_name", "") or "")
+            if filename:
+                break
+    if filename:
+        guessed_mime = mimetypes.guess_type(filename)[0]
+        if guessed_mime:
+            return guessed_mime
     if getattr(message, "photo", None) is not None:
         return "image/jpeg"
+    return mime or document_mime
+
+
+def _is_telegram_animation_media(message: Any) -> bool:
+    media = getattr(message, "media", None)
+    document = getattr(media, "document", None)
+    attributes = list(getattr(document, "attributes", None) or [])
+    attributes.extend(list(getattr(getattr(message, "file", None), "attributes", None) or []))
+    for attribute in attributes:
+        name = type(attribute).__name__.lower()
+        if "animated" in name:
+            return True
+    return bool(getattr(message, "gif", None))
+
+
+def _verification_media_type(message: Any, mime: str) -> str:
+    normalized = mime.lower()
+    if normalized.startswith("image/"):
+        return "image"
+    if normalized.startswith("video/") and _is_telegram_animation_media(message):
+        return "video"
     return ""
 
 
-async def _build_verification_media_payload(request: GroupVerificationRequest, match: VerificationMatch) -> list[dict[str, Any]]:
-    message = match.message
-    mime = _verification_media_mime(message)
-    if not mime.startswith("image/"):
-        return []
-    media_bytes = None
+async def _download_verification_media_bytes(client: Any, message: Any) -> bytes | None:
     download_media = getattr(message, "download_media", None)
+    if callable(download_media):
+        return await download_media(file=bytes)
+    if client is not None:
+        return await client.download_media(message, file=bytes)
+    return None
+
+
+async def _build_verification_media_payload_for_message(client: Any, message: Any) -> list[dict[str, Any]]:
+    mime = _verification_media_mime(message)
+    media_type = _verification_media_type(message, mime)
+    if not media_type:
+        return []
     try:
-        if callable(download_media):
-            media_bytes = await download_media(file=bytes)
-        elif request.client is not None:
-            media_bytes = await request.client.download_media(message, file=bytes)
+        media_bytes = await _download_verification_media_bytes(client, message)
     except Exception:
-        return []
+        return [{"type": media_type, "mime": mime, "skipped": True, "reason": "media_unavailable"}]
     if not media_bytes:
-        return []
+        return [{"type": media_type, "mime": mime, "skipped": True, "reason": "media_unavailable"}]
     size = len(media_bytes)
     if size > MAX_VERIFICATION_MEDIA_BYTES:
-        return [{"type": "image", "mime": mime, "size": size, "skipped": True, "reason": "media_too_large"}]
+        return [{"type": media_type, "mime": mime, "size": size, "skipped": True, "reason": "media_too_large"}]
     data_url = f"data:{mime};base64,{base64.b64encode(media_bytes).decode('ascii')}"
-    return [{"type": "image", "mime": mime, "size": size, "data_url": data_url}]
+    return [{"type": media_type, "mime": mime, "size": size, "data_url": data_url}]
+
+
+async def _build_verification_media_payload(request: GroupVerificationRequest, match: VerificationMatch) -> list[dict[str, Any]]:
+    return await _build_verification_media_payload_for_message(request.client, match.message)
 
 
 def _encode_button_data(value: Any) -> tuple[str, str]:

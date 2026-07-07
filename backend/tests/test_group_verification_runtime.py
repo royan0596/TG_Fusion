@@ -620,6 +620,140 @@ class GroupVerificationRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload[0]["size"], len(media_bytes))
         self.assertTrue(payload[0]["data_url"].startswith("data:image/png;base64,"))
 
+    async def test_verification_media_payload_preserves_animated_gif(self):
+        media_bytes = b"GIF89a-fake"
+        message = FakeMessage("请选择正确验证码", [[callback_button("zk55")]], media_bytes=media_bytes, mime_type="image/gif")
+        match = VerificationMatch(
+            True,
+            0.8,
+            "button_quiz",
+            "ButtonQuizHandler",
+            message,
+            "123",
+            1001,
+            message.text,
+            [{"text": "zk55", "type": "callback"}],
+            [],
+            "当前验证类型需人工处理",
+        )
+        request = GroupVerificationRequest(
+            task_id=77,
+            account_id=88,
+            group_link="https://t.me/example_group",
+            entity=SimpleNamespace(id=1001),
+            client=None,
+            source="test",
+        )
+
+        payload = await _build_verification_media_payload(request, match)
+
+        self.assertEqual(payload[0]["type"], "image")
+        self.assertEqual(payload[0]["mime"], "image/gif")
+        self.assertEqual(payload[0]["size"], len(media_bytes))
+        self.assertTrue(payload[0]["data_url"].startswith("data:image/gif;base64,"))
+
+    async def test_verification_media_payload_infers_gif_mime_from_document_filename(self):
+        media_bytes = b"GIF89a-fake"
+        message = FakeMessage("请选择正确验证码", [[callback_button("zk55")]], media_bytes=media_bytes, mime_type="application/octet-stream")
+        message.media = SimpleNamespace(document=SimpleNamespace(mime_type="", attributes=[SimpleNamespace(file_name="captcha.gif")]))
+        match = VerificationMatch(
+            True,
+            0.8,
+            "button_quiz",
+            "ButtonQuizHandler",
+            message,
+            "123",
+            1001,
+            message.text,
+            [{"text": "zk55", "type": "callback"}],
+            [],
+            "当前验证类型需人工处理",
+        )
+        request = GroupVerificationRequest(
+            task_id=77,
+            account_id=88,
+            group_link="https://t.me/example_group",
+            entity=SimpleNamespace(id=1001),
+            client=None,
+            source="test",
+        )
+
+        payload = await _build_verification_media_payload(request, match)
+
+        self.assertEqual(payload[0]["type"], "image")
+        self.assertEqual(payload[0]["mime"], "image/gif")
+        self.assertTrue(payload[0]["data_url"].startswith("data:image/gif;base64,"))
+
+    async def test_verification_media_payload_preserves_telegram_animation_document(self):
+        class DocumentAttributeAnimatedFake:
+            pass
+
+        media_bytes = b"fake-mp4-animation"
+        message = FakeMessage("请选择正确验证码", [[callback_button("zk55")]], media_bytes=None)
+        message._media_bytes = media_bytes
+        message.file = SimpleNamespace(mime_type="video/mp4", attributes=[DocumentAttributeAnimatedFake()])
+        message.photo = None
+        match = VerificationMatch(
+            True,
+            0.8,
+            "button_quiz",
+            "ButtonQuizHandler",
+            message,
+            "123",
+            1001,
+            message.text,
+            [{"text": "zk55", "type": "callback"}],
+            [],
+            "当前验证类型需人工处理",
+        )
+        request = GroupVerificationRequest(
+            task_id=77,
+            account_id=88,
+            group_link="https://t.me/example_group",
+            entity=SimpleNamespace(id=1001),
+            client=None,
+            source="test",
+        )
+
+        payload = await _build_verification_media_payload(request, match)
+
+        self.assertEqual(payload[0]["type"], "video")
+        self.assertEqual(payload[0]["mime"], "video/mp4")
+        self.assertEqual(payload[0]["size"], len(media_bytes))
+        self.assertTrue(payload[0]["data_url"].startswith("data:video/mp4;base64,"))
+
+    async def test_verification_media_payload_records_unavailable_media_reason(self):
+        class UnavailableMediaMessage(FakeMessage):
+            async def download_media(self, file=bytes):
+                raise RuntimeError("download failed")
+
+        message = UnavailableMediaMessage("请选择正确验证码", [[callback_button("zk55")]], media_bytes=b"fake-image")
+        match = VerificationMatch(
+            True,
+            0.8,
+            "button_quiz",
+            "ButtonQuizHandler",
+            message,
+            "123",
+            1001,
+            message.text,
+            [{"text": "zk55", "type": "callback"}],
+            [],
+            "当前验证类型需人工处理",
+        )
+        request = GroupVerificationRequest(
+            task_id=77,
+            account_id=88,
+            group_link="https://t.me/example_group",
+            entity=SimpleNamespace(id=1001),
+            client=None,
+            source="test",
+        )
+
+        payload = await _build_verification_media_payload(request, match)
+
+        self.assertEqual(payload, [{"type": "image", "mime": "image/png", "skipped": True, "reason": "media_unavailable"}])
+
     async def test_button_quiz_with_confident_ai_decision_auto_clicks(self):
         clicked = {}
         recorded = {}

@@ -264,7 +264,10 @@ bot 图片验证码媒体字段复用 `conversation_messages.verification_media`
 * 如果短暂轮询后仍没有可见 bot 回复，必须追加一条可读、可操作的 no-reply 状态，提示操作者稍后重试按钮或重新打开 Telegram 侧群验证入口；不能只保留“Bot verification started”。
 * bot 私聊消息必须序列化成现有 `conversation_messages` 可展示结构；重复抓到同一条 bot 消息且文本或控件变化时，应更新已有消息，避免 bot 编辑后 UI 保持旧题目/旧选项。
 * bot 私聊图片/照片验证码必须写入同一条代理消息的 `verification_media` 字段，使用现有 data URL 格式和大小限制；前端应通过已有验证媒体展示路径显示图片，不新增 UI 协议。
+* bot 私聊和群内按钮验证码中的 GIF/动图媒体也必须进入同一 `verification_media` 展示协议：`image/gif` 保持为 `type="image"` data URL；Telegram animated document/video 类媒体可保存为有界 `type="video"` data URL，由前端用验证媒体区域展示。
+* Telegram document MIME 为 `application/octet-stream` 或缺失时，如果文件名/属性能保守推断为 GIF 或动画媒体，应使用推断出的可展示 MIME；不能因为泛 MIME 直接丢弃验证码媒体。
 * bot 私聊媒体下载失败时不得中断消息代理；应保留文本和按钮，`verification_media` 可为空。媒体超过大小限制时保存 bounded skip payload（`skipped=true`、`reason=media_too_large`、`size`、`mime`），不得保存原始大图。
+* 群内按钮验证码媒体下载失败时同样不得静默消失；应保存 bounded skip payload（例如 `skipped=true`、`reason=media_unavailable`、`mime`），让人工处理页展示可读的不可用原因。
 * 重复抓到同一条 bot 消息时，若 `text`、`verification_buttons` 或 `verification_media` 任一变化，都必须更新已有 `conversation_messages` 行。
 * bot poll/quiz 消息如果普通文本为空，必须从 `message.media.poll.question` 或 `title` 提取可读题目；不能显示 `[Bot message with unsupported media]` 让操作者无法答题。
 * bot inline callback 和 poll/quiz 选项只表示 bot 私聊动作；成功后不得自动完成群验证。
@@ -287,6 +290,9 @@ bot 图片验证码媒体字段复用 `conversation_messages.verification_media`
 | bot 消息包含图片验证码且大小在限制内 | `verification_media` 保存 `data:image/...;base64,...`，候选按钮仍写入 `verification_buttons` |
 | bot 图片验证码超过大小限制 | `verification_media` 保存 skipped payload，文本/按钮继续展示 |
 | bot 图片验证码下载失败或无 bytes | `verification_media` 为空，文本/按钮继续展示，接口不报错 |
+| 群内按钮验证码为 `image/gif` 或文件名可推断为 `.gif` | `verification_media` 保存 `data:image/gif;base64,...`，候选按钮继续展示 |
+| 群内按钮验证码为 Telegram animated document/video | `verification_media` 保存有界 `type="video"` payload，候选按钮继续展示 |
+| 群内按钮验证码媒体下载失败 | `verification_media` 保存 skipped payload 并在前端展示不可用原因 |
 | 同一 `bot:<message_id>` 再次抓到且媒体变化 | 更新原 `conversation_messages.verification_media` |
 | bot poll/quiz 无普通文本但有 question/title | 使用 question/title 作为消息正文并保留选项控件 |
 | bot action 成功但群仍不可发言 | 会话保持 `pending_verification`，提示继续检查/处理 |
@@ -297,11 +303,16 @@ bot 图片验证码媒体字段复用 `conversation_messages.verification_media`
 * Good：群内 `点我验证` 是 `https://t.me/TGBot?start=token`，系统打开 `@TGBot` 私聊，显示 “请选择正确答案 9 + 1” 和 `14/10/1/15` 选项。
 * Good：群内验证正文提示“请在 1 分钟内点击按钮完成验证”，按钮 `点我验证 -> t.me/mbot`，系统打开 `@mbot` 私聊并发送 `/start`。
 * Good：bot 回复“请点击图片中正确的验证码”并附带图片和 `YZKL/Y1KL/GEAS/210A` 按钮，系统消息同时展示图片、文字和候选按钮。
+* Good：群内按钮验证码附带闪烁 GIF，人工验证页在候选按钮上方显示 GIF，操作者能按图选择正确按钮。
+* Good：Telegram 把 GIF 作为 `application/octet-stream` document 返回，但文件名是 `captcha.gif`，系统仍推断为 `image/gif` 并展示。
+* Good：验证码媒体下载失败时，人工验证页显示“媒体不可用/下载失败”原因，而不是只剩候选按钮。
 * Good：bot 回复 `Type the text shown above`，系统同时展示 `/start` 前紧邻的验证码图片消息，即使两条 Telegram message ID 数值相差很大。
 * Good：bot 编辑同一条 quiz 消息后，系统更新已存 bot 消息文本和控件，而不是追加重复旧消息。
 * Base：bot 返回普通文字问题，操作者在验证会话输入框发送答案到 bot 私聊。
 * Bad：bot quiz 只有选项没有题目，正文显示 `[Bot message with unsupported media]`。
 * Bad：bot 图片验证码只显示文字和选项，不保存 `verification_media`，导致操作者无法看图选择。
+* Bad：群内 GIF 验证码因为 MIME 是 `application/octet-stream` 或 animated document 就被丢弃，导致人工验证页只能猜候选按钮。
+* Bad：媒体下载失败时返回空列表，前端没有任何提示，操作者不知道是无图验证还是系统漏图。
 * Bad：用 `after_message_id - 1` 这类数值距离推断“上一条消息”，导致 Telegram message ID 有间隔时漏掉真正紧邻的验证码图片。
 * Bad：为显示 bot 图片把原始大图或账号/session/auth/proxy 信息写入聊天记录。
 * Bad：把 `startgroup` 或普通频道链接当成私聊 bot 验证，导致错误打开 bot 或误导操作者。
@@ -321,7 +332,9 @@ bot 图片验证码媒体字段复用 `conversation_messages.verification_media`
 * `/start` 前紧邻验证码消息与 `/start` message ID 存在大数值间隔时，仍按消息顺序纳入该验证码上下文。
 * bot `/start` 后没有回复时，会话会追加可读 no-reply 状态。
 * bot 图片验证码消息会写入 `verification_media` data URL，且 `verification_buttons` 仍包含候选按钮。
+* 群内 GIF/animated document 验证码会写入 `verification_media`，静态图片验证码行为保持不变。
 * bot 图片过大、下载失败或无 bytes 时不抛异常，并保留文本/按钮展示。
+* 群内验证码媒体过大或下载失败时不抛异常，并保存可见 skipped payload。
 * 重复抓取同一 bot 消息时，媒体 payload 变化会更新已有行。
 * bot poll/quiz 普通文本为空时，序列化消息正文包含 question/title，且选项仍为 `bot_poll_option` 控件。
 * bot action 成功不调用 `finalize_manual_verification()`；完成仍由权限检查路径决定。
@@ -374,4 +387,19 @@ await insert_bot_message(text=text, verification_buttons=controls_json)
 ```python
 media_json = json.dumps(await bot_message_media_payload(message), ensure_ascii=False)
 await insert_bot_message(text=text, verification_buttons=controls_json, verification_media=media_json)
+```
+
+#### Wrong
+
+```python
+if not mime.startswith("image/"):
+    return []
+```
+
+#### Correct
+
+```python
+media = await build_verification_media_payload(client, message)
+# Supports image/gif, conservatively inferred GIF filenames, animated video payloads,
+# and bounded skipped payloads for unavailable media.
 ```

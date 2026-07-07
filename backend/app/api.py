@@ -197,10 +197,9 @@ from app.group_verification_runtime import click_verification_callback
 from app.group_verification_runtime import bot_start_metadata_from_button
 from app.group_verification_runtime import finalize_manual_verification
 from app.group_verification_runtime import is_stale_callback_error
-from app.group_verification_runtime import MAX_VERIFICATION_MEDIA_BYTES
 from app.group_verification_runtime import resolve_verification_peer
 from app.group_verification_runtime import STALE_CALLBACK_USER_MESSAGE
-from app.group_verification_runtime import _verification_media_mime
+from app.group_verification_runtime import _build_verification_media_payload_for_message
 
 
 router = APIRouter(prefix="/api")
@@ -335,25 +334,7 @@ def _bot_message_text(bot_username: str, message: Any) -> str:
 
 async def _bot_message_verification_media_payload(client: Any, message: Any) -> list[dict[str, Any]]:
     """Return bounded image media payloads for proxied bot private-chat captcha messages."""
-    mime = _verification_media_mime(message)
-    if not mime.startswith("image/"):
-        return []
-    media_bytes = None
-    download_media = getattr(message, "download_media", None)
-    try:
-        if callable(download_media):
-            media_bytes = await download_media(file=bytes)
-        elif client is not None:
-            media_bytes = await client.download_media(message, file=bytes)
-    except Exception:
-        return []
-    if not media_bytes:
-        return []
-    size = len(media_bytes)
-    if size > MAX_VERIFICATION_MEDIA_BYTES:
-        return [{"type": "image", "mime": mime, "size": size, "skipped": True, "reason": "media_too_large"}]
-    data_url = f"data:{mime};base64,{base64.b64encode(media_bytes).decode('ascii')}"
-    return [{"type": "image", "mime": mime, "size": size, "data_url": data_url}]
+    return await _build_verification_media_payload_for_message(client, message)
 
 
 async def _append_bot_messages(

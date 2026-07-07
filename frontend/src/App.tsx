@@ -6329,6 +6329,24 @@ function formatChatConsoleText(
   );
 }
 
+function formatVerificationMediaUnavailable(
+  item: VerificationMedia,
+  t: (key: string, params?: Record<string, string | number>) => string,
+) {
+  const reason = String(item.reason || "").trim();
+  const reasonText = reason
+    ? reason === "media_too_large"
+      ? "media too large"
+      : reason === "media_unavailable"
+        ? "media unavailable"
+        : reason
+    : "media unavailable";
+  const details = [reasonText, item.mime || "", item.size ? String(item.size) + " bytes" : ""]
+    .filter(Boolean)
+    .join(" - ");
+  return t("tasksConsole.verificationMediaUnavailable") + " (" + details + ")";
+}
+
 function formatConversationTitle(
   title: string,
   t: (key: string, params?: Record<string, string | number>) => string,
@@ -7279,12 +7297,14 @@ function TasksConsole({
                   // 验证消息特殊渲染
                   if (
                     message.role === "system" &&
-                    message.verification_buttons
+                    (message.verification_buttons || message.verification_media)
                   ) {
                     let buttons: VerificationButton[] = [];
                     let mediaItems: VerificationMedia[] = [];
                     try {
-                      buttons = JSON.parse(message.verification_buttons);
+                      buttons = message.verification_buttons
+                        ? JSON.parse(message.verification_buttons)
+                        : [];
                     } catch {}
                     try {
                       mediaItems = message.verification_media
@@ -7296,12 +7316,13 @@ function TasksConsole({
                     ) && buttons.some(
                       (button) => button.action_hint === "confirm_joined",
                     );
-                    const isBotMessage = buttons.some((button) =>
-                      String(button.action_hint || "").startsWith("bot_") ||
-                      button.action_hint === "unsupported_bot_url" ||
-                      button.action_hint === "unsupported_bot_control" ||
-                      isBotStartVerificationButton(button),
-                    );
+                    const isBotMessage = String(message.tg_message_id || "").startsWith("bot:") ||
+                      buttons.some((button) =>
+                        String(button.action_hint || "").startsWith("bot_") ||
+                        button.action_hint === "unsupported_bot_url" ||
+                        button.action_hint === "unsupported_bot_control" ||
+                        isBotStartVerificationButton(button),
+                      );
 
                     return (
                       <div
@@ -7317,20 +7338,37 @@ function TasksConsole({
                           {formatChatConsoleText(message.text, t)}
                           {mediaItems.length > 0 ? (
                             <div className="verification-media-list">
-                              {mediaItems.map((item, index) =>
-                                item.data_url && item.type === "image" ? (
-                                  <img
-                                    alt={t("tasksConsole.verificationMediaAlt")}
-                                    className="verification-media-image"
-                                    key={index}
-                                    src={item.data_url}
-                                  />
-                                ) : (
+                              {mediaItems.map((item, index) => {
+                                if (item.data_url && item.type === "image") {
+                                  return (
+                                    <img
+                                      alt={t("tasksConsole.verificationMediaAlt")}
+                                      className="verification-media-image"
+                                      key={index}
+                                      src={item.data_url}
+                                    />
+                                  );
+                                }
+                                if (item.data_url && item.type === "video") {
+                                  return (
+                                    <video
+                                      autoPlay
+                                      className="verification-media-image"
+                                      controls
+                                      key={index}
+                                      loop
+                                      muted
+                                      playsInline
+                                      src={item.data_url}
+                                    />
+                                  );
+                                }
+                                return (
                                   <div className="verification-media-note" key={index}>
-                                    {t("tasksConsole.verificationMediaUnavailable")}
+                                    {formatVerificationMediaUnavailable(item, t)}
                                   </div>
-                                ),
-                              )}
+                                );
+                              })}
                             </div>
                           ) : null}
                           {hasJoinConfirmFlow ? (

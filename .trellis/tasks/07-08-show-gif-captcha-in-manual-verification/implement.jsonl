@@ -1,0 +1,6 @@
+{"file":".trellis/tasks/07-08-show-gif-captcha-in-manual-verification/prd.md","reason":"Task requirements, MVP scope, acceptance criteria, and out-of-scope decisions for showing GIF captcha media in manual verification."}
+{"file":".trellis/spec/backend/conversation-manual-messaging.md","reason":"Defines pending verification conversation contracts, including requirement that image button captcha messages preserve and display bounded verification_media payloads."}
+{"file":".trellis/spec/backend/database-query-contracts.md","reason":"Database query and row handling constraints relevant when reading/writing conversation_messages and preserving returned fields."}
+{"file":".trellis/spec/frontend/component-guidelines.md","reason":"Frontend rendering/style conventions for task console UI changes and user-visible enum/message handling."}
+{"file":".trellis/spec/frontend/type-safety.md","reason":"Frontend TypeScript safety context for verification media parsing and rendering."}
+{"file":".trellis/spec/frontend/quality-guidelines.md","reason":"Frontend quality guidance for safe user-facing feedback handling if unavailable media reasons are surfaced."}

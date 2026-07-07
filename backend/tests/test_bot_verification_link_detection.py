@@ -150,6 +150,36 @@ async def test_bot_private_image_message_stores_verification_media_data_url(bot_
 
 
 @pytest.mark.asyncio
+async def test_bot_private_gif_message_stores_verification_media_data_url(bot_media_db):
+    await _append_bot_messages(1, FakeClient([FakeBotMessage(media_bytes=b"GIF89a-fake", mime_type="image/gif")]), object(), "xiaoku")
+
+    row = await _fetch_bot_message_row(bot_media_db)
+    media = json.loads(row["verification_media"])
+    buttons = json.loads(row["verification_buttons"])
+
+    assert media[0]["type"] == "image"
+    assert media[0]["mime"] == "image/gif"
+    assert media[0]["size"] == len(b"GIF89a-fake")
+    assert media[0]["data_url"].startswith("data:image/gif;base64,")
+    assert [button["text"] for button in buttons] == ["YZKL", "Y1KL"]
+
+
+@pytest.mark.asyncio
+async def test_bot_private_gif_message_infers_mime_from_document_filename(bot_media_db):
+    message = FakeBotMessage(media_bytes=b"GIF89a-fake", mime_type="application/octet-stream")
+    message.media = SimpleNamespace(document=SimpleNamespace(mime_type="", attributes=[SimpleNamespace(file_name="captcha.gif")]))
+
+    await _append_bot_messages(1, FakeClient([message]), object(), "xiaoku")
+
+    row = await _fetch_bot_message_row(bot_media_db)
+    media = json.loads(row["verification_media"])
+
+    assert media[0]["type"] == "image"
+    assert media[0]["mime"] == "image/gif"
+    assert media[0]["data_url"].startswith("data:image/gif;base64,")
+
+
+@pytest.mark.asyncio
 async def test_bot_private_oversized_media_is_bounded_and_keeps_buttons(bot_media_db):
     oversized = b"x" * (MAX_VERIFICATION_MEDIA_BYTES + 1)
 
@@ -180,9 +210,10 @@ async def test_bot_private_unavailable_media_does_not_crash_or_store_payload(bot
     await _append_bot_messages(1, FakeClient([UnavailableMediaMessage()]), object(), "xiaoku")
 
     row = await _fetch_bot_message_row(bot_media_db)
+    media = json.loads(row["verification_media"])
     buttons = json.loads(row["verification_buttons"])
 
-    assert row["verification_media"] == ""
+    assert media == [{"type": "image", "mime": "image/png", "skipped": True, "reason": "media_unavailable"}]
     assert [button["text"] for button in buttons] == ["YZKL", "Y1KL"]
 
 

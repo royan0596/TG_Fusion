@@ -1,0 +1,6 @@
+{"file":".trellis/tasks/07-08-show-gif-captcha-in-manual-verification/prd.md","reason":"Check implementation against accepted MVP scope and acceptance criteria."}
+{"file":".trellis/spec/backend/conversation-manual-messaging.md","reason":"Verify pending verification media/button behavior and required tests remain compliant."}
+{"file":".trellis/spec/backend/database-query-contracts.md","reason":"Verify database reads/writes avoid field loss and preserve conversation message media fields."}
+{"file":".trellis/spec/frontend/component-guidelines.md","reason":"Verify task console UI changes preserve project component and visible text conventions."}
+{"file":".trellis/spec/frontend/type-safety.md","reason":"Verify TypeScript media parsing/rendering remains type-safe."}
+{"file":".trellis/spec/frontend/quality-guidelines.md","reason":"Verify user-facing media unavailable states and errors are normalized and readable."}
