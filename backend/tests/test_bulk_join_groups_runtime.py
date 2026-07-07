@@ -344,7 +344,7 @@ def test_requested_join_success_result_increments_target_and_keeps_pending_messa
 def test_bulk_join_task_replaces_failed_account_while_targets_remain(monkeypatch):
     calls: dict[str, object] = {"accounts": [], "completed": False, "finalized": False}
     pending_batches = [[1], [2]]
-    unfinished = [True, True, True, False]
+    unfinished = [True, True, False]
 
     async def fake_release_stale(task_id: int):
         return None
@@ -394,6 +394,141 @@ def test_bulk_join_task_replaces_failed_account_while_targets_remain(monkeypatch
         assert calls["accounts"] == [1, 2]
         assert calls["completed"] is True
         assert calls["finalized"] is False
+
+    asyncio.run(run_test())
+
+
+def test_bulk_join_task_refills_finished_worker_without_waiting_for_other_workers(monkeypatch):
+    calls: dict[str, object] = {"accounts": [], "completed": False, "finalized": False}
+    pending_batches = [[1, 2], [3]]
+    targets_done = False
+    worker_two_running = asyncio.Event()
+    third_started = asyncio.Event()
+
+    async def fake_release_stale(task_id: int):
+        return None
+
+    async def fake_config(task_id: int):
+        return {"max_concurrent_accounts": 2, "join_interval_seconds": 1, "account_cooldown_hours": 0}
+
+    async def fake_is_task_stopped(task_id: int):
+        return False
+
+    async def fake_has_unfinished(task_id: int):
+        return not targets_done
+
+    async def fake_restore_due(task_id: int):
+        return 0
+
+    async def fake_fetch_pending(task_id: int, limit: int):
+        assert limit <= 2
+        return pending_batches.pop(0)[:limit] if pending_batches else []
+
+    async def fake_run_account(task_id: int, account_id: int, config: dict):
+        nonlocal targets_done
+        calls["accounts"].append(account_id)
+        if account_id == 1:
+            return {"ok": False, "message": "账号上线失败"}
+        if account_id == 2:
+            worker_two_running.set()
+            await third_started.wait()
+            return {"ok": True}
+        assert account_id == 3
+        assert worker_two_running.is_set()
+        third_started.set()
+        targets_done = True
+        return {"ok": True}
+
+    async def fake_set_task_status(task_id: int, status: str):
+        if status == "completed":
+            calls["completed"] = True
+
+    async def fake_finalize_unmet(task_id: int):
+        calls["finalized"] = True
+        return {"ok": True}
+
+    async def run_test():
+        monkeypatch.setattr(runtime, "_release_stale_running_records", fake_release_stale)
+        monkeypatch.setattr(runtime, "fetch_bulk_join_groups_config", fake_config)
+        monkeypatch.setattr(runtime, "_is_task_stopped", fake_is_task_stopped)
+        monkeypatch.setattr(runtime, "_has_unfinished_targets", fake_has_unfinished)
+        monkeypatch.setattr(runtime, "restore_due_bulk_join_accounts", fake_restore_due)
+        monkeypatch.setattr(runtime, "fetch_pending_bulk_join_account_ids", fake_fetch_pending)
+        monkeypatch.setattr(runtime, "_run_account", fake_run_account)
+        monkeypatch.setattr(runtime, "_set_task_status", fake_set_task_status)
+        monkeypatch.setattr(runtime, "finalize_unmet_bulk_join_targets", fake_finalize_unmet)
+
+        await runtime.run_bulk_join_groups_task(100)
+
+        assert calls["accounts"] == [1, 2, 3]
+        assert calls["completed"] is True
+        assert calls["finalized"] is False
+
+    asyncio.run(run_test())
+
+
+def test_bulk_join_task_does_not_exceed_max_concurrent_accounts(monkeypatch):
+    calls: dict[str, object] = {"accounts": [], "completed": False, "max_running": 0}
+    pending_batches = [[1, 2], [3], [4]]
+    running_accounts: set[int] = set()
+    started_count = 0
+    targets_done = False
+
+    async def fake_release_stale(task_id: int):
+        return None
+
+    async def fake_config(task_id: int):
+        return {"max_concurrent_accounts": 2, "join_interval_seconds": 1, "account_cooldown_hours": 0}
+
+    async def fake_is_task_stopped(task_id: int):
+        return False
+
+    async def fake_has_unfinished(task_id: int):
+        return not targets_done
+
+    async def fake_restore_due(task_id: int):
+        return 0
+
+    async def fake_fetch_pending(task_id: int, limit: int):
+        assert limit <= 2
+        return pending_batches.pop(0)[:limit] if pending_batches else []
+
+    async def fake_run_account(task_id: int, account_id: int, config: dict):
+        nonlocal started_count, targets_done
+        calls["accounts"].append(account_id)
+        running_accounts.add(account_id)
+        calls["max_running"] = max(int(calls["max_running"]), len(running_accounts))
+        assert len(running_accounts) <= 2
+        started_count += 1
+        await asyncio.sleep(0)
+        if started_count >= 4:
+            targets_done = True
+        running_accounts.remove(account_id)
+        return {"ok": True}
+
+    async def fake_set_task_status(task_id: int, status: str):
+        if status == "completed":
+            calls["completed"] = True
+
+    async def fake_finalize_unmet(task_id: int):
+        raise AssertionError("targets should complete before accounts are exhausted")
+
+    async def run_test():
+        monkeypatch.setattr(runtime, "_release_stale_running_records", fake_release_stale)
+        monkeypatch.setattr(runtime, "fetch_bulk_join_groups_config", fake_config)
+        monkeypatch.setattr(runtime, "_is_task_stopped", fake_is_task_stopped)
+        monkeypatch.setattr(runtime, "_has_unfinished_targets", fake_has_unfinished)
+        monkeypatch.setattr(runtime, "restore_due_bulk_join_accounts", fake_restore_due)
+        monkeypatch.setattr(runtime, "fetch_pending_bulk_join_account_ids", fake_fetch_pending)
+        monkeypatch.setattr(runtime, "_run_account", fake_run_account)
+        monkeypatch.setattr(runtime, "_set_task_status", fake_set_task_status)
+        monkeypatch.setattr(runtime, "finalize_unmet_bulk_join_targets", fake_finalize_unmet)
+
+        await runtime.run_bulk_join_groups_task(100)
+
+        assert calls["accounts"] == [1, 2, 3, 4]
+        assert calls["max_running"] == 2
+        assert calls["completed"] is True
 
     asyncio.run(run_test())
 

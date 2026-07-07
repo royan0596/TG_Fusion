@@ -275,6 +275,7 @@ async def _run_account(task_id: int, account_id: int, config: dict) -> dict:
 
 
 async def run_bulk_join_groups_task(task_id: int) -> None:
+    active_workers: dict[asyncio.Task, int] = {}
     try:
         await _release_stale_running_records(task_id)
         config = await fetch_bulk_join_groups_config(task_id)
@@ -284,24 +285,40 @@ async def run_bulk_join_groups_task(task_id: int) -> None:
         max_concurrent = max(1, int(config.get("max_concurrent_accounts") or 5))
         while not await _is_task_stopped(task_id):
             if not await _has_unfinished_targets(task_id):
+                if active_workers:
+                    await asyncio.gather(*active_workers.keys(), return_exceptions=True)
+                    active_workers.clear()
                 await _set_task_status(task_id, "completed")
                 return
             await restore_due_bulk_join_accounts(task_id)
-            account_ids = await fetch_pending_bulk_join_account_ids(task_id, max_concurrent)
-            if not account_ids:
+            available_slots = max(0, max_concurrent - len(active_workers))
+            account_ids = []
+            if available_slots > 0:
+                account_ids = await fetch_pending_bulk_join_account_ids(task_id, available_slots)
+                for account_id in account_ids:
+                    worker = asyncio.create_task(_run_account(task_id, account_id, config))
+                    active_workers[worker] = account_id
+            if not active_workers and not account_ids:
                 await _log_event("warning", "bulk_join_no_available_accounts", f"批量加群任务 {task_id} 仍有未完成目标，但没有可用账号继续派发，停止任务派发", {"task_id": task_id, "reason": "NO_AVAILABLE_ACCOUNTS"})
                 await finalize_unmet_bulk_join_targets(task_id)
                 await _set_task_status(task_id, "completed")
                 return
-            results = await asyncio.gather(*(_run_account(task_id, account_id, config) for account_id in account_ids), return_exceptions=True)
-            if all(isinstance(result, Exception) or (isinstance(result, dict) and not result.get("ok")) for result in results) and not await _has_unfinished_targets(task_id):
-                await _set_task_status(task_id, "completed")
-                return
-            await asyncio.sleep(1)
+            if active_workers:
+                done, _ = await asyncio.wait(active_workers.keys(), return_when=asyncio.FIRST_COMPLETED)
+                for worker in done:
+                    active_workers.pop(worker, None)
+                    try:
+                        worker.result()
+                    except Exception:
+                        pass
     except Exception as exc:
         await _log_event("error", "bulk_join_groups_task_error", f"批量加群任务 {task_id} 异常：{exc}", {"task_id": task_id, "error": str(exc)})
         await _set_task_status(task_id, "error")
     finally:
+        if active_workers:
+            for worker in active_workers:
+                worker.cancel()
+            await asyncio.gather(*active_workers.keys(), return_exceptions=True)
         RUNNING_BULK_JOIN_TASKS.pop(task_id, None)
 
 
