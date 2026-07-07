@@ -191,8 +191,10 @@ from app.group_verification_runtime import click_verification_callback
 from app.group_verification_runtime import bot_start_metadata_from_button
 from app.group_verification_runtime import finalize_manual_verification
 from app.group_verification_runtime import is_stale_callback_error
+from app.group_verification_runtime import MAX_VERIFICATION_MEDIA_BYTES
 from app.group_verification_runtime import resolve_verification_peer
 from app.group_verification_runtime import STALE_CALLBACK_USER_MESSAGE
+from app.group_verification_runtime import _verification_media_mime
 
 
 router = APIRouter(prefix="/api")
@@ -342,23 +344,25 @@ async def _append_bot_messages(conversation_id: int, client: Any, peer: Any, bot
             controls = _serialize_bot_message_controls(message)
             text = _bot_message_text(bot_username, message)
             controls_json = json.dumps(controls, ensure_ascii=False) if controls else ""
+            media = await _bot_message_verification_media_payload(client, message)
+            media_json = json.dumps(media, ensure_ascii=False) if media else ""
             cursor = await db.execute(
-                "SELECT id, text, verification_buttons FROM conversation_messages WHERE conversation_id = ? AND tg_message_id = ?",
+                "SELECT id, text, verification_buttons, verification_media FROM conversation_messages WHERE conversation_id = ? AND tg_message_id = ?",
                 (conversation_id, f"bot:{message_id}"),
             )
             exists = await cursor.fetchone()
             await cursor.close()
             if exists:
-                if str(exists["text"] or "") != text or str(exists["verification_buttons"] or "") != controls_json:
+                if str(exists["text"] or "") != text or str(exists["verification_buttons"] or "") != controls_json or str(exists["verification_media"] or "") != media_json:
                     await db.execute(
-                        "UPDATE conversation_messages SET text = ?, verification_buttons = ? WHERE id = ?",
-                        (text, controls_json, exists["id"]),
+                        "UPDATE conversation_messages SET text = ?, verification_buttons = ?, verification_media = ? WHERE id = ?",
+                        (text, controls_json, media_json, exists["id"]),
                     )
                     appended.append({"message_id": message_id, "controls": len(controls), "updated": True})
                 continue
             await db.execute(
-                "INSERT INTO conversation_messages(conversation_id, role, text, tg_message_id, verification_buttons) VALUES (?, 'system', ?, ?, ?)",
-                (conversation_id, text, f"bot:{message_id}", controls_json),
+                "INSERT INTO conversation_messages(conversation_id, role, text, tg_message_id, verification_buttons, verification_media) VALUES (?, 'system', ?, ?, ?, ?)",
+                (conversation_id, text, f"bot:{message_id}", controls_json, media_json),
             )
             appended.append({"message_id": message_id, "controls": len(controls)})
         await db.commit()
