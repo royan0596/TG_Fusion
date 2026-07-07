@@ -539,6 +539,7 @@ type TaskMessage = {
   conversation_id: number;
   role: string;
   text: string;
+  tg_message_id?: string;
   created_at: string;
   verification_buttons?: string;
   verification_media?: string;
@@ -561,7 +562,43 @@ type VerificationButton = {
   type?: string;
   url?: string;
   action_hint?: string;
+  data?: string;
+  data_encoding?: string;
+  bot_username?: string;
+  start_payload?: string;
 };
+
+function normalizeBotStartUrlForUi(url: string | undefined): boolean {
+  const raw = String(url || "").trim();
+  if (!raw) return false;
+  try {
+    const parsed = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw.replace(/^\/+/, "")}`);
+    const scheme = parsed.protocol.replace(":", "").toLowerCase();
+    let username = "";
+    if (
+      (scheme === "http" || scheme === "https") &&
+      ["t.me", "www.t.me", "telegram.me", "www.telegram.me"].includes(parsed.hostname.toLowerCase())
+    ) {
+      username = parsed.pathname.replace(/^\/+/, "").split("/")[0] || "";
+    } else if (scheme === "tg" && parsed.hostname.toLowerCase() === "resolve") {
+      username = parsed.searchParams.get("domain") || "";
+    }
+    return (
+      parsed.searchParams.has("start") &&
+      /^[A-Za-z0-9_]{5,32}$/.test(username.replace(/^@/, "")) &&
+      username.toLowerCase().endsWith("bot")
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isBotStartVerificationButton(button: VerificationButton): boolean {
+  if (button.action_hint === "start_bot_verification") return true;
+  if (normalizeBotStartUrlForUi(button.url)) return true;
+  const botUsername = String(button.bot_username || "").replace(/^@/, "").trim();
+  return /^[A-Za-z0-9_]{5,32}$/.test(botUsername) && botUsername.toLowerCase().endsWith("bot");
+}
 type AppUpdate = {
   version: string;
   downloadAndInstall: (
@@ -6681,6 +6718,46 @@ function TasksConsole({
     }
   }
 
+  async function handleBotVerificationControl(
+    conversationId: number,
+    messageId: string | undefined,
+    controlIndex: number,
+  ) {
+    const numericMessageId = Number(String(messageId || "").replace(/^bot:/, ""));
+    if (!Number.isFinite(numericMessageId) || numericMessageId <= 0) {
+      onShowFeedback("error", t("tasksConsole.verificationFailed"));
+      return;
+    }
+    try {
+      const result = await requestJson<{ ok: boolean; message: string }>(
+        `/api/verification/conversations/${conversationId}/bot-action`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            message_id: numericMessageId,
+            control_index: controlIndex,
+          }),
+        },
+      );
+      if (result.ok) {
+        onShowFeedback("success", result.message || t("tasksConsole.botActionSent"));
+        await onRefresh();
+        const data = await loadJson<{ items: TaskMessage[] }>(
+          `/api/tasks/conversations/${conversationId}/messages`,
+        );
+        setMessages(data.items);
+      } else {
+        onShowFeedback("error", result.message || t("tasksConsole.verificationFailed"));
+      }
+    } catch (exc) {
+      const message =
+        exc instanceof Error && exc.message !== "Failed to fetch"
+          ? exc.message
+          : t("tasksConsole.backendVerificationFailed");
+      onShowFeedback("error", message);
+    }
+  }
+
   async function handleVerificationPermissionCheck(conversationId: number) {
     try {
       const result = await requestJson<{ ok: boolean; message: string }>(
@@ -7218,6 +7295,12 @@ function TasksConsole({
                     ) && buttons.some(
                       (button) => button.action_hint === "confirm_joined",
                     );
+                    const isBotMessage = buttons.some((button) =>
+                      String(button.action_hint || "").startsWith("bot_") ||
+                      button.action_hint === "unsupported_bot_url" ||
+                      button.action_hint === "unsupported_bot_control" ||
+                      isBotStartVerificationButton(button),
+                    );
 
                     return (
                       <div
@@ -7225,7 +7308,9 @@ function TasksConsole({
                         key={message.id}
                       >
                         <div className="verification-header">
-                          🔐 {t("tasksConsole.groupVerification")}
+                          {isBotMessage
+                            ? `🤖 ${t("tasksConsole.botVerification")}`
+                            : `🔐 ${t("tasksConsole.groupVerification")}`}
                         </div>
                         <div className="verification-question">
                           {formatChatConsoleText(message.text, t)}
@@ -7255,27 +7340,48 @@ function TasksConsole({
                         </div>
                         {buttons.length > 0 && (
                           <div className="verification-buttons">
-                            {buttons.map((btn, idx) => (
-                              <button
-                                key={idx}
-                                className="verification-button"
-                                onClick={() =>
-                                  handleVerificationButtonClick(
-                                    message.conversation_id,
-                                    idx,
-                                  )
-                                }
-                              >
-                                {btn.text ||
-                                  (btn.type === "url"
-                                    ? btn.action_hint === "join_channel"
+                            {buttons.map((btn, idx) => {
+                              const isBotStartButton = isBotStartVerificationButton(btn);
+                              const buttonText = btn.text
+                                ? isBotStartButton && btn.action_hint !== "start_bot_verification"
+                                  ? `${btn.text} · ${t("tasksConsole.startBotVerificationButton")}`
+                                  : btn.text
+                                : btn.type === "url"
+                                  ? isBotStartButton
+                                    ? t("tasksConsole.startBotVerificationButton")
+                                    : btn.action_hint === "join_channel"
                                       ? t("tasksConsole.joinChannelButton")
                                       : t("tasksConsole.openLink")
+                                  : btn.type === "poll_option"
+                                    ? t("tasksConsole.botPollOption")
                                     : btn.action_hint === "confirm_joined"
                                       ? t("tasksConsole.confirmJoinedButton")
-                                      : t("tasksConsole.verificationButton"))}
-                              </button>
-                            ))}
+                                      : t("tasksConsole.verificationButton");
+                              return (
+                                <button
+                                  key={idx}
+                                  className="verification-button"
+                                  onClick={() =>
+                                    btn.action_hint === "bot_callback" ||
+                                    btn.action_hint === "bot_poll_option" ||
+                                    btn.action_hint === "unsupported_bot_url" ||
+                                    btn.action_hint === "unsupported_bot_control"
+                                      ? handleBotVerificationControl(
+                                          message.conversation_id,
+                                          message.tg_message_id,
+                                          idx,
+                                        )
+                                      : handleVerificationButtonClick(
+                                          message.conversation_id,
+                                          idx,
+                                        )
+                                  }
+                                  title={isBotStartButton ? t("tasksConsole.startBotVerificationButton") : undefined}
+                                >
+                                  {buttonText}
+                                </button>
+                              );
+                            })}
                           </div>
                         )}
                         {selectedConversation?.status === "pending_verification" ? (

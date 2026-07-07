@@ -5,6 +5,7 @@ import json
 from datetime import datetime
 from datetime import timezone
 from pathlib import Path
+from typing import Any
 
 from fastapi import APIRouter
 from fastapi import Request
@@ -187,6 +188,7 @@ from app.ai_preview import generate_group_message_preview
 from app.ai_preview import test_ai_settings
 from app.ai_preview import analyze_group_profile
 from app.group_verification_runtime import click_verification_callback
+from app.group_verification_runtime import bot_start_metadata_from_button
 from app.group_verification_runtime import finalize_manual_verification
 from app.group_verification_runtime import is_stale_callback_error
 from app.group_verification_runtime import resolve_verification_peer
@@ -237,6 +239,175 @@ async def _append_verification_action_history(conversation_id: int, action: dict
             (json.dumps(verification_data, ensure_ascii=False), conversation_id),
         )
         await db.commit()
+
+
+def _encode_bot_button_data(value: Any) -> tuple[str, str]:
+    if value in (None, b""):
+        return "", ""
+    if isinstance(value, bytes):
+        try:
+            return value.decode("utf-8"), "text"
+        except UnicodeDecodeError:
+            return base64.b64encode(value).decode("ascii"), "base64"
+    return str(value), "text"
+
+
+def _decode_bot_button_data(button: dict[str, Any]) -> bytes:
+    value = str(button.get("data") or "")
+    if not value:
+        return b""
+    if button.get("data_encoding") == "base64":
+        return base64.b64decode(value.encode("ascii"))
+    return value.encode("utf-8")
+
+
+def _serialize_bot_message_controls(message: Any) -> list[dict[str, Any]]:
+    controls: list[dict[str, Any]] = []
+    markup = getattr(message, "reply_markup", None)
+    for row in getattr(markup, "rows", None) or []:
+        for button in getattr(row, "buttons", []) or []:
+            data, encoding = _encode_bot_button_data(getattr(button, "data", b""))
+            text = str(getattr(button, "text", "") or "")
+            url = str(getattr(button, "url", "") or "")
+            if data:
+                controls.append({"index": len(controls), "text": text, "type": "callback", "action_hint": "bot_callback", "data": data, "data_encoding": encoding})
+            elif url:
+                controls.append({"index": len(controls), "text": text, "type": "url", "action_hint": "unsupported_bot_url", "url": url})
+            else:
+                controls.append({"index": len(controls), "text": text, "type": "text", "action_hint": "unsupported_bot_control"})
+    media = getattr(message, "media", None)
+    poll = getattr(media, "poll", None) or getattr(message, "poll", None)
+    for answer in getattr(poll, "answers", None) or []:
+        data, encoding = _encode_bot_button_data(getattr(answer, "option", b""))
+        raw_label = getattr(answer, "text", "")
+        label = str(getattr(raw_label, "text", raw_label) or "")
+        controls.append({"index": len(controls), "text": label, "type": "poll_option", "action_hint": "bot_poll_option", "data": data, "data_encoding": encoding})
+    return controls
+
+
+def _poll_text_value(value: Any) -> str:
+    """Return readable text from Telethon text containers without leaking metadata."""
+    if value is None:
+        return ""
+    return str(getattr(value, "text", value) or "").strip()
+
+
+def _bot_message_poll(message: Any) -> Any:
+    media = getattr(message, "media", None)
+    return getattr(media, "poll", None) or getattr(message, "poll", None)
+
+
+def _bot_message_poll_question(message: Any) -> str:
+    """Extract poll/quiz question text stored in Telegram media structures.
+
+    Bot quiz messages may have empty ``message.raw_text`` while the question is
+    stored on ``message.media.poll.question`` (sometimes as a TextWithEntities
+    object). Use only the lightweight question/title text; do not serialize the
+    full media object into conversation payloads.
+    """
+    poll = _bot_message_poll(message)
+    if not poll:
+        return ""
+    for field_name in ("question", "title"):
+        text = _poll_text_value(getattr(poll, field_name, None))
+        if text:
+            return text
+    return ""
+
+
+def _bot_message_text(bot_username: str, message: Any) -> str:
+    text = str(getattr(message, "raw_text", None) or getattr(message, "message", None) or getattr(message, "text", None) or "").strip()
+    if not text:
+        text = _bot_message_poll_question(message)
+    if not text:
+        media = getattr(message, "media", None)
+        text = "[Bot message with unsupported media]" if media else "[Empty bot message]"
+    return f"🤖 @{bot_username}\n{text}"
+
+
+async def _append_bot_messages(conversation_id: int, client: Any, peer: Any, bot_username: str, *, limit: int = 5) -> list[dict[str, Any]]:
+    fetched: list[Any] = []
+    async for message in client.iter_messages(peer, limit=max(1, limit)):
+        fetched.append(message)
+    fetched.reverse()
+    appended: list[dict[str, Any]] = []
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        for message in fetched:
+            if getattr(message, "out", False):
+                continue
+            message_id = str(getattr(message, "id", "") or "")
+            if not message_id:
+                continue
+            controls = _serialize_bot_message_controls(message)
+            text = _bot_message_text(bot_username, message)
+            controls_json = json.dumps(controls, ensure_ascii=False) if controls else ""
+            cursor = await db.execute(
+                "SELECT id, text, verification_buttons FROM conversation_messages WHERE conversation_id = ? AND tg_message_id = ?",
+                (conversation_id, f"bot:{message_id}"),
+            )
+            exists = await cursor.fetchone()
+            await cursor.close()
+            if exists:
+                if str(exists["text"] or "") != text or str(exists["verification_buttons"] or "") != controls_json:
+                    await db.execute(
+                        "UPDATE conversation_messages SET text = ?, verification_buttons = ? WHERE id = ?",
+                        (text, controls_json, exists["id"]),
+                    )
+                    appended.append({"message_id": message_id, "controls": len(controls), "updated": True})
+                continue
+            await db.execute(
+                "INSERT INTO conversation_messages(conversation_id, role, text, tg_message_id, verification_buttons) VALUES (?, 'system', ?, ?, ?)",
+                (conversation_id, text, f"bot:{message_id}", controls_json),
+            )
+            appended.append({"message_id": message_id, "controls": len(controls)})
+        await db.commit()
+    return appended
+
+
+async def _update_bot_interaction_state(conversation_id: int, updates: dict[str, Any]) -> dict[str, Any]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute("SELECT verification_data FROM conversations WHERE id = ?", (conversation_id,))
+        row = await cursor.fetchone()
+        await cursor.close()
+        try:
+            verification_data = json.loads(row["verification_data"] or "{}") if row else {}
+        except json.JSONDecodeError:
+            verification_data = {}
+        bot_state = verification_data.get("bot_interaction") if isinstance(verification_data.get("bot_interaction"), dict) else {}
+        bot_state.update({key: value for key, value in updates.items() if value not in (None, "")})
+        bot_state["active"] = True
+        verification_data["bot_interaction"] = bot_state
+        await db.execute(
+            "UPDATE conversations SET verification_data = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (json.dumps(verification_data, ensure_ascii=False), conversation_id),
+        )
+        await db.commit()
+    return bot_state
+
+
+async def _start_bot_verification(conversation_id: int, client: Any, button: dict[str, Any]) -> dict[str, Any]:
+    metadata = bot_start_metadata_from_button(button) or {}
+    bot_username = str(metadata.get("bot_username") or "").lstrip("@").strip()
+    if not bot_username:
+        return {"ok": False, "message": "Bot 验证按钮缺少机器人用户名 / Bot verification button is missing bot username."}
+    peer = await client.get_entity(bot_username)
+    payload = str(metadata.get("start_payload") or "").strip()
+    command = f"/start {payload}".strip()
+    await client.send_message(peer, command)
+    peer_id = str(getattr(peer, "id", "") or bot_username)
+    await _update_bot_interaction_state(conversation_id, {"bot_username": bot_username, "start_payload": payload, "peer_id": peer_id})
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT INTO conversation_messages(conversation_id, role, text) VALUES (?, 'operator', ?)",
+            (conversation_id, f"已打开 Bot 验证 / Bot verification started: @{bot_username}"),
+        )
+        await db.commit()
+    import asyncio
+    await asyncio.sleep(1)
+    await _append_bot_messages(conversation_id, client, peer, bot_username, limit=6)
+    return {"ok": True, "message": "已打开 Bot 私聊验证，请在当前会话继续回答；完成后点击检查发言权限 / Bot private verification opened. Continue here, then check send permission."}
 
 
 class SettingsPayload(BaseModel):
@@ -522,6 +693,7 @@ class AssetGroupMessageTaskPayload(BaseModel):
     name: str
     description: str = ""
     account_group_ids: list[int] = []
+    selected_group_links: list[str] | None = None
     asset_group_message_config: dict = {}
     group_message_config: dict = {}
     status: str = "draft"
@@ -740,19 +912,31 @@ async def click_verification_button(conversation_id: int, request: Request) -> d
     try:
         button_type = str(button.get("type") or "")
         action_hint = str(button.get("action_hint") or "")
+        bot_start_metadata = bot_start_metadata_from_button(button)
+
+        if button_type == "callback" and action_hint == "confirm_joined":
+            result = await finalize_manual_verification(conversation_id, action_text="人工确认已加入 / Manual join confirmed")
+            await _append_verification_action_history(conversation_id, {**action_base, "action": "confirm_joined", "ok": bool(result.get("ok")), "message": str(result.get("message") or "")})
+            return result
 
         # 3. 获取 Telegram 客户端并执行按钮动作
         account_id = conversation["account_id"]
         group_link = str(conversation.get("group_link") or conversation.get("source_group_link") or "")
-        risk = await _check_group_reply_risk(account_id, group_link)
-        if not risk.get("allow"):
-            await _append_verification_action_history(conversation_id, {**action_base, "action": "click_button", "ok": False, "message": str(risk.get("reason") or "风控阻止")})
-            return {"ok": False, "message": str(risk.get("reason") or "风控阻止"), "cooldown_seconds": int(risk.get("cooldown_seconds") or 0)}
         client = TELEGRAM_CLIENTS.get(account_id)
         
         if not client:
             await _append_verification_action_history(conversation_id, {**action_base, "action": "click_button", "ok": False, "message": "账号客户端未连接"})
             return {"ok": False, "message": "账号客户端未连接"}
+
+        if button_type == "url" and (action_hint == "start_bot_verification" or bot_start_metadata):
+            result = await _start_bot_verification(conversation_id, client, button)
+            await _append_verification_action_history(conversation_id, {**action_base, "action": "start_bot_verification", "ok": bool(result.get("ok")), "message": str(result.get("message") or ""), "bot_username": str((bot_start_metadata or {}).get("bot_username") or button.get("bot_username") or "")})
+            return result
+
+        risk = await _check_group_reply_risk(account_id, group_link)
+        if not risk.get("allow"):
+            await _append_verification_action_history(conversation_id, {**action_base, "action": "click_button", "ok": False, "message": str(risk.get("reason") or "风控阻止")})
+            return {"ok": False, "message": str(risk.get("reason") or "风控阻止"), "cooldown_seconds": int(risk.get("cooldown_seconds") or 0)}
 
         if button_type == "url" and action_hint == "join_channel":
             from telethon.tl.functions.channels import JoinChannelRequest
@@ -859,6 +1043,81 @@ async def complete_verification_manually(conversation_id: int) -> dict:
     return result
 
 
+@router.post("/verification/conversations/{conversation_id}/bot-action")
+async def click_bot_verification_control(conversation_id: int, request: Request) -> dict:
+    """Dispatch a supported control from a proxied bot private-chat message."""
+    from app.db import TELEGRAM_CLIENTS
+
+    data = await request.json()
+    message_id = int(data.get("message_id") or 0)
+    control_index = int(data.get("control_index", -1))
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute("SELECT * FROM conversations WHERE id = ?", (conversation_id,))
+        conversation_row = await cursor.fetchone()
+        await cursor.close()
+        cursor = await db.execute(
+            "SELECT * FROM conversation_messages WHERE conversation_id = ? AND tg_message_id = ?",
+            (conversation_id, f"bot:{message_id}"),
+        )
+        message_row = await cursor.fetchone()
+        await cursor.close()
+    if not conversation_row:
+        return {"ok": False, "message": "验证会话不存在"}
+    conversation = dict(conversation_row)
+    if conversation.get("status") != "pending_verification":
+        return {"ok": False, "message": "会话不是待验证状态"}
+    if not message_row:
+        return {"ok": False, "message": "Bot 消息不存在或已过期"}
+    try:
+        verification_data = json.loads(conversation.get("verification_data") or "{}")
+        controls = json.loads(message_row["verification_buttons"] or "[]")
+    except json.JSONDecodeError:
+        return {"ok": False, "message": "Bot 控件数据解析失败"}
+    if control_index < 0 or control_index >= len(controls):
+        return {"ok": False, "message": "Bot 控件索引无效"}
+    control = controls[control_index]
+    bot_state = verification_data.get("bot_interaction") if isinstance(verification_data.get("bot_interaction"), dict) else {}
+    bot_username = str(bot_state.get("bot_username") or "").lstrip("@")
+    if not bot_username:
+        return {"ok": False, "message": "Bot 验证尚未开始"}
+    client = TELEGRAM_CLIENTS.get(int(conversation.get("account_id") or 0))
+    if not client:
+        return {"ok": False, "message": "账号客户端未连接"}
+    peer = await client.get_entity(bot_username)
+    action_hint = str(control.get("action_hint") or "")
+    try:
+        if action_hint == "bot_callback" and control.get("data"):
+            from telethon.tl.functions.messages import GetBotCallbackAnswerRequest
+
+            await client(GetBotCallbackAnswerRequest(peer=peer, msg_id=message_id, data=_decode_bot_button_data(control)))
+            action_name = "bot_callback"
+        elif action_hint == "bot_poll_option" and control.get("data"):
+            from telethon.tl.functions.messages import SendVoteRequest
+
+            await client(SendVoteRequest(peer=peer, msg_id=message_id, options=[_decode_bot_button_data(control)]))
+            action_name = "bot_poll_option"
+        else:
+            message = "该 Bot 控件暂不支持，请在 Telegram 中手动处理 / This bot control is not supported."
+            await _append_verification_action_history(conversation_id, {"action": "bot_action", "ok": False, "message": message, "control_type": str(control.get("type") or "")})
+            return {"ok": False, "message": message}
+        async with aiosqlite.connect(DB_PATH) as db:
+            await db.execute(
+                "INSERT INTO conversation_messages(conversation_id, role, text) VALUES (?, 'operator', ?)",
+                (conversation_id, f"已选择 Bot 选项 / Bot option selected: {control.get('text') or control_index}"),
+            )
+            await db.commit()
+        import asyncio
+        await asyncio.sleep(1)
+        await _append_bot_messages(conversation_id, client, peer, bot_username, limit=6)
+        await _append_verification_action_history(conversation_id, {"action": action_name, "ok": True, "message": str(control.get("text") or ""), "bot_username": bot_username, "bot_message_id": message_id})
+        return {"ok": True, "message": "Bot 操作已发送，请继续处理或检查发言权限 / Bot action sent. Continue or check send permission."}
+    except Exception as exc:
+        message = f"Bot 操作失败：{exc}"
+        await _append_verification_action_history(conversation_id, {"action": "bot_action", "ok": False, "message": message, "bot_username": bot_username, "bot_message_id": message_id})
+        return {"ok": False, "message": message}
+
+
 @router.post("/verification/conversations/{conversation_id}/answer")
 async def answer_verification_text(conversation_id: int, request: Request) -> dict:
     """用户在聊天界面输入文字回答验证"""
@@ -910,6 +1169,41 @@ async def answer_verification_text(conversation_id: int, request: Request) -> di
     
     try:
         group_link = str(conversation.get("group_link") or conversation.get("source_group_link") or "")
+        bot_state = verification_data.get("bot_interaction") if isinstance(verification_data.get("bot_interaction"), dict) else {}
+        if bot_state.get("active") and bot_state.get("bot_username"):
+            bot_username = str(bot_state.get("bot_username") or "").lstrip("@")
+            peer = await client.get_entity(bot_username)
+            if image_data_url:
+                from app.task_runtime import _decode_image_data_url, _safe_image_suffix
+
+                image_bytes = _decode_image_data_url(image_data_url)
+                suffix = _safe_image_suffix(image_name, image_mime)
+                with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp_file:
+                    tmp_file.write(image_bytes)
+                    tmp_path = tmp_file.name
+                try:
+                    await client.send_file(peer, tmp_path, caption=answer_text or None)
+                finally:
+                    with suppress(FileNotFoundError):
+                        Path(tmp_path).unlink()
+            else:
+                await client.send_message(peer, answer_text)
+            message_text = answer_text
+            if image_data_url:
+                image_label = image_name or "image"
+                message_text = f"{answer_text}\n[图片: {image_label}]".strip()
+            async with aiosqlite.connect(DB_PATH) as db:
+                await db.execute(
+                    "INSERT INTO conversation_messages(conversation_id, role, text) VALUES (?, 'operator', ?)",
+                    (conversation_id, message_text),
+                )
+                await db.commit()
+            import asyncio
+            await asyncio.sleep(1)
+            await _append_bot_messages(conversation_id, client, peer, bot_username, limit=6)
+            await _append_verification_action_history(conversation_id, {"action": "bot_answer", "ok": True, "message": "operator message sent", "bot_username": bot_username})
+            return {"ok": True, "message": "Bot 回答已发送，请继续处理或检查发言权限 / Bot answer sent. Continue or check send permission."}
+
         risk = await _check_group_reply_risk(account_id, group_link)
         if not risk.get("allow"):
             return {"ok": False, "message": str(risk.get("reason") or "风控阻止"), "cooldown_seconds": int(risk.get("cooldown_seconds") or 0)}

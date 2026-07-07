@@ -1,15 +1,35 @@
+import json
+import tempfile
 import unittest
 from datetime import datetime
 from datetime import timezone
+from pathlib import Path
 from types import SimpleNamespace
 
+import aiosqlite
+
+from app import db as app_db
+from app.api import _bot_message_text
+from app.api import _serialize_bot_message_controls
 from app.group_verification_runtime import VerificationMatch
+from app.group_verification_runtime import AccountIdentity
 from app.group_verification_runtime import _format_manual_message
 from app.group_verification_runtime import _match_message
+from app.group_verification_runtime import _match_sort_key
+from app.group_verification_runtime import build_verification_debug_snapshot
+from app.group_verification_runtime import extract_buttons
+from app.group_verification_runtime import GroupVerificationRequest
+from app.group_verification_runtime import normalize_bot_start_url
+from app.group_verification_runtime import bot_start_metadata_from_button
+from app.group_verification_runtime import STALE_CALLBACK_USER_MESSAGE
+from app.group_verification_runtime import _build_verification_media_payload
+from app.group_verification_runtime import _handle_auto
+from app.group_verification_runtime import is_stale_callback_error
+from app import group_verification_runtime as runtime
 
 
 class FakeMessage:
-    def __init__(self, text, buttons=None, sender=None):
+    def __init__(self, text, buttons=None, sender=None, media_bytes=None, mime_type="image/png"):
         self.id = 123
         self.text = text
         self.message = text
@@ -17,9 +37,15 @@ class FakeMessage:
         self.date = datetime.now(timezone.utc)
         self.reply_markup = self._markup(buttons or [])
         self._sender = sender or SimpleNamespace(id=1, bot=True, username="guard_bot", first_name="Guard")
+        self._media_bytes = media_bytes
+        self.file = SimpleNamespace(mime_type=mime_type) if media_bytes else None
+        self.photo = object() if media_bytes else None
 
     async def get_sender(self):
         return self._sender
+
+    async def download_media(self, file=bytes):
+        return self._media_bytes
 
     @staticmethod
     def _markup(rows):
@@ -70,6 +96,12 @@ class GroupVerificationRuntimeTest(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
+    async def test_stale_callback_copy_uses_permission_check_action(self):
+        self.assertNotIn("我已手动完成验证", STALE_CALLBACK_USER_MESSAGE)
+        self.assertNotIn("I handled this manually", STALE_CALLBACK_USER_MESSAGE)
+        self.assertIn("检查是否已恢复发言", STALE_CALLBACK_USER_MESSAGE)
+        self.assertIn("Check send permission", STALE_CALLBACK_USER_MESSAGE)
+
     async def test_sign_in_message_is_not_verification(self):
         await self.assert_no_match(
             "[bai python](tg://user?id=6814848715) 冠希又来签到了啊，以后优先考虑积分抽奖，平时多多水群加积分",
@@ -101,6 +133,163 @@ class GroupVerificationRuntimeTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIsNotNone(match)
         self.assertEqual(match.verification_type, "simple_callback_confirm")
+
+    def test_bot_start_urls_are_normalized(self):
+        self.assertEqual(
+            normalize_bot_start_url("https://t.me/GuardBot?start=abc123"),
+            {"bot_username": "GuardBot", "start_payload": "abc123", "url": "https://t.me/GuardBot?start=abc123"},
+        )
+        self.assertEqual(
+            normalize_bot_start_url("tg://resolve?domain=GuardBot&start=payload")["start_payload"],
+            "payload",
+        )
+        self.assertEqual(
+            normalize_bot_start_url("https://t.me/GuardBot?start=")["start_payload"],
+            "",
+        )
+        self.assertEqual(
+            normalize_bot_start_url("tg://resolve?domain=GuardBot&start")["start_payload"],
+            "",
+        )
+        self.assertIsNone(normalize_bot_start_url("https://t.me/example_channel"))
+        self.assertIsNone(normalize_bot_start_url("https://t.me/GuardBot?startgroup=abc123"))
+
+    def test_legacy_bot_start_button_metadata_is_conservative(self):
+        self.assertEqual(
+            bot_start_metadata_from_button({"type": "url", "text": "点我验证", "url": "https://t.me/GuardBot?start=abc123"}),
+            {"bot_username": "GuardBot", "start_payload": "abc123", "url": "https://t.me/GuardBot?start=abc123"},
+        )
+        self.assertEqual(
+            bot_start_metadata_from_button({"type": "url", "text": "点我验证", "bot_username": "GuardBot", "start_payload": "abc123"}),
+            {"bot_username": "GuardBot", "start_payload": "abc123"},
+        )
+        self.assertIsNone(bot_start_metadata_from_button({"type": "url", "text": "点我验证", "url": "https://t.me/example_channel"}))
+        self.assertIsNone(bot_start_metadata_from_button({"type": "url", "text": "点我验证 tgbot"}))
+
+    async def test_bot_start_button_is_preserved_with_action_hint(self):
+        message = FakeMessage(
+            "欢迎 @newuser，请点击按钮完成机器人验证后再回群发言",
+            [[url_button("开始 Bot 验证", "t.me/GuardBot?start=join_123")]],
+        )
+        buttons = extract_buttons(message)
+
+        self.assertEqual(buttons[0]["action_hint"], "start_bot_verification")
+        self.assertEqual(buttons[0]["bot_username"], "GuardBot")
+        self.assertEqual(buttons[0]["start_payload"], "join_123")
+
+        match = await _match_message(message, 1001)
+        self.assertIsNotNone(match)
+        self.assertEqual(match.buttons[0]["action_hint"], "start_bot_verification")
+
+    def test_bot_poll_question_is_used_as_message_text(self):
+        message = SimpleNamespace(
+            raw_text="",
+            message="",
+            text="",
+            media=SimpleNamespace(
+                poll=SimpleNamespace(
+                    question=SimpleNamespace(text="How many days are in two weeks?"),
+                    answers=[
+                        SimpleNamespace(text=SimpleNamespace(text="14"), option=b"0"),
+                        SimpleNamespace(text=SimpleNamespace(text="10"), option=b"1"),
+                    ],
+                )
+            ),
+        )
+
+        text = _bot_message_text("GuardBot", message)
+        controls = _serialize_bot_message_controls(message)
+
+        self.assertIn("How many days are in two weeks?", text)
+        self.assertNotIn("[Bot message with unsupported media]", text)
+        self.assertEqual([control["text"] for control in controls], ["14", "10"])
+        self.assertEqual([control["action_hint"] for control in controls], ["bot_poll_option", "bot_poll_option"])
+
+    def test_bot_poll_title_fallback_keeps_controls_and_avoids_media_payload(self):
+        message = SimpleNamespace(
+            raw_text="",
+            message="",
+            text="",
+            media=SimpleNamespace(
+                poll=SimpleNamespace(
+                    title=SimpleNamespace(text="Select the green option"),
+                    answers=[SimpleNamespace(text="Green", option=b"green")],
+                    data_url="data:image/png;base64,secret",
+                )
+            ),
+        )
+
+        text = _bot_message_text("GuardBot", message)
+        controls = _serialize_bot_message_controls(message)
+        serialized = json.dumps({"text": text, "controls": controls}, ensure_ascii=False)
+
+        self.assertIn("Select the green option", text)
+        self.assertEqual(controls[0]["action_hint"], "bot_poll_option")
+        self.assertEqual(controls[0]["data"], "green")
+        self.assertNotIn("data:image", serialized)
+        self.assertNotIn("secret", serialized)
+
+    async def test_current_account_referenced_message_wins_over_other_account_candidate(self):
+        identity = AccountIdentity(user_id="111", username="current_user", display_name="Current User", first_name="Current")
+        messages = [
+            FakeMessage("欢迎 [Other](tg://user?id=222) 加入，请在 2 分钟内点击下方按钮完成验证，否则将被移除", [[callback_button("开始验证")]]),
+            FakeMessage("欢迎加入，请在 2 分钟内点击下方按钮完成验证，否则将被移除", [[callback_button("开始验证")]]),
+            FakeMessage("欢迎 [Current User](tg://user?id=111) 加入，请在 2 分钟内点击下方按钮完成验证，否则将被移除", [[callback_button("开始验证")]]),
+        ]
+
+        matches = []
+        for message in messages:
+            match = await _match_message(message, 1001, account_identity=identity)
+            if match:
+                matches.append(match)
+        matches.sort(key=_match_sort_key, reverse=True)
+
+        self.assertEqual(len(matches), 2)
+        self.assertIn("Current User", matches[0].text)
+        self.assertEqual(matches[0].metadata["ownership"]["classification"], "current_account")
+        self.assertEqual(matches[1].metadata["ownership"]["classification"], "generic")
+
+    async def test_other_account_referenced_message_is_not_matched_for_current_account(self):
+        identity = AccountIdentity(user_id="111", username="current_user", display_name="Current User", first_name="Current")
+        match = await _match_message(
+            FakeMessage("欢迎 [Other](tg://user?id=222) 加入，请在 2 分钟内点击下方按钮完成验证，否则将被移除", [[callback_button("开始验证")]]),
+            1001,
+            account_identity=identity,
+        )
+
+        self.assertIsNone(match)
+
+    async def test_generic_no_reference_verification_matches_as_fallback(self):
+        identity = AccountIdentity(user_id="111", username="current_user", display_name="Current User", first_name="Current")
+        match = await _match_message(
+            FakeMessage("请在 2 分钟内点击下方按钮完成验证，否则将被移除", [[callback_button("开始验证")]]),
+            1001,
+            account_identity=identity,
+        )
+
+        self.assertIsNotNone(match)
+        self.assertEqual(match.metadata["ownership"]["classification"], "generic")
+
+    async def test_channel_username_reference_does_not_block_generic_verification(self):
+        identity = AccountIdentity(user_id="111", username="current_user", display_name="Current User", first_name="Current")
+        match = await _match_message(
+            FakeMessage("欢迎加入，请关注 @example_channel 后点击我已加入完成验证", [[callback_button("我已加入")]]),
+            1001,
+            account_identity=identity,
+        )
+
+        self.assertIsNotNone(match)
+        self.assertNotEqual(match.metadata["ownership"]["classification"], "other_account")
+
+    async def test_welcome_username_for_other_account_is_not_matched(self):
+        identity = AccountIdentity(user_id="111", username="current_user", display_name="Current User", first_name="Current")
+        match = await _match_message(
+            FakeMessage("欢迎 @other_user 加入，请在 2 分钟内点击下方按钮完成验证，否则将被移除", [[callback_button("开始验证")]]),
+            1001,
+            account_identity=identity,
+        )
+
+        self.assertIsNone(match)
 
     async def test_channel_follow_verification_requires_callback_confirm(self):
         match = await _match_message(
@@ -134,12 +323,24 @@ class GroupVerificationRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(match)
         self.assertEqual(match.verification_type, "simple_callback_confirm")
 
+    async def test_unlock_me_button_verification_shows_candidate_button(self):
+        match = await _match_message(
+            FakeMessage("[Robert](tg://user?id=8013417353)，1 分钟内 **点击下方按钮** 以获得发言的权限👇🏻", [[callback_button("👉🏻 解禁我 👈🏻")]]),
+            1001,
+        )
+
+        self.assertIsNotNone(match)
+        self.assertEqual(match.verification_type, "simple_callback_confirm")
+
+        message = _format_manual_message(match, "当前验证类型需人工处理")
+        self.assertIn("Candidate buttons：👉🏻 解禁我 👈🏻", message)
+        self.assertIn("频道/链接 / Channel links：无", message)
+
     async def test_channel_follow_without_callback_is_not_verification(self):
         await self.assert_no_match(
             "欢迎 @newuser，请关注频道 https://t.me/example 获取更多资源",
             [[url_button("加入频道")]],
         )
-
 
     def test_manual_button_quiz_message_does_not_show_join_channel_instruction(self):
         match = VerificationMatch(
@@ -190,6 +391,626 @@ class GroupVerificationRuntimeTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertIn("先点击加入频道按钮", message)
         self.assertIn("https://t.me/example", message)
+
+    def test_stale_callback_error_detection(self):
+        exc = RuntimeError("The specified message ID is invalid or you can't do that operation on such message (caused by GetBotCallbackAnswerRequest)")
+
+        self.assertTrue(is_stale_callback_error(exc))
+        self.assertFalse(is_stale_callback_error(RuntimeError("FLOOD_WAIT_10")))
+
+    async def test_debug_snapshot_includes_match_and_candidates(self):
+        first_message = FakeMessage("普通欢迎消息", [[url_button("频道")]])
+        first_message.id = 122
+        matched_message = FakeMessage("欢迎 @newuser 加入，请在 2 分钟内点击下方按钮完成验证，否则将被移除", [[callback_button("开始验证")]])
+        matched_message.id = 123
+        match = await _match_message(matched_message, 1001)
+        self.assertIsNotNone(match)
+        request = GroupVerificationRequest(
+            task_id=77,
+            account_id=88,
+            group_link="https://t.me/example_group",
+            entity=SimpleNamespace(id=1001),
+            client=None,
+            source="test",
+            recent_message_limit=2,
+        )
+
+        snapshot = build_verification_debug_snapshot(request, match, [first_message, matched_message], [match])
+
+        self.assertEqual(snapshot["task_id"], 77)
+        self.assertEqual(snapshot["matched_message"]["message_id"], "123")
+        self.assertEqual(snapshot["match"]["verification_type"], "simple_callback_confirm")
+        self.assertEqual(len(snapshot["candidate_messages"]), 2)
+        self.assertFalse(snapshot["candidate_messages"][0]["matched"])
+        self.assertTrue(snapshot["candidate_messages"][1]["matched"])
+        self.assertEqual(snapshot["candidate_messages"][1]["buttons"][0]["text"], "开始验证")
+
+    async def test_verification_media_payload_includes_small_image(self):
+        media_bytes = b"fake-image"
+        message = FakeMessage("请选择正确验证码", [[callback_button("zk55")]], media_bytes=media_bytes)
+        match = VerificationMatch(
+            True,
+            0.8,
+            "button_quiz",
+            "ButtonQuizHandler",
+            message,
+            "123",
+            1001,
+            message.text,
+            [{"text": "zk55", "type": "callback"}],
+            [],
+            "当前验证类型需人工处理",
+        )
+        request = GroupVerificationRequest(
+            task_id=77,
+            account_id=88,
+            group_link="https://t.me/example_group",
+            entity=SimpleNamespace(id=1001),
+            client=None,
+            source="test",
+        )
+
+        payload = await _build_verification_media_payload(request, match)
+
+        self.assertEqual(payload[0]["type"], "image")
+        self.assertEqual(payload[0]["mime"], "image/png")
+        self.assertEqual(payload[0]["size"], len(media_bytes))
+        self.assertTrue(payload[0]["data_url"].startswith("data:image/png;base64,"))
+
+    async def test_button_quiz_with_confident_ai_decision_auto_clicks(self):
+        clicked = {}
+        recorded = {}
+        media_bytes = b"fake-image"
+        message = FakeMessage("请选择正确验证码", [[callback_button("cadd"), callback_button("8KwC")]], media_bytes=media_bytes)
+        match = VerificationMatch(
+            True,
+            0.8,
+            "button_quiz",
+            "ButtonQuizHandler",
+            message,
+            "123",
+            1001,
+            message.text,
+            [
+                {"text": "cadd", "type": "callback", "data": "ok", "data_encoding": "text"},
+                {"text": "8KwC", "type": "callback", "data": "no", "data_encoding": "text"},
+            ],
+            [],
+            "检测到按钮问答验证",
+        )
+        request = GroupVerificationRequest(
+            task_id=77,
+            account_id=88,
+            group_link="https://t.me/example_group",
+            entity=SimpleNamespace(id=1001),
+            client=object(),
+            source="test",
+        )
+
+        original_solve = runtime.solve_verification_captcha
+        original_click = runtime.click_verification_callback
+        original_record = runtime.record_verification
+
+        async def fake_solve(*args, **kwargs):
+            return {"ok": True, "selected_text": "cadd", "confidence": 0.96, "reason": "matched image text"}
+
+        async def fake_click(client, chat_id, message_id, button, *, group_link=""):
+            clicked["button"] = button
+            clicked["message_id"] = message_id
+
+        async def fake_record(*args, **kwargs):
+            recorded["args"] = args
+
+        try:
+            runtime.solve_verification_captcha = fake_solve
+            runtime.click_verification_callback = fake_click
+            runtime.record_verification = fake_record
+
+            outcome = await _handle_auto(request, match)
+        finally:
+            runtime.solve_verification_captcha = original_solve
+            runtime.click_verification_callback = original_click
+            runtime.record_verification = original_record
+
+        self.assertEqual(outcome.status, "auto_completed")
+        self.assertEqual(clicked["button"]["text"], "cadd")
+        self.assertEqual(recorded["args"][6], 0.96)
+
+    async def test_button_quiz_low_confidence_falls_back_with_structured_ai_reason(self):
+        captured = {}
+        message = FakeMessage("请选择正确验证码", [[callback_button("cadd"), callback_button("8KwC")]], media_bytes=b"fake-image")
+        match = VerificationMatch(
+            True,
+            0.8,
+            "button_quiz",
+            "ButtonQuizHandler",
+            message,
+            "123",
+            1001,
+            message.text,
+            [
+                {"text": "cadd", "type": "callback", "data": "ok", "data_encoding": "text"},
+                {"text": "8KwC", "type": "callback", "data": "no", "data_encoding": "text"},
+            ],
+            [],
+            "检测到按钮问答验证",
+        )
+        request = GroupVerificationRequest(
+            task_id=77,
+            account_id=88,
+            group_link="https://t.me/example_group",
+            entity=SimpleNamespace(id=1001),
+            client=object(),
+            source="test",
+        )
+
+        original_solve = runtime.solve_verification_captcha
+        original_click = runtime.click_verification_callback
+        original_create_manual = runtime._create_manual_conversation
+
+        async def fake_solve(*args, **kwargs):
+            captured["solve_kwargs"] = kwargs
+            return {"ok": True, "selected_text": "cadd", "confidence": 0.50, "reason": "matched but uncertain"}
+
+        async def fail_click(*args, **kwargs):
+            raise AssertionError("low-confidence captcha must not auto-click")
+
+        async def fake_create_manual(request_arg, match_arg, reason):
+            captured["reason"] = reason
+            captured["match"] = match_arg
+            return runtime.GroupVerificationOutcome("manual_created", False, False, True, match_arg.verification_type, match_arg.handler_name, reason)
+
+        try:
+            runtime.solve_verification_captcha = fake_solve
+            runtime.click_verification_callback = fail_click
+            runtime._create_manual_conversation = fake_create_manual
+
+            outcome = await _handle_auto(request, match)
+        finally:
+            runtime.solve_verification_captcha = original_solve
+            runtime.click_verification_callback = original_click
+            runtime._create_manual_conversation = original_create_manual
+
+        self.assertEqual(outcome.status, "manual_created")
+        self.assertEqual(captured["solve_kwargs"]["candidate_buttons"], ["cadd", "8KwC"])
+        self.assertIn("低于自动点击阈值", captured["reason"])
+        decision = captured["match"].metadata["ai_captcha_decision"]
+        self.assertFalse(decision["auto_click_allowed"])
+        self.assertEqual(decision["manual_fallback_reason"], "confidence_below_threshold")
+        self.assertEqual(decision["selected_text"], "cadd")
+        self.assertEqual(decision["confidence"], 0.50)
+        self.assertIn("低于自动点击阈值", _format_manual_message(captured["match"], captured["reason"]))
+
+    async def test_button_quiz_non_candidate_fallback_sanitizes_ai_error_details(self):
+        captured = {}
+        secret = "sk-1234567890abcdef"
+        message = FakeMessage("请选择正确验证码", [[callback_button("cadd"), callback_button("8KwC")]], media_bytes=b"fake-image")
+        match = VerificationMatch(
+            True,
+            0.8,
+            "button_quiz",
+            "ButtonQuizHandler",
+            message,
+            "123",
+            1001,
+            message.text,
+            [
+                {"text": "cadd", "type": "callback", "data": "ok", "data_encoding": "text"},
+                {"text": "8KwC", "type": "callback", "data": "no", "data_encoding": "text"},
+            ],
+            [],
+            "检测到按钮问答验证",
+        )
+        request = GroupVerificationRequest(
+            task_id=77,
+            account_id=88,
+            group_link="https://t.me/example_group",
+            entity=SimpleNamespace(id=1001),
+            client=object(),
+            source="test",
+        )
+
+        original_solve = runtime.solve_verification_captcha
+        original_create_manual = runtime._create_manual_conversation
+
+        async def fake_solve(*args, **kwargs):
+            return {
+                "ok": False,
+                "selected_text": "wrong",
+                "confidence": 0.99,
+                "reason": "selected_button_not_in_candidates",
+                "message": f"Authorization: Bearer {secret}",
+                "raw": f"image answer debug {secret}",
+            }
+
+        async def fake_create_manual(request_arg, match_arg, reason):
+            captured["reason"] = reason
+            captured["match"] = match_arg
+            return runtime.GroupVerificationOutcome("manual_created", False, False, True, match_arg.verification_type, match_arg.handler_name, reason)
+
+        try:
+            runtime.solve_verification_captcha = fake_solve
+            runtime._create_manual_conversation = fake_create_manual
+
+            outcome = await _handle_auto(request, match)
+        finally:
+            runtime.solve_verification_captcha = original_solve
+            runtime._create_manual_conversation = original_create_manual
+
+        self.assertEqual(outcome.status, "manual_created")
+        self.assertIn("不在候选按钮", captured["reason"])
+        decision = captured["match"].metadata["ai_captcha_decision"]
+        self.assertEqual(decision["manual_fallback_reason"], "selected_button_not_in_candidates")
+        self.assertNotIn("raw", decision)
+        self.assertNotIn(secret, json.dumps(decision, ensure_ascii=False))
+        self.assertNotIn("image answer debug", json.dumps(decision, ensure_ascii=False))
+
+
+class GroupVerificationFinalizeBulkJoinTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._original_app_db_path = app_db.DB_PATH
+        self._original_runtime_db_path = runtime.DB_PATH
+        self.db_path = Path(self._tmp.name) / "db.sqlite3"
+        app_db.DB_PATH = self.db_path
+        runtime.DB_PATH = self.db_path
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.executescript(
+                """
+                CREATE TABLE conversations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id INTEGER NOT NULL,
+                    account_id INTEGER,
+                    source_group_link TEXT NOT NULL DEFAULT '',
+                    group_link TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'waiting',
+                    reply_mode TEXT NOT NULL DEFAULT 'manual',
+                    verification_type TEXT NOT NULL DEFAULT '',
+                    verification_data TEXT NOT NULL DEFAULT '',
+                    reason TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE TABLE conversation_messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    conversation_id INTEGER NOT NULL,
+                    role TEXT NOT NULL DEFAULT 'system',
+                    text TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE TABLE task_runtime_bindings (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id INTEGER NOT NULL,
+                    group_link TEXT NOT NULL DEFAULT '',
+                    account_id INTEGER NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'assigned',
+                    in_group INTEGER NOT NULL DEFAULT 0,
+                    exception_reason TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(task_id, group_link, account_id)
+                );
+                CREATE TABLE event_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    level TEXT NOT NULL DEFAULT 'info',
+                    event_type TEXT NOT NULL DEFAULT 'event',
+                    message TEXT NOT NULL DEFAULT '',
+                    details TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE TABLE action_counters (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    account_id INTEGER NOT NULL,
+                    kind TEXT NOT NULL,
+                    target_key TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE TABLE bulk_join_group_targets (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id INTEGER NOT NULL,
+                    tg_resource_id INTEGER,
+                    group_link TEXT NOT NULL DEFAULT '',
+                    display_link TEXT NOT NULL DEFAULT '',
+                    group_name TEXT NOT NULL DEFAULT '',
+                    tg_chat_id TEXT NOT NULL DEFAULT '',
+                    target_count INTEGER NOT NULL DEFAULT 1,
+                    success_count INTEGER NOT NULL DEFAULT 0,
+                    failed_count INTEGER NOT NULL DEFAULT 0,
+                    skipped_count INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    error_code TEXT NOT NULL DEFAULT '',
+                    error_message TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE TABLE bulk_join_group_attempts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id INTEGER NOT NULL,
+                    target_id INTEGER NOT NULL,
+                    account_id INTEGER NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    error_code TEXT NOT NULL DEFAULT '',
+                    error_message TEXT NOT NULL DEFAULT '',
+                    floodwait_until TEXT NOT NULL DEFAULT '',
+                    started_at TEXT,
+                    completed_at TEXT,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(task_id, target_id, account_id)
+                );
+                CREATE TABLE bulk_join_group_account_states (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id INTEGER NOT NULL,
+                    account_id INTEGER NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    success_count INTEGER NOT NULL DEFAULT 0,
+                    failed_count INTEGER NOT NULL DEFAULT 0,
+                    skipped_count INTEGER NOT NULL DEFAULT 0,
+                    error_message TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(task_id, account_id)
+                );
+                CREATE TABLE account_joined_groups (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    account_id INTEGER NOT NULL,
+                    tg_resource_id INTEGER,
+                    tg_chat_id TEXT NOT NULL DEFAULT '',
+                    title TEXT NOT NULL DEFAULT '',
+                    link TEXT NOT NULL DEFAULT '',
+                    member_count INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'active',
+                    synced_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(account_id, tg_chat_id)
+                );
+                """
+            )
+            await db.commit()
+
+    async def asyncTearDown(self):
+        app_db.DB_PATH = self._original_app_db_path
+        runtime.DB_PATH = self._original_runtime_db_path
+        self._tmp.cleanup()
+
+    async def _seed_bulk_join_pending_conversation(self, *, source="bulk_join_groups", target_count=1, target_success_count=0):
+        async with aiosqlite.connect(self.db_path) as db:
+            cursor = await db.execute(
+                """
+                INSERT INTO bulk_join_group_targets(task_id, group_link, display_link, group_name, tg_chat_id, target_count, success_count, skipped_count, status, error_code, error_message)
+                VALUES (77, 'https://t.me/example_group', 'https://t.me/example_group', 'Example Group', '1001', ?, ?, 1, 'running', 'PENDING_VERIFICATION', '等待人工验证')
+                """,
+                (target_count, target_success_count),
+            )
+            target_id = int(cursor.lastrowid)
+            await db.execute(
+                """
+                INSERT INTO bulk_join_group_attempts(task_id, target_id, account_id, status, error_code, error_message)
+                VALUES (77, ?, 88, 'skipped', 'PENDING_VERIFICATION', '等待人工验证')
+                """,
+                (target_id,),
+            )
+            await db.execute(
+                """
+                INSERT INTO bulk_join_group_account_states(task_id, account_id, status, skipped_count, error_message)
+                VALUES (77, 88, 'completed', 1, '等待人工验证')
+                """
+            )
+            await db.execute(
+                """
+                INSERT INTO task_runtime_bindings(task_id, group_link, account_id, status, in_group, exception_reason)
+                VALUES (77, 'https://t.me/example_group', 88, 'paused', 1, '等待人工验证')
+                """
+            )
+            verification_data = {
+                "source": source,
+                "task_id": 77,
+                "account_id": 88,
+                "group_link": "https://t.me/example_group",
+                "context": {"target_id": target_id},
+            }
+            cursor = await db.execute(
+                """
+                INSERT INTO conversations(task_id, account_id, source_group_link, group_link, status, reply_mode, verification_type, verification_data, reason)
+                VALUES (77, 88, 'https://t.me/example_group', 'https://t.me/example_group', 'pending_verification', 'manual', 'button_quiz', ?, '等待人工验证')
+                """,
+                (json.dumps(verification_data),),
+            )
+            conversation_id = int(cursor.lastrowid)
+            await db.commit()
+        return conversation_id, target_id
+
+    async def test_finalize_bulk_join_manual_verification_rebalances_pending_skipped_attempt_to_success(self):
+        conversation_id, target_id = await self._seed_bulk_join_pending_conversation()
+
+        result = await runtime.finalize_manual_verification(conversation_id, action_text="系统确认账号已恢复发言权限")
+
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["bulk_join_update"]["updated"])
+        async with aiosqlite.connect(self.db_path) as db:
+            db.row_factory = aiosqlite.Row
+            attempt = await (await db.execute("SELECT * FROM bulk_join_group_attempts WHERE target_id = ?", (target_id,))).fetchone()
+            target = await (await db.execute("SELECT * FROM bulk_join_group_targets WHERE id = ?", (target_id,))).fetchone()
+            account_state = await (await db.execute("SELECT * FROM bulk_join_group_account_states WHERE task_id = 77 AND account_id = 88")).fetchone()
+            counter_count = await (await db.execute("SELECT COUNT(*) FROM action_counters WHERE account_id = 88 AND kind = 'join'")).fetchone()
+            joined = await (await db.execute("SELECT * FROM account_joined_groups WHERE account_id = 88 AND tg_chat_id = '1001'")).fetchone()
+
+        self.assertEqual(attempt["status"], "success")
+        self.assertEqual(attempt["error_code"], "")
+        self.assertEqual(target["status"], "success")
+        self.assertEqual(target["success_count"], 1)
+        self.assertEqual(target["skipped_count"], 0)
+        self.assertEqual(account_state["success_count"], 1)
+        self.assertEqual(account_state["skipped_count"], 0)
+        self.assertEqual(counter_count[0], 1)
+        self.assertIsNotNone(joined)
+
+    async def test_finalize_bulk_join_manual_verification_is_idempotent_after_conversation_completed(self):
+        conversation_id, target_id = await self._seed_bulk_join_pending_conversation()
+
+        first = await runtime.finalize_manual_verification(conversation_id, action_text="done")
+        second = await runtime.finalize_manual_verification(conversation_id, action_text="done again")
+
+        self.assertTrue(first["ok"])
+        self.assertFalse(second["ok"])
+        async with aiosqlite.connect(self.db_path) as db:
+            target = await (await db.execute("SELECT success_count, skipped_count FROM bulk_join_group_targets WHERE id = ?", (target_id,))).fetchone()
+            counter_count = await (await db.execute("SELECT COUNT(*) FROM action_counters WHERE account_id = 88 AND kind = 'join'")).fetchone()
+
+        self.assertEqual(target[0], 1)
+        self.assertEqual(target[1], 0)
+        self.assertEqual(counter_count[0], 1)
+
+    async def test_finalize_non_bulk_manual_verification_does_not_touch_bulk_join_stats(self):
+        conversation_id, target_id = await self._seed_bulk_join_pending_conversation(source="manual_chat")
+
+        result = await runtime.finalize_manual_verification(conversation_id, action_text="done")
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["bulk_join_update"]["reason"], "not_bulk_join_groups")
+        async with aiosqlite.connect(self.db_path) as db:
+            target = await (await db.execute("SELECT success_count, skipped_count FROM bulk_join_group_targets WHERE id = ?", (target_id,))).fetchone()
+            attempt = await (await db.execute("SELECT status, error_code FROM bulk_join_group_attempts WHERE target_id = ?", (target_id,))).fetchone()
+            counter_count = await (await db.execute("SELECT COUNT(*) FROM action_counters WHERE account_id = 88 AND kind = 'join'")).fetchone()
+
+        self.assertEqual(target[0], 0)
+        self.assertEqual(target[1], 1)
+        self.assertEqual(attempt[0], "skipped")
+        self.assertEqual(attempt[1], "PENDING_VERIFICATION")
+        self.assertEqual(counter_count[0], 0)
+
+    async def test_finalize_bulk_join_does_not_raise_target_success_above_target_count(self):
+        conversation_id, target_id = await self._seed_bulk_join_pending_conversation(target_count=1, target_success_count=1)
+
+        result = await runtime.finalize_manual_verification(conversation_id, action_text="done")
+
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["bulk_join_update"]["updated"])
+        self.assertFalse(result["bulk_join_update"]["target_success_incremented"])
+        async with aiosqlite.connect(self.db_path) as db:
+            target = await (await db.execute("SELECT success_count, skipped_count, status FROM bulk_join_group_targets WHERE id = ?", (target_id,))).fetchone()
+            account_state = await (await db.execute("SELECT success_count, skipped_count FROM bulk_join_group_account_states WHERE task_id = 77 AND account_id = 88")).fetchone()
+            attempt = await (await db.execute("SELECT status, error_code FROM bulk_join_group_attempts WHERE target_id = ?", (target_id,))).fetchone()
+
+        self.assertEqual(target[0], 1)
+        self.assertEqual(target[1], 0)
+        self.assertEqual(target[2], "success")
+        self.assertEqual(account_state[0], 1)
+        self.assertEqual(account_state[1], 0)
+        self.assertEqual(attempt[0], "success")
+        self.assertEqual(attempt[1], "")
+
+
+class ProxySubscriptionNodeSpeedTestTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._original_db_path = app_db.DB_PATH
+        self._original_probe = app_db._speed_test_subscription_node_connectivity
+        app_db.DB_PATH = Path(self._tmp.name) / "db.sqlite3"
+
+        async def fake_probe(node):
+            return "ok", 42, "test probe"
+
+        app_db._speed_test_subscription_node_connectivity = fake_probe
+        async with aiosqlite.connect(app_db.DB_PATH) as db:
+            await db.execute(
+                """
+                CREATE TABLE proxy_subscriptions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL DEFAULT '',
+                    nodes TEXT NOT NULL DEFAULT '[]',
+                    preview_nodes TEXT NOT NULL DEFAULT '[]',
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            await db.commit()
+
+    async def asyncTearDown(self):
+        app_db.DB_PATH = self._original_db_path
+        app_db._speed_test_subscription_node_connectivity = self._original_probe
+        self._tmp.cleanup()
+
+    async def _insert_subscription(self, nodes):
+        async with aiosqlite.connect(app_db.DB_PATH) as db:
+            cursor = await db.execute(
+                "INSERT INTO proxy_subscriptions(name, nodes, preview_nodes) VALUES (?, ?, ?)",
+                ("机场", json.dumps(nodes, ensure_ascii=True), json.dumps(nodes[: min(8, len(nodes))], ensure_ascii=True)),
+            )
+            await db.commit()
+            return int(cursor.lastrowid)
+
+    async def _fetch_nodes(self, subscription_id):
+        async with aiosqlite.connect(app_db.DB_PATH) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute("SELECT nodes, preview_nodes FROM proxy_subscriptions WHERE id = ?", (subscription_id,))
+            row = await cursor.fetchone()
+            await cursor.close()
+        return json.loads(row["nodes"]), json.loads(row["preview_nodes"])
+
+    async def test_structured_payload_matches_full_node_key_and_updates_nodes(self):
+        node = {"name": "HK 01", "type": "vmess", "server": "example.com", "port": 443, "_node_index": 0}
+        node_key = app_db._node_key(node)
+        subscription_id = await self._insert_subscription([node])
+
+        result = await app_db.speed_test_proxy_subscription_node(
+            subscription_id,
+            {"node_key": node_key, "name": "HK 01", "type": "vmess", "server": "example.com", "port": 443, "node_index": 0},
+        )
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["node"]["node_key"], node_key)
+        nodes, preview_nodes = await self._fetch_nodes(subscription_id)
+        self.assertEqual(nodes[0]["test_status"], "ok")
+        self.assertEqual(nodes[0]["latency_ms"], 42)
+        self.assertEqual(preview_nodes[0]["test_status"], "ok")
+
+    async def test_structured_payload_can_fallback_to_metadata(self):
+        nodes = [
+            {"name": "HK 01", "type": "vmess", "server": "example.com", "port": 443, "_node_index": 0},
+            {"name": "HK 01", "type": "vmess", "server": "example.com", "port": 443, "_node_index": 1},
+        ]
+        subscription_id = await self._insert_subscription(nodes)
+
+        result = await app_db.speed_test_proxy_subscription_node(
+            subscription_id,
+            {"node_key": "stale-key", "name": "HK 01", "type": "vmess", "server": "example.com", "port": 443, "node_index": 1},
+        )
+
+        self.assertTrue(result["ok"])
+        nodes, _ = await self._fetch_nodes(subscription_id)
+        self.assertNotIn("test_status", nodes[0])
+        self.assertEqual(nodes[1]["test_status"], "ok")
+
+    async def test_structured_payload_metadata_index_is_independent_from_legacy_key_index(self):
+        nodes = [
+            {"name": "HK 01", "type": "vmess", "server": "example.com", "port": 443, "_node_index": 0},
+            {"name": "HK 01", "type": "vmess", "server": "example.com", "port": 443, "_node_index": 1},
+        ]
+        subscription_id = await self._insert_subscription(nodes)
+
+        result = await app_db.speed_test_proxy_subscription_node(
+            subscription_id,
+            {
+                "node_key": "old|key|with|parts|0",
+                "name": "HK 01",
+                "type": "vmess",
+                "server": "example.com",
+                "port": 443,
+                "node_index": 1,
+            },
+        )
+
+        self.assertTrue(result["ok"])
+        nodes, _ = await self._fetch_nodes(subscription_id)
+        self.assertNotIn("test_status", nodes[0])
+        self.assertEqual(nodes[1]["test_status"], "ok")
+
+    async def test_legacy_string_node_key_still_matches(self):
+        node = {"name": "JP 01", "type": "trojan", "server": "legacy.example", "port": 443, "_node_index": 0}
+        subscription_id = await self._insert_subscription([node])
+
+        result = await app_db.speed_test_proxy_subscription_node(subscription_id, "JP 01|trojan|legacy.example|443")
+
+        self.assertTrue(result["ok"])
+        nodes, _ = await self._fetch_nodes(subscription_id)
+        self.assertEqual(nodes[0]["test_status"], "ok")
 
 
 if __name__ == "__main__":
