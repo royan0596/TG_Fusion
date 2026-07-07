@@ -150,7 +150,7 @@ await requestJson(endpoint, {
 
 ### Good/Base/Bad Cases
 
-* Good：`GetBotCallbackAnswerRequest` 提示 message ID invalid 时返回“原验证消息已失效或不可点击”，会话仍待验证，前端显示“检查是否已恢复发言”。
+* Good：`GetBotCallbackAnswerRequest` 提示 message ID invalid 时返回“原验证消息已失效或不可点击”，会话仍待验证，前端显示“检查是否已入群”。
 * Good：按钮验证码消息的题目图片出现在候选按钮上方，用户能基于图片选择正确按钮。
 * Good：AI 从验证码图片中识别出 `cadd`，候选按钮存在 `cadd` 且置信度足够高，系统自动点击该按钮。
 * Good：内置 AI 模式下图片验证码识别请求包含图片 data URL 和候选按钮，远端返回低置信度时会进入人工并显示低置信度原因。

@@ -6312,6 +6312,7 @@ function formatChatConsoleText(
     人工完成验证: t("tasksConsole.manualVerificationDone"),
     "人工完成验证 / Manual verification completed": t("tasksConsole.manualVerificationDone"),
     "系统确认账号已恢复发言权限 / Send permission restored": t("tasksConsole.permissionRestored"),
+    "系统确认账号已入群 / Group membership confirmed": t("tasksConsole.permissionRestored"),
     人工确认已加入: t("tasksConsole.manualJoinConfirmed"),
     "人工确认已加入 / Manual join confirmed": t("tasksConsole.manualJoinConfirmed"),
     "我已手动完成验证 / I handled verification manually": t("tasksConsole.manualVerificationDone"),

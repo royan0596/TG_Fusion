@@ -152,7 +152,7 @@ STALE_CALLBACK_ERROR_HINTS = (
     "messageidinvalid",
     "getbotcallbackanswerrequest",
 )
-STALE_CALLBACK_USER_MESSAGE = "原验证消息已失效或不可点击，请在 Telegram 群内重新打开验证/重新入群后处理；完成 Telegram 侧验证后，请点击“检查是否已恢复发言”。 / The original verification message is no longer actionable. Reopen the verification in Telegram or rejoin if needed; after handling it in Telegram, click \"Check send permission\"."
+STALE_CALLBACK_USER_MESSAGE = "原验证消息已失效或不可点击，请在 Telegram 群内重新打开验证/重新入群后处理；完成 Telegram 侧验证后，请点击“检查是否已入群”。 / The original verification message is no longer actionable. Reopen the verification in Telegram or rejoin if needed; after handling it in Telegram, click \"Check group membership\"."
 NON_VERIFY_CONTEXT_PHRASES = (
     "签到",
     "簽到",
@@ -1163,8 +1163,8 @@ def _format_manual_message(match: VerificationMatch, reason: str) -> str:
     is_button_quiz = match.verification_type == "button_quiz" or len(callback_choices) > 1
     if bot_start_buttons:
         instructions = (
-            "请点击 Bot 验证按钮，在当前系统会话中完成机器人私聊问题；完成后点击检查是否已恢复发言。 / "
-            "Click the bot verification button, complete the bot private-chat questions here, then check send permission."
+            "请点击 Bot 验证按钮，在当前系统会话中完成机器人私聊问题；完成后点击检查是否已入群。 / "
+            "Click the bot verification button, complete the bot private-chat questions here, then check group membership."
         )
     elif has_join_flow:
         instructions = (

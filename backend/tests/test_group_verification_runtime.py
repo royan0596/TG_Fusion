@@ -202,11 +202,11 @@ class GroupVerificationRuntimeTest(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
-    async def test_stale_callback_copy_uses_permission_check_action(self):
+    async def test_stale_callback_copy_uses_membership_check_action(self):
         self.assertNotIn("我已手动完成验证", STALE_CALLBACK_USER_MESSAGE)
         self.assertNotIn("I handled this manually", STALE_CALLBACK_USER_MESSAGE)
-        self.assertIn("检查是否已恢复发言", STALE_CALLBACK_USER_MESSAGE)
-        self.assertIn("Check send permission", STALE_CALLBACK_USER_MESSAGE)
+        self.assertIn("检查是否已入群", STALE_CALLBACK_USER_MESSAGE)
+        self.assertIn("Check group membership", STALE_CALLBACK_USER_MESSAGE)
 
     async def test_sign_in_message_is_not_verification(self):
         await self.assert_no_match(
@@ -1217,7 +1217,7 @@ class GroupVerificationFinalizeBulkJoinTest(unittest.IsolatedAsyncioTestCase):
     async def test_finalize_bulk_join_manual_verification_rebalances_pending_skipped_attempt_to_success(self):
         conversation_id, target_id = await self._seed_bulk_join_pending_conversation()
 
-        result = await runtime.finalize_manual_verification(conversation_id, action_text="系统确认账号已恢复发言权限")
+        result = await runtime.finalize_manual_verification(conversation_id, action_text="系统确认账号已入群 / Group membership confirmed")
 
         self.assertTrue(result["ok"])
         self.assertTrue(result["bulk_join_update"]["updated"])

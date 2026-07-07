@@ -543,7 +543,7 @@ async def _start_bot_verification(conversation_id: int, client: Any, button: dic
     )
     if not appended or not any(item.get("after_message_id", True) for item in appended):
         await _append_bot_no_reply_status(conversation_id, bot_username)
-    return {"ok": True, "message": "已打开 Bot 私聊验证，请在当前会话继续回答；完成后点击检查发言权限 / Bot private verification opened. Continue here, then check send permission."}
+    return {"ok": True, "message": "已打开 Bot 私聊验证，请在当前会话继续回答；完成后点击检查是否已入群 / Bot private verification opened. Continue here, then check group membership."}
 
 
 class SettingsPayload(BaseModel):
@@ -1253,7 +1253,7 @@ async def click_bot_verification_control(conversation_id: int, request: Request)
             await db.commit()
         await _append_bot_messages_until_reply(conversation_id, client, peer, bot_username, limit=6, timeout_seconds=2.0)
         await _append_verification_action_history(conversation_id, {"action": action_name, "ok": True, "message": str(control.get("text") or ""), "bot_username": bot_username, "bot_message_id": message_id})
-        return {"ok": True, "message": "Bot 操作已发送，请继续处理或检查发言权限 / Bot action sent. Continue or check send permission."}
+        return {"ok": True, "message": "Bot 操作已发送，请继续处理或检查是否已入群 / Bot action sent. Continue or check group membership."}
     except Exception as exc:
         message = f"Bot 操作失败：{exc}"
         await _append_verification_action_history(conversation_id, {"action": "bot_action", "ok": False, "message": message, "bot_username": bot_username, "bot_message_id": message_id})
@@ -1342,7 +1342,7 @@ async def answer_verification_text(conversation_id: int, request: Request) -> di
                 await db.commit()
             await _append_bot_messages_until_reply(conversation_id, client, peer, bot_username, limit=6, timeout_seconds=2.0)
             await _append_verification_action_history(conversation_id, {"action": "bot_answer", "ok": True, "message": "operator message sent", "bot_username": bot_username})
-            return {"ok": True, "message": "Bot 回答已发送，请继续处理或检查发言权限 / Bot answer sent. Continue or check send permission."}
+            return {"ok": True, "message": "Bot 回答已发送，请继续处理或检查是否已入群 / Bot answer sent. Continue or check group membership."}
 
         risk = await _check_group_reply_risk(account_id, group_link)
         if not risk.get("allow"):
