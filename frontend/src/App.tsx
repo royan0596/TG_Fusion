@@ -6689,9 +6689,23 @@ function TasksConsole({
     // Add debug logging for condition failures
     if (!selectedConversation) {
       console.error("[sendMessage] Cannot send: no conversation selected");
+      alert("无法发送：未选择对话");
       return;
     }
     if (!canSend) {
+      const reason = !canCompose
+        ? isAiMode
+          ? "当前为 AI 模式，无法手动发送"
+          : isCompletedMode
+            ? "对话已完成，无法发送"
+            : "对话状态不允许发送"
+        : !messageDraft.trim() && !imageDraft
+          ? "请输入消息内容"
+          : messageSending
+            ? "正在发送中..."
+            : modeSwitching
+              ? "正在切换模式..."
+              : "未知原因";
       console.error("[sendMessage] Cannot send - conditions not met:", {
         canCompose,
         conversationStatus,
@@ -6701,7 +6715,9 @@ function TasksConsole({
         hasImage: Boolean(imageDraft),
         messageSending,
         modeSwitching,
+        reason,
       });
+      alert(`无法发送：${reason}\n\n调试信息：\n状态=${conversationStatus}\nAI模式=${isAiMode}\n已完成=${isCompletedMode}`);
       return;
     }
     setMessageSending(true);
@@ -6756,7 +6772,20 @@ function TasksConsole({
     if (canSend) {
       void sendMessage();
     } else {
-      // Provide feedback when Enter is pressed but send is not allowed
+      // Provide visible feedback when Enter is pressed but send is not allowed
+      const reason = !canCompose
+        ? isAiMode
+          ? "当前为 AI 模式，无法手动发送"
+          : isCompletedMode
+            ? "对话已完成，无法发送"
+            : "对话状态不允许发送"
+        : !messageDraft.trim() && !imageDraft
+          ? "请输入消息内容"
+          : messageSending
+            ? "正在发送中..."
+            : modeSwitching
+              ? "正在切换模式..."
+              : "未知原因";
       console.warn("[handleMessageKeyDown] Enter pressed but cannot send:", {
         canCompose,
         conversationStatus,
@@ -6766,7 +6795,9 @@ function TasksConsole({
         hasImage: Boolean(imageDraft),
         messageSending,
         modeSwitching,
+        reason,
       });
+      alert(`无法发送：${reason}\n\n调试信息：\n状态=${conversationStatus}\nAI模式=${isAiMode}\n已完成=${isCompletedMode}`);
     }
   }
 
