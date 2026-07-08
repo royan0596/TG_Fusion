@@ -3075,7 +3075,7 @@ button {
 }
 
 .account-context-menu {
-  position: fixed;
+  position: absolute;
   min-width: 154px;
   max-height: calc(100vh - 16px);
   overflow-y: auto;

@@ -77,6 +77,35 @@
 
 原因：减少直接按钮数量后，如果仍保留旧操作列宽度，会浪费横向空间并挤压前面的账号信息列；收窄规则必须限定在 `.account-grid-wrap`，避免影响其它表格复用的 `.account-row-actions`。
 
+### Convention: 自定义右键菜单坐标和定位上下文必须一致
+
+当页面在卡片、面板或弹窗上使用 `transform` 做悬浮动画时，渲染在这些容器内部的自定义右键菜单、悬浮操作层或临时 popup，不能继续直接使用视口 `clientX/clientY` 配 `position: fixed`。`transform` 会让 fixed descendants 改为相对该祖先定位，最终表现为“鼠标点击点和菜单弹出点不一致”。
+
+如果 popup 节点渲染在局部容器内，优先使用 `position: absolute`，并把视口坐标换算成该容器的本地坐标；只有 popup 真正挂到应用级根节点或 portal 根节点时，才继续使用视口坐标加 `position: fixed`。
+
+```tsx
+const clampedX = Math.max(margin, Math.min(event.clientX, leftLimit));
+const clampedY = Math.max(margin, Math.min(preferredTop, topLimit));
+const containerRect = containerRef.current?.getBoundingClientRect();
+
+setMenu({
+  x: clampedX - (containerRect?.left ?? 0),
+  y: clampedY - (containerRect?.top ?? 0),
+});
+```
+
+```css
+.custom-context-menu {
+  position: absolute;
+}
+```
+
+Good：菜单渲染在 `.panel` 内部时，把点击坐标减去 panel 的 `getBoundingClientRect()`，菜单仍然贴近鼠标位置。
+
+Bad：菜单 JSX 写在带 `transform: scale(1)` 的 `.panel` 内，样式仍然是 `position: fixed`，同时直接把 `event.clientX` / `event.clientY` 填到 `left` / `top`。
+
+测试要求：至少手动验证一次普通位置和靠近视口边缘的位置，确认菜单既贴近点击点，又不会跑出屏幕。
+
 ### 账号状态展示与筛选共用定义
 
 账号列表的状态 chip 和状态筛选下拉必须共用同一份状态选项定义，筛选下拉只在此基础上追加前端派生项（例如 `missing_proxy_config`）。不要手写第二份 `<option>` 列表，否则新增状态时容易出现列表能显示但无法筛选的问题，中英文文案也会漂移。

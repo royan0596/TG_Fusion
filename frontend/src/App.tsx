@@ -9910,10 +9910,21 @@ function AccountsView({
     const topLimit = Math.max(margin, window.innerHeight - menuHeight - margin);
     const opensDownward = window.innerHeight - event.clientY >= menuHeight + margin;
     const preferredTop = opensDownward ? event.clientY : event.clientY - menuHeight;
+    const clampedX = Math.max(margin, Math.min(event.clientX, leftLimit));
+    const clampedY = Math.max(margin, Math.min(preferredTop, topLimit));
+    const tableElement = accountTableRef.current;
+    const tableRect = tableElement?.getBoundingClientRect();
+    const tableLeft = tableElement && tableRect
+      ? tableRect.left + tableElement.clientLeft
+      : 0;
+    const tableTop = tableElement && tableRect
+      ? tableRect.top + tableElement.clientTop
+      : 0;
+
     setAccountMenu({
       id: account.id,
-      x: Math.max(margin, Math.min(event.clientX, leftLimit)),
-      y: Math.max(margin, Math.min(preferredTop, topLimit)),
+      x: clampedX - tableLeft,
+      y: clampedY - tableTop,
     });
   }
 
