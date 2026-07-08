@@ -1193,13 +1193,19 @@ class GroupVerificationFinalizeBulkJoinTest(unittest.IsolatedAsyncioTestCase):
         app_db.TELEGRAM_CLIENTS.pop(88, None)
         self._tmp.cleanup()
 
-    async def _seed_bulk_join_pending_conversation(self, *, source="bulk_join_groups", target_count=1, target_success_count=0):
+    async def _seed_bulk_join_pending_conversation(self, *, source="bulk_join_groups", target_count=1, target_success_count=0, conversation_group_link="https://t.me/example_group", verification_overrides=None, target_overrides=None):
+        target_overrides = target_overrides or {}
+        target_group_link = str(target_overrides.get("group_link") or "https://t.me/example_group")
+        target_display_link = str(target_overrides.get("display_link") or target_group_link)
+        target_tg_resource_id = int(target_overrides.get("tg_resource_id") or 0)
+        target_tg_chat_id = str(target_overrides.get("tg_chat_id") or "1001")
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute(
                 """
                 INSERT INTO tasks(id, name, category, behavior_mode, group_links, account_ids, status)
-                VALUES (77, 'Stopped bulk join', 'bulk_join_groups', 'bulk_join_groups', '["https://t.me/example_group"]', '[88]', 'stopped')
-                """
+                VALUES (77, 'Stopped bulk join', 'bulk_join_groups', 'bulk_join_groups', ?, '[88]', 'stopped')
+                """,
+                (json.dumps([target_group_link]),),
             )
             await db.execute(
                 """
@@ -1210,10 +1216,10 @@ class GroupVerificationFinalizeBulkJoinTest(unittest.IsolatedAsyncioTestCase):
             )
             cursor = await db.execute(
                 """
-                INSERT INTO bulk_join_group_targets(task_id, group_link, display_link, group_name, tg_chat_id, target_count, success_count, skipped_count, status, error_code, error_message)
-                VALUES (77, 'https://t.me/example_group', 'https://t.me/example_group', 'Example Group', '1001', ?, ?, 1, 'running', 'PENDING_VERIFICATION', '等待人工验证')
+                INSERT INTO bulk_join_group_targets(task_id, tg_resource_id, group_link, display_link, group_name, tg_chat_id, target_count, success_count, skipped_count, status, error_code, error_message)
+                VALUES (77, ?, ?, ?, 'Example Group', ?, ?, ?, 1, 'running', 'PENDING_VERIFICATION', '等待人工验证')
                 """,
-                (target_count, target_success_count),
+                (target_tg_resource_id, target_group_link, target_display_link, target_tg_chat_id, target_count, target_success_count),
             )
             target_id = int(cursor.lastrowid)
             await db.execute(
@@ -1232,22 +1238,29 @@ class GroupVerificationFinalizeBulkJoinTest(unittest.IsolatedAsyncioTestCase):
             await db.execute(
                 """
                 INSERT INTO task_runtime_bindings(task_id, group_link, account_id, status, in_group, exception_reason)
-                VALUES (77, 'https://t.me/example_group', 88, 'paused', 1, '等待人工验证')
-                """
+                VALUES (77, ?, 88, 'paused', 1, '等待人工验证')
+                """,
+                (conversation_group_link,),
             )
             verification_data = {
                 "source": source,
                 "task_id": 77,
                 "account_id": 88,
-                "group_link": "https://t.me/example_group",
+                "group_link": conversation_group_link,
                 "context": {"target_id": target_id},
             }
+            if verification_overrides:
+                for key, value in verification_overrides.items():
+                    if key == "context" and isinstance(value, dict):
+                        verification_data.setdefault("context", {}).update(value)
+                    else:
+                        verification_data[key] = value
             cursor = await db.execute(
                 """
                 INSERT INTO conversations(task_id, account_id, source_group_link, group_link, status, reply_mode, verification_type, verification_data, reason)
-                VALUES (77, 88, 'https://t.me/example_group', 'https://t.me/example_group', 'pending_verification', 'manual', 'button_quiz', ?, '等待人工验证')
+                VALUES (77, 88, ?, ?, 'pending_verification', 'manual', 'button_quiz', ?, '等待人工验证')
                 """,
-                (json.dumps(verification_data),),
+                (conversation_group_link, conversation_group_link, json.dumps(verification_data)),
             )
             conversation_id = int(cursor.lastrowid)
             await db.commit()
@@ -1277,6 +1290,89 @@ class GroupVerificationFinalizeBulkJoinTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(account_state["skipped_count"], 0)
         self.assertEqual(counter_count[0], 1)
         self.assertIsNotNone(joined)
+
+    async def test_finalize_bulk_join_manual_verification_matches_stale_target_by_tg_chat_id(self):
+        conversation_id, target_id = await self._seed_bulk_join_pending_conversation(
+            conversation_group_link="https://t.me/renamed_group",
+            verification_overrides={"target_id": 999999, "context": {"target_id": 999999, "tg_chat_id": "-1001001"}},
+            target_overrides={"group_link": "example_group", "display_link": "https://t.me/example_group", "tg_chat_id": "1001"},
+        )
+
+        result = await runtime.finalize_manual_verification(conversation_id, action_text="confirmed by chat id")
+
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["bulk_join_update"]["updated"])
+        self.assertEqual(result["bulk_join_update"]["target_id"], target_id)
+        async with aiosqlite.connect(self.db_path) as db:
+            db.row_factory = aiosqlite.Row
+            attempt = await (await db.execute("SELECT status, error_code FROM bulk_join_group_attempts WHERE target_id = ?", (target_id,))).fetchone()
+            target = await (await db.execute("SELECT status, success_count, skipped_count FROM bulk_join_group_targets WHERE id = ?", (target_id,))).fetchone()
+            joined = await (await db.execute("SELECT * FROM account_joined_groups WHERE account_id = 88 AND tg_chat_id = '1001'")).fetchone()
+
+        self.assertEqual(attempt["status"], "success")
+        self.assertEqual(attempt["error_code"], "")
+        self.assertEqual(target["status"], "success")
+        self.assertEqual(target["success_count"], 1)
+        self.assertEqual(target["skipped_count"], 0)
+        self.assertIsNotNone(joined)
+
+    async def test_finalize_bulk_join_manual_verification_matches_missing_target_by_normalized_link(self):
+        conversation_id, target_id = await self._seed_bulk_join_pending_conversation(
+            conversation_group_link="HTTPS://T.ME/Example_Group/",
+            verification_overrides={"target_id": 0, "context": {"target_id": 0}},
+            target_overrides={"group_link": "example_group", "display_link": "https://t.me/example_group"},
+        )
+
+        result = await runtime.finalize_manual_verification(conversation_id, action_text="confirmed by normalized link")
+
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["bulk_join_update"]["updated"])
+        self.assertEqual(result["bulk_join_update"]["target_id"], target_id)
+        async with aiosqlite.connect(self.db_path) as db:
+            target = await (await db.execute("SELECT status, success_count, skipped_count FROM bulk_join_group_targets WHERE id = ?", (target_id,))).fetchone()
+            attempt = await (await db.execute("SELECT status, error_code FROM bulk_join_group_attempts WHERE target_id = ?", (target_id,))).fetchone()
+
+        self.assertEqual(target[0], "success")
+        self.assertEqual(target[1], 1)
+        self.assertEqual(target[2], 0)
+        self.assertEqual(attempt[0], "success")
+        self.assertEqual(attempt[1], "")
+
+    async def test_finalize_bulk_join_manual_verification_does_not_broadly_match_ambiguous_pending_attempts(self):
+        conversation_id, first_target_id = await self._seed_bulk_join_pending_conversation(
+            conversation_group_link="https://t.me/unknown_group",
+            verification_overrides={"target_id": 0, "group_link": "https://t.me/unknown_group", "context": {"target_id": 0}},
+        )
+        async with aiosqlite.connect(self.db_path) as db:
+            cursor = await db.execute(
+                """
+                INSERT INTO bulk_join_group_targets(task_id, group_link, display_link, group_name, tg_chat_id, target_count, success_count, skipped_count, status, error_code, error_message)
+                VALUES (77, 'https://t.me/another_group', 'https://t.me/another_group', 'Another Group', '2002', 1, 0, 1, 'running', 'PENDING_VERIFICATION', '等待人工验证')
+                """
+            )
+            second_target_id = int(cursor.lastrowid)
+            await db.execute(
+                """
+                INSERT INTO bulk_join_group_attempts(task_id, target_id, account_id, status, error_code, error_message)
+                VALUES (77, ?, 88, 'skipped', 'PENDING_VERIFICATION', '等待人工验证')
+                """,
+                (second_target_id,),
+            )
+            await db.commit()
+
+        result = await runtime.finalize_manual_verification(conversation_id, action_text="ambiguous")
+
+        self.assertTrue(result["ok"])
+        self.assertFalse(result["bulk_join_update"]["updated"])
+        self.assertEqual(result["bulk_join_update"]["reason"], "pending_attempt_not_found")
+        async with aiosqlite.connect(self.db_path) as db:
+            first = await (await db.execute("SELECT status, error_code FROM bulk_join_group_attempts WHERE target_id = ?", (first_target_id,))).fetchone()
+            second = await (await db.execute("SELECT status, error_code FROM bulk_join_group_attempts WHERE target_id = ?", (second_target_id,))).fetchone()
+
+        self.assertEqual(first[0], "skipped")
+        self.assertEqual(first[1], "PENDING_VERIFICATION")
+        self.assertEqual(second[0], "skipped")
+        self.assertEqual(second[1], "PENDING_VERIFICATION")
 
     async def test_finalize_bulk_join_manual_verification_is_idempotent_after_conversation_completed(self):
         conversation_id, target_id = await self._seed_bulk_join_pending_conversation()

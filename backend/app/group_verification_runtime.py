@@ -18,6 +18,7 @@ import aiosqlite
 from app.db import DB_PATH
 from app.db import _append_event_log
 from app.db import inspect_group_send_permission
+from app.db import _normalize_group_link
 from app.ai_preview import solve_verification_captcha
 from app.verification_handler import record_verification
 
@@ -1378,49 +1379,139 @@ def _load_verification_data(conversation: dict[str, Any]) -> dict[str, Any]:
         return {}
 
 
+def _collect_nested_values(*containers: Any, keys: tuple[str, ...]) -> list[str]:
+    values: list[str] = []
+    for container in containers:
+        if not isinstance(container, dict):
+            continue
+        for key in keys:
+            value = str(container.get(key) or "").strip()
+            if value and value not in values:
+                values.append(value)
+    return values
+
+
+def _unique_pending_attempt(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
+    if not rows:
+        return None
+    attempt_ids = {int(row.get("id") or 0) for row in rows}
+    return rows[0] if len(attempt_ids) == 1 else None
+
+
+def _tg_chat_id_candidates(value: str) -> list[str]:
+    text = str(value or "").strip()
+    if not text:
+        return []
+    candidates = [text]
+    if text.startswith("-100") and len(text) > 4:
+        candidates.append(text[4:])
+    elif text.startswith("-") and len(text) > 1:
+        candidates.append(text[1:])
+    elif text.isdigit():
+        candidates.append(f"-100{text}")
+    return [item for index, item in enumerate(candidates) if item and item not in candidates[:index]]
+
+
 async def _find_pending_bulk_join_attempt(db: aiosqlite.Connection, conversation: dict[str, Any], verification_data: dict[str, Any]) -> dict[str, Any] | None:
     task_id = _safe_int(conversation.get("task_id") or verification_data.get("task_id"))
     account_id = _safe_int(conversation.get("account_id") or verification_data.get("account_id"))
     if task_id <= 0 or account_id <= 0:
         return None
     context = verification_data.get("context") if isinstance(verification_data.get("context"), dict) else {}
+    select_sql = """
+        SELECT a.*, t.group_link, t.display_link, t.tg_resource_id, t.tg_chat_id, t.group_name, t.success_count, t.target_count
+        FROM bulk_join_group_attempts a
+        JOIN bulk_join_group_targets t ON t.id = a.target_id
+    """
+    pending_sql = """
+        a.task_id = ? AND a.account_id = ?
+        AND a.status = 'skipped' AND a.error_code = 'PENDING_VERIFICATION'
+    """
     target_id = _safe_int(context.get("target_id") or verification_data.get("target_id"))
     if target_id > 0:
         cursor = await db.execute(
-            """
-            SELECT a.*, t.group_link, t.display_link, t.tg_resource_id, t.tg_chat_id, t.group_name, t.success_count, t.target_count
-            FROM bulk_join_group_attempts a
-            JOIN bulk_join_group_targets t ON t.id = a.target_id
-            WHERE a.task_id = ? AND a.target_id = ? AND a.account_id = ?
-              AND a.status = 'skipped' AND a.error_code = 'PENDING_VERIFICATION'
+            f"""
+            {select_sql}
+            WHERE {pending_sql} AND a.target_id = ?
+            ORDER BY a.updated_at DESC, a.id DESC
             LIMIT 1
             """,
-            (task_id, target_id, account_id),
+            (task_id, account_id, target_id),
         )
         row = await cursor.fetchone()
         await cursor.close()
         if row:
             return dict(row)
 
-    group_link = str(verification_data.get("group_link") or conversation.get("group_link") or conversation.get("source_group_link") or "").strip()
-    if not group_link:
+    tg_chat_ids = _collect_nested_values(
+        verification_data,
+        context,
+        conversation,
+        keys=("tg_chat_id", "target_tg_chat_id", "chat_id", "group_chat_id"),
+    )
+    tg_chat_ids = [candidate for value in tg_chat_ids for candidate in _tg_chat_id_candidates(value)]
+    tg_chat_ids = [value for index, value in enumerate(tg_chat_ids) if value and value not in tg_chat_ids[:index]]
+    if tg_chat_ids:
+        placeholders = ",".join("?" for _ in tg_chat_ids)
+        cursor = await db.execute(
+            f"""
+            {select_sql}
+            WHERE {pending_sql} AND COALESCE(t.tg_chat_id, '') IN ({placeholders})
+            ORDER BY a.updated_at DESC, a.id DESC
+            LIMIT 2
+            """,
+            (task_id, account_id, *tg_chat_ids),
+        )
+        rows = [dict(row) for row in await cursor.fetchall()]
+        await cursor.close()
+        match = _unique_pending_attempt(rows)
+        if match:
+            return match
+
+    resource_ids = sorted({value for value in (_safe_int(item) for item in _collect_nested_values(verification_data, context, conversation, keys=("tg_resource_id", "target_resource_id", "resource_id"))) if value > 0})
+    if resource_ids:
+        placeholders = ",".join("?" for _ in resource_ids)
+        cursor = await db.execute(
+            f"""
+            {select_sql}
+            WHERE {pending_sql} AND COALESCE(t.tg_resource_id, 0) IN ({placeholders})
+            ORDER BY a.updated_at DESC, a.id DESC
+            LIMIT 2
+            """,
+            (task_id, account_id, *resource_ids),
+        )
+        rows = [dict(row) for row in await cursor.fetchall()]
+        await cursor.close()
+        match = _unique_pending_attempt(rows)
+        if match:
+            return match
+
+    raw_links = _collect_nested_values(
+        verification_data,
+        context,
+        conversation,
+        keys=("group_link", "source_group_link", "display_link", "target_group_link"),
+    )
+    normalized_links = {_normalize_group_link(link) for link in raw_links if _normalize_group_link(link)}
+    if not normalized_links:
         return None
     cursor = await db.execute(
-        """
-        SELECT a.*, t.group_link, t.display_link, t.tg_resource_id, t.tg_chat_id, t.group_name, t.success_count, t.target_count
-        FROM bulk_join_group_attempts a
-        JOIN bulk_join_group_targets t ON t.id = a.target_id
-        WHERE a.task_id = ? AND a.account_id = ?
-          AND a.status = 'skipped' AND a.error_code = 'PENDING_VERIFICATION'
-          AND (t.group_link = ? OR t.display_link = ?)
+        f"""
+        {select_sql}
+        WHERE {pending_sql}
         ORDER BY a.updated_at DESC, a.id DESC
-        LIMIT 1
         """,
-        (task_id, account_id, group_link, group_link),
+        (task_id, account_id),
     )
-    row = await cursor.fetchone()
+    rows = [dict(row) for row in await cursor.fetchall()]
     await cursor.close()
-    return dict(row) if row else None
+    link_matches = [
+        row
+        for row in rows
+        if _normalize_group_link(str(row.get("group_link") or "")) in normalized_links
+        or _normalize_group_link(str(row.get("display_link") or "")) in normalized_links
+    ]
+    return _unique_pending_attempt(link_matches)
 
 
 async def _complete_bulk_join_pending_verification(db: aiosqlite.Connection, conversation: dict[str, Any], verification_data: dict[str, Any], action_text: str) -> dict[str, Any]:
@@ -1439,10 +1530,10 @@ async def _complete_bulk_join_pending_verification(db: aiosqlite.Connection, con
         """
         UPDATE bulk_join_group_attempts
         SET status = 'success', error_code = '', error_message = ?, floodwait_until = '', completed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-        WHERE task_id = ? AND target_id = ? AND account_id = ?
+        WHERE id = ? AND task_id = ? AND target_id = ? AND account_id = ?
           AND status = 'skipped' AND error_code = 'PENDING_VERIFICATION'
         """,
-        (action_text[:500], task_id, target_id, account_id),
+        (action_text[:500], int(attempt["id"]), task_id, target_id, account_id),
     )
     changed = int(cursor.rowcount or 0)
     await cursor.close()

@@ -157,6 +157,8 @@ await db.execute(
 
 * 手动完成验证时，`_complete_bulk_join_pending_verification()` 不检查 `tasks.status`；即使任务已 `stopped`，仍会更新所有相关表。
 * 只有 `verification_data.source = "bulk_join_groups"` 且存在 `status='skipped'` + `error_code='PENDING_VERIFICATION'` 的 attempt 时才执行更新。
+* 匹配待回填 attempt 时优先使用 `verification_data.context.target_id`；如果 target id 缺失或陈旧，可按同一 `task_id` + `account_id` 下的稳定群身份回退匹配，顺序为 `tg_chat_id`（含 `-100` 归一化）→ `tg_resource_id` → 归一化后的 `group_link/display_link`。
+* 所有回退匹配都必须保守：只允许唯一 pending attempt 命中；多个候选或无法确认时返回 `pending_attempt_not_found`，不能为了“尽量完成”更新任意一个目标。
 * 单次手动完成只能将一个 pending verification attempt 从 `skipped` 转为 `success`，幂等性保证重复完成不会多次增加计数。
 * 目标表 `success_count` 增量受 `target_count` 上限保护：`success_count < target_count` 时增加 1，否则增加 0，防止超过配置覆盖数。
 * 目标状态根据新的 `success_count` 判断：`>= target_count` 变为 `success`，否则为 `partial`。
@@ -168,6 +170,8 @@ await db.execute(
 
 * `source != "bulk_join_groups"` → `{"updated": false, "reason": "not_bulk_join_groups"}`，会话仍完成但不触及批量加群表。
 * 找不到 `status='skipped' AND error_code='PENDING_VERIFICATION'` 的 attempt → `{"updated": false, "reason": "pending_attempt_not_found"}`。
+* `target_id` 陈旧，但 `tg_chat_id` / `tg_resource_id` / 归一化 link 唯一命中同任务同账号 pending attempt → 正常回填该 attempt。
+* 回退匹配命中多个同任务同账号 pending attempt → `{"updated": false, "reason": "pending_attempt_not_found"}`，不更新任何 attempt。
 * attempt 已是 `success` 或其它终态 → UPDATE 的 `rowcount = 0` → `{"updated": false, "reason": "already_completed"}`。
 * 会话不存在或状态不是 `pending_verification` → `{"ok": false, "message": "验证会话不存在"/"会话不是待验证状态"}`。
 
@@ -176,7 +180,9 @@ await db.execute(
 * Good：任务 `stopped`，一个 attempt 为 `skipped/PENDING_VERIFICATION`，用户在聊天面板确认账号已加入，手动完成后 attempt 变为 `success`，target `success_count` 增加，任务列表显示 `joined_account_count` 增加。
 * Base：`target_count = 5`、`success_count = 4`，手动完成第 5 个后，target 变为 `success`，`success_count = 5`。
 * Base：`target_count = 5`、`success_count = 5`，再次手动完成（例如重复点击或其它账号）时，`success_count` 不会增加到 6。
+* Base：会话里的 `target_id` 指向旧目标，但 `tg_chat_id = -1001001` 能唯一对应目标 `tg_chat_id = 1001`，手动完成仍回填正确目标。
 * Base：重复调用同一 conversation 完成，第二次返回 `already_completed`，计数不变。
+* Bad：同一账号同一任务存在多个 `PENDING_VERIFICATION` attempt 时，仅按账号或任意最近一条回填，导致错误目标被计为成功。
 * Bad：手动完成时检查 `tasks.status = 'running'` 才更新，导致停止任务后的手动完成无效。
 * Bad：不检查 attempt 当前状态，直接 `UPDATE ... SET status='success'`，导致已完成的 attempt 被重复计数。
 
@@ -186,6 +192,7 @@ await db.execute(
 * 覆盖 target 部分完成：`target_count = 2`，手动完成 1 个后 target 仍为 `partial`，`success_count = 1`。
 * 覆盖幂等性：重复完成同一 conversation，第二次返回 `already_completed`，`success_count` 不再增加。
 * 覆盖非批量加群会话：`source != "bulk_join_groups"`，手动完成不触及 `bulk_join_group_*` 表。
+* 覆盖陈旧/缺失 target id：可通过唯一 `tg_chat_id` 或归一化 link 命中；多个 pending 候选时不回填。
 * 断言 `bulk_join_group_attempts.status`、`bulk_join_group_targets.success_count/skipped_count/status`、`bulk_join_group_account_states.success_count/skipped_count`、`account_joined_groups` 一致更新。
 
 ### 7. Wrong vs Correct
@@ -210,6 +217,21 @@ await db.execute(
 )
 ```
 
+或 target id 缺失时按同账号最近 pending attempt 回填，可能更新错误目标：
+
+```python
+cursor = await db.execute(
+    """
+    SELECT * FROM bulk_join_group_attempts
+    WHERE task_id = ? AND account_id = ?
+      AND status = 'skipped' AND error_code = 'PENDING_VERIFICATION'
+    ORDER BY updated_at DESC
+    LIMIT 1
+    """,
+    (task_id, account_id),
+)
+```
+
 #### Correct
 
 手动完成不检查任务状态，直接更新数据层契约表：
@@ -220,14 +242,15 @@ async def _complete_bulk_join_pending_verification(db, conversation, verificatio
         return {"updated": False, "reason": "not_bulk_join_groups"}
     
     # 原子更新 attempt，只有 pending verification 才能转为 success
+    # attempt 来自 target_id 或唯一稳定群身份匹配；多候选时必须拒绝。
     cursor = await db.execute(
         """
         UPDATE bulk_join_group_attempts
         SET status = 'success', error_code = '', error_message = ?, completed_at = CURRENT_TIMESTAMP
-        WHERE task_id = ? AND target_id = ? AND account_id = ?
+        WHERE id = ? AND task_id = ? AND target_id = ? AND account_id = ?
           AND status = 'skipped' AND error_code = 'PENDING_VERIFICATION'
         """,
-        (action_text[:500], task_id, target_id, account_id),
+        (action_text[:500], attempt_id, task_id, target_id, account_id),
     )
     changed = int(cursor.rowcount or 0)
     if changed <= 0:
