@@ -141,3 +141,37 @@ Show GIF/video captcha media in manual verification and classify unresolved or u
 ### Next Steps
 
 - None - task complete
+
+
+## Session 65: Bulk join runtime reset
+
+**Date**: 2026-07-08
+**Task**: Bulk join runtime reset
+**Branch**: `main`
+
+### Summary
+
+Diagnosed bulk join account exhaustion, added a visible reset unsuccessful state action, guarded backend reset while running, verified backend tests and frontend build, and archived the Trellis task.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `a8be2b8` | (see git log) |
+| `ab694ec` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
