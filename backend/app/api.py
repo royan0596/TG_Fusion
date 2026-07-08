@@ -570,6 +570,118 @@ async def _start_bot_verification(conversation_id: int, client: Any, button: dic
     return {"ok": True, "message": "已打开 Bot 私聊验证，请在当前会话继续回答；完成后点击检查是否已入群 / Bot private verification opened. Continue here, then check group membership."}
 
 
+async def _handle_url_auth_button(
+    conversation_id: int,
+    client: Any,
+    peer: Any,
+    message_id: int,
+    button: dict[str, Any],
+) -> dict[str, Any]:
+    """Handle KeyboardButtonUrlAuth (browser OAuth) buttons.
+    
+    Calls Telegram API to request and accept URL authorization,
+    then returns the authenticated URL for browser opening.
+    
+    Args:
+        button: Button dict containing button_id from KeyboardButtonUrlAuth
+    """
+    try:
+        from telethon.tl.functions.messages import RequestUrlAuthRequest, AcceptUrlAuthRequest
+        from telethon.tl.types import UrlAuthResultRequest
+        
+        # Extract button_id from KeyboardButtonUrlAuth
+        button_id = button.get("button_id")
+        if button_id is None:
+            return {
+                "ok": False,
+                "message": "按钮缺少 button_id 字段，无法执行浏览器验证 / Button missing button_id field"
+            }
+        
+        # Step 1: Request URL authorization
+        auth_result = await client(RequestUrlAuthRequest(
+            peer=peer,
+            msg_id=message_id,
+            button_id=button_id
+        ))
+        
+        # Step 2: Accept authorization (write_allowed=False for MVP)
+        if isinstance(auth_result, UrlAuthResultRequest):
+            accepted = await client(AcceptUrlAuthRequest(
+                peer=peer,
+                msg_id=message_id,
+                button_id=button_id,
+                write_allowed=False
+            ))
+            final_url = getattr(accepted, "url", None)
+            
+            if not final_url:
+                return {
+                    "ok": False,
+                    "message": "获取认证 URL 失败：API 未返回 URL / Failed to get authenticated URL"
+                }
+            
+            # Add system message
+            async with aiosqlite.connect(DB_PATH) as db:
+                await db.execute(
+                    "INSERT INTO conversation_messages(conversation_id, role, text) VALUES (?, 'system', ?)",
+                    (conversation_id, "✅ 已打开浏览器验证 / Browser verification opened")
+                )
+                await db.commit()
+            
+            return {
+                "ok": True,
+                "open_in_browser": True,
+                "url": final_url,
+                "message": "已打开浏览器，请在浏览器中完成验证 / Browser opened. Please complete verification in browser."
+            }
+        else:
+            # UrlAuthResultAccepted or other result types
+            url = getattr(auth_result, "url", None)
+            if url:
+                async with aiosqlite.connect(DB_PATH) as db:
+                    await db.execute(
+                        "INSERT INTO conversation_messages(conversation_id, role, text) VALUES (?, 'system', ?)",
+                        (conversation_id, "✅ 已打开浏览器验证 / Browser verification opened")
+                    )
+                    await db.commit()
+                
+                return {
+                    "ok": True,
+                    "open_in_browser": True,
+                    "url": url,
+                    "message": "已打开浏览器，请在浏览器中完成验证 / Browser opened. Please complete verification in browser."
+                }
+            else:
+                return {
+                    "ok": False,
+                    "message": "URL 授权失败：无法获取验证链接 / URL authorization failed"
+                }
+    
+    except Exception as exc:
+        # Fallback: If API fails (e.g., message expired, group message restrictions),
+        # try opening the button's URL directly
+        button_url = button.get("url")
+        if button_url and button_url.startswith("http"):
+            async with aiosqlite.connect(DB_PATH) as db:
+                await db.execute(
+                    "INSERT INTO conversation_messages(conversation_id, role, text) VALUES (?, 'system', ?)",
+                    (conversation_id, "✅ 已打开浏览器验证（直接链接）/ Browser verification opened (direct link)")
+                )
+                await db.commit()
+            
+            return {
+                "ok": True,
+                "open_in_browser": True,
+                "url": button_url,
+                "message": "已打开浏览器（直接链接），请在浏览器中完成验证 / Browser opened (direct link). Please complete verification in browser."
+            }
+        else:
+            return {
+                "ok": False,
+                "message": f"浏览器验证失败：{str(exc)} / Browser verification failed: {str(exc)}"
+            }
+
+
 class SettingsPayload(BaseModel):
     session_dir: str | None = None
     tdata_dir: str | None = None
@@ -1097,6 +1209,13 @@ async def click_verification_button(conversation_id: int, request: Request) -> d
             await _append_verification_action_history(conversation_id, {**action_base, "action": "start_bot_verification", "ok": bool(result.get("ok")), "message": str(result.get("message") or ""), "bot_username": str((bot_start_metadata or {}).get("bot_username") or button.get("bot_username") or "")})
             return result
 
+        if button_type == "url_auth" and action_hint == "url_auth":
+            peer = await resolve_verification_peer(client, verification_data.get("chat_id"), group_link)
+            message_id = int(verification_data.get("message_id", 0))
+            result = await _handle_url_auth_button(conversation_id, client, peer, message_id, button)
+            await _append_verification_action_history(conversation_id, {**action_base, "action": "url_auth", "ok": bool(result.get("ok")), "message": str(result.get("message") or "")})
+            return result
+
         risk = await _check_group_reply_risk(account_id, group_link)
         if not risk.get("allow"):
             await _append_verification_action_history(conversation_id, {**action_base, "action": "click_button", "ok": False, "message": str(risk.get("reason") or "风控阻止")})
@@ -1252,6 +1371,10 @@ async def click_bot_verification_control(conversation_id: int, request: Request)
 
             await client(SendVoteRequest(peer=peer, msg_id=message_id, options=[_decode_bot_button_data(control)]))
             action_name = "bot_poll_option"
+        elif action_hint == "url_auth":
+            result = await _handle_url_auth_button(conversation_id, client, peer, message_id, control)
+            await _append_verification_action_history(conversation_id, {"action": "url_auth", "ok": bool(result.get("ok")), "message": str(result.get("message") or ""), "bot_username": bot_username, "bot_message_id": message_id})
+            return result
         elif action_hint == "unsupported_bot_url" and control.get("url"):
             joined, target_type = await _join_telegram_url(client, str(control.get("url") or ""))
             if not joined:

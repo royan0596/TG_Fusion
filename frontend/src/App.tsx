@@ -6838,16 +6838,30 @@ function TasksConsole({
         // Handle browser opening for URL auth buttons
         if (result.open_in_browser && result.url) {
           try {
-            await open(result.url);
+            // Try Tauri shell API first, fallback to window.open for webview mode
+            if (typeof open === 'function') {
+              await open(result.url);
+            } else {
+              window.open(result.url, '_blank');
+            }
             onShowFeedback(
               "success",
               "✓ 已打开浏览器，请在浏览器中完成验证",
             );
           } catch (browserErr) {
-            onShowFeedback(
-              "error",
-              `浏览器打开失败：${browserErr instanceof Error ? browserErr.message : String(browserErr)}`,
-            );
+            // Fallback to window.open if Tauri API fails
+            try {
+              window.open(result.url, '_blank');
+              onShowFeedback(
+                "success",
+                "✓ 已打开浏览器，请在浏览器中完成验证",
+              );
+            } catch (fallbackErr) {
+              onShowFeedback(
+                "error",
+                `浏览器打开失败：${browserErr instanceof Error ? browserErr.message : String(browserErr)}`,
+              );
+            }
           }
         } else {
           onShowFeedback(
@@ -6901,16 +6915,30 @@ function TasksConsole({
         // Handle browser opening for URL auth buttons
         if (result.open_in_browser && result.url) {
           try {
-            await open(result.url);
+            // Try Tauri shell API first, fallback to window.open for webview mode
+            if (typeof open === 'function') {
+              await open(result.url);
+            } else {
+              window.open(result.url, '_blank');
+            }
             onShowFeedback(
               "success",
               "✓ 已打开浏览器，请在浏览器中完成验证",
             );
           } catch (browserErr) {
-            onShowFeedback(
-              "error",
-              `浏览器打开失败：${browserErr instanceof Error ? browserErr.message : String(browserErr)}`,
-            );
+            // Fallback to window.open if Tauri API fails
+            try {
+              window.open(result.url, '_blank');
+              onShowFeedback(
+                "success",
+                "✓ 已打开浏览器，请在浏览器中完成验证",
+              );
+            } catch (fallbackErr) {
+              onShowFeedback(
+                "error",
+                `浏览器打开失败：${browserErr instanceof Error ? browserErr.message : String(browserErr)}`,
+              );
+            }
           }
         } else {
           onShowFeedback("success", result.message || t("tasksConsole.botActionSent"));

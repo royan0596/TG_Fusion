@@ -406,3 +406,36 @@ Implemented support for bot private-chat URL buttons to join Telegram channels a
 ### Next Steps
 
 - None - task complete
+
+
+## Session 73: Fix 'Failed to fetch' error when sending messages
+
+**Date**: 2026-07-09
+**Task**: Fix 'Failed to fetch' error when sending messages
+**Branch**: `main`
+
+### Summary
+
+Diagnosed and fixed message sending failure. Root cause: backend function signature missing image parameters, causing TypeError and 500 error. Added comprehensive error logging, visible alert dialogs for debugging, and fixed function signature to accept image_data_url, image_name, image_mime parameters. Also added CSP configuration for Tauri (though not needed for pywebview deployment).
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `654849d 0487ac7 71ae12e 2786c65` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
