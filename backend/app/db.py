@@ -72,6 +72,7 @@ ACCOUNT_LOGIN_SESSIONS: dict[str, dict] = {}
 _BULK_INVITE_IN_GROUP_STATUS_CACHE: dict[int, dict] = {}
 _BULK_INVITE_TARGET_ENTITY_CACHE: dict[tuple[int, int, str], dict] = {}
 BULK_INVITE_MIN_ROTATION_CHECK_SECONDS = 30 * 60
+BULK_JOIN_NON_RETRYABLE_TARGET_ERROR_CODES = ("INVALID_GROUP_LINK", "GROUP_NOT_FOUND")
 TRANSIENT_ACCOUNT_STATUSES = ("online", "connecting", "disconnecting", "validating")
 SESSION_AUTO_API_SOURCE = "session_auto"
 SESSION_DETECT_OPTION = "__detect_from_session__"
@@ -11894,8 +11895,8 @@ async def update_bulk_join_groups_task(task_id: int, payload: dict, next_status:
             (task_id, target_count, max(1, int(payload.get("join_interval_seconds") or 60)), max(1, int(payload.get("max_concurrent_accounts") or 5)), json.dumps(account_group_ids, ensure_ascii=True), json.dumps(manual_account_ids, ensure_ascii=True), 1 if payload.get("enable_account_rotation", True) else 0, max(0, int(payload.get("account_cooldown_hours") or 6)), max(60, int(payload.get("rotation_check_interval_seconds") or 1800))),
         )
         # Fetch existing targets to preserve progress
-        cursor = await db.execute("SELECT tg_resource_id, group_link FROM bulk_join_group_targets WHERE task_id = ?", (task_id,))
-        existing_targets = {(int(row[0] or 0), str(row[1] or "")): True for row in await cursor.fetchall()}
+        cursor = await db.execute("SELECT id, tg_resource_id, group_link FROM bulk_join_group_targets WHERE task_id = ?", (task_id,))
+        existing_targets = {(int(row[1] or 0), str(row[2] or "")): int(row[0] or 0) for row in await cursor.fetchall()}
         await cursor.close()
         # Build new target set and collect resources
         new_targets: dict[tuple[int, str], dict] = {}
@@ -11912,9 +11913,9 @@ async def update_bulk_join_groups_task(task_id: int, payload: dict, next_status:
         # Delete removed targets and their attempts
         for key in existing_targets:
             if key not in new_targets:
-                resource_id, group_link = key
-                await db.execute("DELETE FROM bulk_join_group_targets WHERE task_id = ? AND tg_resource_id = ? AND group_link = ?", (task_id, resource_id, group_link))
-                await db.execute("DELETE FROM bulk_join_group_attempts WHERE task_id = ? AND tg_resource_id = ? AND group_link = ?", (task_id, resource_id, group_link))
+                target_id = existing_targets[key]
+                await db.execute("DELETE FROM bulk_join_group_attempts WHERE task_id = ? AND target_id = ?", (task_id, target_id))
+                await db.execute("DELETE FROM bulk_join_group_targets WHERE task_id = ? AND id = ?", (task_id, target_id))
         # Insert or update targets (preserve progress for retained, insert new as pending)
         for key, resource in new_targets.items():
             resource_id, group_link = key
@@ -11988,6 +11989,7 @@ async def fetch_bulk_join_groups_progress(task_id: int) -> dict:
 
 
 async def reset_bulk_join_groups_runtime(task_id: int) -> dict:
+    terminal_placeholders = ",".join("?" for _ in BULK_JOIN_NON_RETRYABLE_TARGET_ERROR_CODES)
     async with aiosqlite.connect(DB_PATH) as db:
         task_cursor = await db.execute("SELECT status FROM tasks WHERE id = ? AND category = 'bulk_join_groups'", (task_id,))
         task_row = await task_cursor.fetchone()
@@ -11997,17 +11999,61 @@ async def reset_bulk_join_groups_runtime(task_id: int) -> dict:
         task_status = str(task_row[0] or "").lower()
         if task_status == "running":
             return {"ok": False, "message": "任务运行中不能重置运行时状态，请先停止任务"}
-        target_cursor = await db.execute("SELECT COUNT(*) FROM bulk_join_group_targets WHERE task_id = ? AND status IN ('running', 'failed', 'partial')", (task_id,))
+        target_cursor = await db.execute(
+            f"""
+            SELECT COUNT(*)
+            FROM bulk_join_group_targets
+            WHERE task_id = ?
+              AND status IN ('running', 'failed', 'partial')
+              AND COALESCE(error_code, '') NOT IN ({terminal_placeholders})
+            """,
+            (task_id, *BULK_JOIN_NON_RETRYABLE_TARGET_ERROR_CODES),
+        )
         reset_targets = int((await target_cursor.fetchone())[0] or 0)
         await target_cursor.close()
-        attempt_cursor = await db.execute("SELECT COUNT(*) FROM bulk_join_group_attempts WHERE task_id = ? AND status NOT IN ('success')", (task_id,))
+        attempt_cursor = await db.execute(
+            f"""
+            SELECT COUNT(*)
+            FROM bulk_join_group_attempts a
+            LEFT JOIN bulk_join_group_targets t ON t.id = a.target_id AND t.task_id = a.task_id
+            WHERE a.task_id = ?
+              AND a.status NOT IN ('success')
+              AND COALESCE(t.error_code, '') NOT IN ({terminal_placeholders})
+            """,
+            (task_id, *BULK_JOIN_NON_RETRYABLE_TARGET_ERROR_CODES),
+        )
         deleted_attempts = int((await attempt_cursor.fetchone())[0] or 0)
         await attempt_cursor.close()
         account_cursor = await db.execute("SELECT COUNT(*) FROM bulk_join_group_account_states WHERE task_id = ?", (task_id,))
         reset_accounts = int((await account_cursor.fetchone())[0] or 0)
         await account_cursor.close()
-        await db.execute("UPDATE bulk_join_group_targets SET status = CASE WHEN success_count >= target_count THEN 'success' ELSE 'pending' END, error_code = '', error_message = '', updated_at = CURRENT_TIMESTAMP WHERE task_id = ? AND status IN ('running', 'failed', 'partial')", (task_id,))
-        await db.execute("DELETE FROM bulk_join_group_attempts WHERE task_id = ? AND status NOT IN ('success')", (task_id,))
+        await db.execute(
+            f"""
+            UPDATE bulk_join_group_targets
+            SET status = CASE WHEN success_count >= target_count THEN 'success' ELSE 'pending' END,
+                error_code = '',
+                error_message = '',
+                updated_at = CURRENT_TIMESTAMP
+            WHERE task_id = ?
+              AND status IN ('running', 'failed', 'partial')
+              AND COALESCE(error_code, '') NOT IN ({terminal_placeholders})
+            """,
+            (task_id, *BULK_JOIN_NON_RETRYABLE_TARGET_ERROR_CODES),
+        )
+        await db.execute(
+            f"""
+            DELETE FROM bulk_join_group_attempts
+            WHERE task_id = ?
+              AND status NOT IN ('success')
+              AND target_id NOT IN (
+                  SELECT id
+                  FROM bulk_join_group_targets
+                  WHERE task_id = ?
+                    AND COALESCE(error_code, '') IN ({terminal_placeholders})
+              )
+            """,
+            (task_id, task_id, *BULK_JOIN_NON_RETRYABLE_TARGET_ERROR_CODES),
+        )
         await db.execute("UPDATE bulk_join_group_account_states SET status = 'pending', next_available_at = NULL, floodwait_until = NULL, error_message = '', updated_at = CURRENT_TIMESTAMP WHERE task_id = ?", (task_id,))
         await db.commit()
     return {"ok": True, "reset_targets": reset_targets, "deleted_attempts": deleted_attempts, "reset_accounts": reset_accounts}
@@ -12060,13 +12106,14 @@ async def update_bulk_join_account_state(task_id: int, account_id: int, status: 
 
 
 async def claim_next_bulk_join_target(task_id: int, account_id: int) -> dict | None:
+    terminal_placeholders = ",".join("?" for _ in BULK_JOIN_NON_RETRYABLE_TARGET_ERROR_CODES)
     for _ in range(5):
         db = await aiosqlite.connect(DB_PATH, timeout=30.0)
         db.row_factory = aiosqlite.Row
         try:
             await db.execute("BEGIN IMMEDIATE")
             cursor = await db.execute(
-                """
+                f"""
                 SELECT t.*
                 FROM bulk_join_group_targets t
                 WHERE t.task_id = ?
@@ -12080,7 +12127,7 @@ async def claim_next_bulk_join_target(task_id: int, account_id: int) -> dict | N
                     )
                   ) < t.target_count
                   AND t.status IN ('pending', 'running', 'partial')
-                  AND NOT (t.status = 'partial' AND t.error_code IN ('INVALID_GROUP_LINK', 'GROUP_NOT_FOUND'))
+                  AND COALESCE(t.error_code, '') NOT IN ({terminal_placeholders})
                   AND NOT EXISTS (
                     SELECT 1 FROM bulk_join_group_attempts a
                     WHERE a.task_id = t.task_id AND a.target_id = t.id AND a.account_id = ?
@@ -12096,7 +12143,7 @@ async def claim_next_bulk_join_target(task_id: int, account_id: int) -> dict | N
                 ORDER BY t.success_count ASC, t.id ASC
                 LIMIT 1
                 """,
-                (task_id, account_id, account_id),
+                (task_id, *BULK_JOIN_NON_RETRYABLE_TARGET_ERROR_CODES, account_id, account_id),
             )
             row = await cursor.fetchone()
             await cursor.close()
@@ -12149,9 +12196,8 @@ async def update_bulk_join_attempt_result(task_id: int, target_id: int, account_
         next_success = int(row["success_count"] or 0) + success_delta
         target_count = int(row["target_count"] or 1)
         target_status = "success" if next_success >= target_count else "running"
-        target_terminal_error_codes = {"INVALID_GROUP_LINK", "GROUP_NOT_FOUND"}
         if status == "failed":
-            if error_code in target_terminal_error_codes:
+            if error_code in BULK_JOIN_NON_RETRYABLE_TARGET_ERROR_CODES:
                 target_status = "partial" if next_success > 0 else "failed"
             else:
                 target_status = "partial" if next_success > 0 else "running"

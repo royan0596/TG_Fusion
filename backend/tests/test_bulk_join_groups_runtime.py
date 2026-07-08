@@ -448,6 +448,106 @@ def test_reset_bulk_join_groups_runtime_preserves_success_and_reports_counts(mon
     asyncio.run(run_test())
 
 
+def test_reset_bulk_join_groups_runtime_preserves_non_retryable_target_failures(monkeypatch, tmp_path):
+    async def run_test():
+        monkeypatch.setattr(app_db, "DB_PATH", tmp_path / "db.sqlite3")
+
+        async with aiosqlite.connect(app_db.DB_PATH) as db:
+            await db.execute(
+                """
+                CREATE TABLE tasks (
+                    id INTEGER PRIMARY KEY,
+                    category TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'draft'
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE bulk_join_group_targets (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id INTEGER NOT NULL,
+                    success_count INTEGER NOT NULL DEFAULT 0,
+                    target_count INTEGER NOT NULL DEFAULT 3,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    error_code TEXT NOT NULL DEFAULT '',
+                    error_message TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE bulk_join_group_attempts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id INTEGER NOT NULL,
+                    target_id INTEGER NOT NULL,
+                    account_id INTEGER NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    error_code TEXT NOT NULL DEFAULT '',
+                    error_message TEXT NOT NULL DEFAULT ''
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE bulk_join_group_account_states (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id INTEGER NOT NULL,
+                    account_id INTEGER NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    next_available_at TEXT,
+                    floodwait_until TEXT,
+                    error_message TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT
+                )
+                """
+            )
+            await db.execute("INSERT INTO tasks(id, category, status) VALUES (100, 'bulk_join_groups', 'stopped')")
+            await db.executemany(
+                "INSERT INTO bulk_join_group_targets(id, task_id, success_count, target_count, status, error_code, error_message) VALUES (?, 100, ?, ?, ?, ?, ?)",
+                [
+                    (1, 0, 3, "failed", "INVALID_GROUP_LINK", "链接格式无效"),
+                    (2, 1, 3, "partial", "GROUP_NOT_FOUND", "群不存在"),
+                    (3, 1, 3, "partial", "NO_AVAILABLE_ACCOUNTS", "没有可用账号"),
+                    (4, 0, 3, "running", "", ""),
+                ],
+            )
+            await db.executemany(
+                "INSERT INTO bulk_join_group_attempts(task_id, target_id, account_id, status, error_code, error_message) VALUES (100, ?, ?, ?, ?, ?)",
+                [
+                    (1, 10, "failed", "INVALID_GROUP_LINK", "链接格式无效"),
+                    (2, 11, "success", "", ""),
+                    (2, 12, "failed", "GROUP_NOT_FOUND", "群不存在"),
+                    (3, 13, "failed", "NO_AVAILABLE_ACCOUNTS", "没有可用账号"),
+                    (4, 14, "running", "", ""),
+                ],
+            )
+            await db.execute("INSERT INTO bulk_join_group_account_states(task_id, account_id, status, error_message) VALUES (100, 10, 'error', 'proxy error')")
+            await db.commit()
+
+        result = await app_db.reset_bulk_join_groups_runtime(100)
+
+        async with aiosqlite.connect(app_db.DB_PATH) as db:
+            targets = await (await db.execute("SELECT id, success_count, status, error_code, error_message FROM bulk_join_group_targets ORDER BY id")).fetchall()
+            attempts = await (await db.execute("SELECT target_id, account_id, status, error_code, error_message FROM bulk_join_group_attempts ORDER BY target_id, account_id")).fetchall()
+
+        assert result == {"ok": True, "reset_targets": 2, "deleted_attempts": 2, "reset_accounts": 1}
+        assert targets == [
+            (1, 0, "failed", "INVALID_GROUP_LINK", "链接格式无效"),
+            (2, 1, "partial", "GROUP_NOT_FOUND", "群不存在"),
+            (3, 1, "pending", "", ""),
+            (4, 0, "pending", "", ""),
+        ]
+        assert attempts == [
+            (1, 10, "failed", "INVALID_GROUP_LINK", "链接格式无效"),
+            (2, 11, "success", "", ""),
+            (2, 12, "failed", "GROUP_NOT_FOUND", "群不存在"),
+        ]
+
+    asyncio.run(run_test())
+
+
 def test_reset_bulk_join_groups_runtime_rejects_running_task(monkeypatch, tmp_path):
     async def run_test():
         monkeypatch.setattr(app_db, "DB_PATH", tmp_path / "db.sqlite3")
@@ -1110,6 +1210,47 @@ def test_join_limit_error_account_state_is_not_restored_by_due_cooldown(monkeypa
     asyncio.run(run_test())
 
 
+def test_has_unfinished_targets_ignores_non_retryable_partial_targets(monkeypatch, tmp_path):
+    async def run_test():
+        monkeypatch.setattr(runtime, "DB_PATH", tmp_path / "runtime.sqlite3")
+
+        async with aiosqlite.connect(runtime.DB_PATH) as db:
+            await db.execute(
+                """
+                CREATE TABLE bulk_join_group_targets (
+                    id INTEGER PRIMARY KEY,
+                    task_id INTEGER NOT NULL,
+                    success_count INTEGER NOT NULL DEFAULT 0,
+                    target_count INTEGER NOT NULL DEFAULT 3,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    error_code TEXT NOT NULL DEFAULT ''
+                )
+                """
+            )
+            await db.execute(
+                """
+                INSERT INTO bulk_join_group_targets(id, task_id, success_count, target_count, status, error_code)
+                VALUES (1, 100, 1, 3, 'partial', 'GROUP_NOT_FOUND')
+                """
+            )
+            await db.commit()
+
+        assert await runtime._has_unfinished_targets(100) is False
+
+        async with aiosqlite.connect(runtime.DB_PATH) as db:
+            await db.execute(
+                """
+                INSERT INTO bulk_join_group_targets(id, task_id, success_count, target_count, status, error_code)
+                VALUES (2, 100, 1, 3, 'partial', 'NO_AVAILABLE_ACCOUNTS')
+                """
+            )
+            await db.commit()
+
+        assert await runtime._has_unfinished_targets(100) is True
+
+    asyncio.run(run_test())
+
+
 def test_release_stale_running_records_frees_attempts_and_accounts(monkeypatch, tmp_path):
     async def run_test():
         monkeypatch.setattr(runtime, "DB_PATH", tmp_path / "runtime.sqlite3")
@@ -1634,5 +1775,68 @@ def test_bulk_join_task_detail_keeps_account_group_ids(monkeypatch, tmp_path):
         detail = await app_db.fetch_bulk_join_groups_task_detail(int(created["id"]))
         assert detail["ok"] is True
         assert detail["account_group_ids"] == [account_group_id]
+
+    asyncio.run(run_test())
+
+
+def test_update_bulk_join_groups_task_deletes_removed_target_attempts(monkeypatch, tmp_path):
+    async def run_test():
+        monkeypatch.setattr(app_db, "DATA_DIR", tmp_path)
+        monkeypatch.setattr(app_db, "DB_PATH", tmp_path / "db.sqlite3")
+        await app_db.initialize_database()
+
+        async with aiosqlite.connect(app_db.DB_PATH) as db:
+            group_cursor = await db.execute("INSERT INTO account_groups(name) VALUES ('Ops')")
+            account_group_id = int(group_cursor.lastrowid or 0)
+            await group_cursor.close()
+            await db.execute(
+                "INSERT INTO accounts(group_id, phone, display_name, group_name) VALUES (?, '+10001', 'Account 1', 'Ops')",
+                (account_group_id,),
+            )
+            await db.commit()
+
+        created = await app_db.create_bulk_join_groups_task(
+            {
+                "name": "Bulk join update remove target",
+                "targets": [
+                    {"group_link": "https://t.me/keep_group"},
+                    {"group_link": "https://t.me/remove_group"},
+                ],
+                "account_group_ids": [account_group_id],
+                "account_ids": [],
+            },
+            "draft",
+        )
+        task_id = int(created["id"])
+
+        async with aiosqlite.connect(app_db.DB_PATH) as db:
+            removed_target = await (
+                await db.execute("SELECT id FROM bulk_join_group_targets WHERE task_id = ? AND group_link = 'remove_group'", (task_id,))
+            ).fetchone()
+            assert removed_target is not None
+            await db.execute(
+                "INSERT INTO bulk_join_group_attempts(task_id, target_id, account_id, status, error_code) VALUES (?, ?, 1, 'failed', 'NO_AVAILABLE_ACCOUNTS')",
+                (task_id, int(removed_target[0])),
+            )
+            await db.commit()
+
+        result = await app_db.update_bulk_join_groups_task(
+            task_id,
+            {
+                "name": "Bulk join update remove target",
+                "targets": [{"group_link": "https://t.me/keep_group"}],
+                "account_group_ids": [account_group_id],
+                "account_ids": [],
+            },
+            "draft",
+        )
+
+        async with aiosqlite.connect(app_db.DB_PATH) as db:
+            targets = await (await db.execute("SELECT group_link FROM bulk_join_group_targets WHERE task_id = ? ORDER BY group_link", (task_id,))).fetchall()
+            attempts = await (await db.execute("SELECT COUNT(*) FROM bulk_join_group_attempts WHERE task_id = ?", (task_id,))).fetchone()
+
+        assert result == {"ok": True, "updated": 1}
+        assert targets == [("keep_group",)]
+        assert attempts == (0,)
 
     asyncio.run(run_test())

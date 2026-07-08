@@ -392,7 +392,8 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
     }
     const confirmed = window.confirm(
       "确认重置该批量加群任务的未成功运行状态吗？\n\n" +
-      "已成功加入/已提交审核的覆盖结果会保留；未成功的账号状态、失败/部分完成目标和非成功尝试记录会被清理为可重试状态。\n\n" +
+      "已成功加入/已提交审核的覆盖结果会保留；可重试的账号状态、失败/部分完成目标和非成功尝试记录会被清理为可重试状态。\n\n" +
+      "链接无效或群不存在等群本身不可加入的失败会保留，不会再次派发账号尝试。\n\n" +
       "请先确认代理和账号问题已修复，重置后可再次启动任务继续补足未完成群覆盖。",
     );
     if (!confirmed) return;

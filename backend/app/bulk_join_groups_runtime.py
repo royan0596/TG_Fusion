@@ -8,6 +8,7 @@ from typing import Any
 import aiosqlite
 
 from app.db import DB_PATH
+from app.db import BULK_JOIN_NON_RETRYABLE_TARGET_ERROR_CODES
 from app.db import TELEGRAM_CLIENTS
 from app.db import _append_event_log
 from app.db import _check_account_risk
@@ -53,10 +54,18 @@ async def _is_task_stopped(task_id: int) -> bool:
 
 
 async def _has_unfinished_targets(task_id: int) -> bool:
+    terminal_placeholders = ",".join("?" for _ in BULK_JOIN_NON_RETRYABLE_TARGET_ERROR_CODES)
     async with aiosqlite.connect(DB_PATH) as db:
         cursor = await db.execute(
-            "SELECT COUNT(*) FROM bulk_join_group_targets WHERE task_id = ? AND success_count < target_count AND status IN ('pending', 'running', 'partial')",
-            (task_id,),
+            f"""
+            SELECT COUNT(*)
+            FROM bulk_join_group_targets
+            WHERE task_id = ?
+              AND success_count < target_count
+              AND status IN ('pending', 'running', 'partial')
+              AND COALESCE(error_code, '') NOT IN ({terminal_placeholders})
+            """,
+            (task_id, *BULK_JOIN_NON_RETRYABLE_TARGET_ERROR_CODES),
         )
         count = int((await cursor.fetchone())[0] or 0)
         await cursor.close()

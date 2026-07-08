@@ -42,26 +42,38 @@
 
 * 只有 `tasks.category = 'bulk_join_groups'` 的任务可以重置；不存在或类别不匹配必须返回失败。
 * `tasks.status = 'running'` 时必须拒绝重置，不能只依赖前端禁用按钮，避免和活跃 worker 竞态。
-* 重置目标只影响 `status IN ('running', 'failed', 'partial')` 的目标：`success_count >= target_count` 保持 `success`，否则恢复 `pending`，并清空 `error_code` / `error_message`。
-* 重置 attempts 只删除非 `success` 记录；成功加入或已提交审核并计入覆盖的记录必须保留。
+* 重置目标只影响 `status IN ('running', 'failed', 'partial')` 且 `error_code` 不属于 `BULK_JOIN_NON_RETRYABLE_TARGET_ERROR_CODES` 的目标：`success_count >= target_count` 保持 `success`，否则恢复 `pending`，并清空 `error_code` / `error_message`。
+* `BULK_JOIN_NON_RETRYABLE_TARGET_ERROR_CODES = ("INVALID_GROUP_LINK", "GROUP_NOT_FOUND")` 表示群/链接维度终态失败；reset 必须保留这些目标的 `status`、`error_code`、`error_message`，不能把它们重新变为可派发。
+* 重置 attempts 只删除可重试目标上的非 `success` 记录；成功加入、已提交审核并计入覆盖的记录，以及不可重试目标对应的失败记录必须保留。
 * 重置账号状态会把当前任务内账号恢复为 `pending`，清空 `next_available_at`、`floodwait_until`、`error_message`，让用户修复代理/账号后可以重新尝试。
 * 返回计数用于前端反馈：被恢复目标数、删除的非成功尝试数、重置账号状态数。
+* `claim_next_bulk_join_target()` 必须排除任何 `COALESCE(error_code, '') IN BULK_JOIN_NON_RETRYABLE_TARGET_ERROR_CODES` 的目标，不应只排除 `status = 'partial'` 的子集。
+* `_has_unfinished_targets()` 必须忽略不可重试目标错误，否则带部分成功覆盖的坏群会让任务永远显示未完成。
+* 编辑任务删除目标时，必须按 `bulk_join_group_targets.id` 删除 `bulk_join_group_attempts.target_id`；`bulk_join_group_attempts` 不承载 `tg_resource_id` 或 `group_link`，不能按这些列删除。
 
 ### 4. Validation & Error Matrix
 
 * 任务不存在或不是批量加群任务 -> `ok=false`, `message='批量加群任务不存在'`。
 * 任务正在运行 -> `ok=false`, `message='任务运行中不能重置运行时状态，请先停止任务'`，且不得修改 targets/attempts/account states。
 * 任务非运行中 -> 执行重置并返回计数。
+* 目标 `error_code IN ('INVALID_GROUP_LINK', 'GROUP_NOT_FOUND')` -> 保留目标和对应 attempts，不参与 `reset_targets` / `deleted_attempts`。
+* 派发领取目标时发现不可重试 `error_code` -> 跳过该目标，不给后续账号继续执行。
 
 ### 5. Good/Base/Bad Cases
 
 * Good：任务停止后，部分目标 `failed/partial`，账号多为 `error/cooldown`；用户点击重置，成功 attempts 保留，未成功目标变回 `pending`，账号变回 `pending`。
 * Base：目标已有 `success_count = 1` 但未达 `target_count = 5`；重置后仍保留 `success_count = 1`，目标可继续补足剩余覆盖。
+* Base：目标因为 `INVALID_GROUP_LINK` 或 `GROUP_NOT_FOUND` 停在 `failed/partial`；重置后该目标仍保留原状态和错误信息，后续账号不会继续领取它。
 * Bad：运行中任务直接调用 reset API，导致 worker 正在写 attempt 时被删除或账号状态被抢改为 `pending`。
+* Bad：坏群链接被 reset 清空错误后回到 `pending`，导致继续消耗账号尝试同一个不可加入目标。
 
 ### 6. Tests Required
 
 * 覆盖非运行任务 reset：成功 attempt 保留，非成功 attempt 删除，`failed/partial` 目标恢复 `pending`，账号状态恢复 `pending`，返回计数正确。
+* 覆盖不可重试目标 reset：`INVALID_GROUP_LINK` / `GROUP_NOT_FOUND` 目标和对应失败 attempt 保留，计数只包含可重试目标和 attempts。
+* 覆盖派发领取：带不可重试错误码的目标不会被 `claim_next_bulk_join_target()` 返回。
+* 覆盖任务完成判断：只有不可重试 `partial` 目标未达 `target_count` 时，`_has_unfinished_targets()` 返回 `False`。
+* 覆盖编辑任务删除目标：移除目标时通过 `target_id` 删除 attempts，不引用不存在的 `tg_resource_id` / `group_link` 列。
 * 覆盖运行中任务 reset：返回失败，目标、attempt、账号状态均不变。
 * 前端构建必须通过，确保 reset API response 计数字段和按钮状态类型安全。
 
@@ -75,6 +87,12 @@
 await db.execute("DELETE FROM bulk_join_group_attempts WHERE task_id = ? AND status NOT IN ('success')", (task_id,))
 ```
 
+或领取目标时只跳过部分终态，导致 reset 后坏群重新变为 `pending` 并被派发：
+
+```python
+AND NOT (t.status = 'partial' AND t.error_code IN ('INVALID_GROUP_LINK', 'GROUP_NOT_FOUND'))
+```
+
 #### Correct
 
 后端先验证任务存在且不是 `running`，再重置未成功运行状态：
@@ -86,6 +104,26 @@ if task_row is None:
     return {"ok": False, "message": "批量加群任务不存在"}
 if str(task_row[0] or "").lower() == "running":
     return {"ok": False, "message": "任务运行中不能重置运行时状态，请先停止任务"}
+```
+
+所有 reset、claim 和未完成目标判断都复用同一个不可重试错误码集合，并用动态 placeholders 绑定参数：
+
+```python
+BULK_JOIN_NON_RETRYABLE_TARGET_ERROR_CODES = ("INVALID_GROUP_LINK", "GROUP_NOT_FOUND")
+terminal_placeholders = ",".join("?" for _ in BULK_JOIN_NON_RETRYABLE_TARGET_ERROR_CODES)
+
+await db.execute(
+    f"""
+    UPDATE bulk_join_group_targets
+    SET status = CASE WHEN success_count >= target_count THEN 'success' ELSE 'pending' END,
+        error_code = '',
+        error_message = ''
+    WHERE task_id = ?
+      AND status IN ('running', 'failed', 'partial')
+      AND COALESCE(error_code, '') NOT IN ({terminal_placeholders})
+    """,
+    (task_id, *BULK_JOIN_NON_RETRYABLE_TARGET_ERROR_CODES),
+)
 ```
 
 ## Good/Base/Bad Cases
