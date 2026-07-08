@@ -1,14 +1,17 @@
 {
   "productName": "星核引擎",
-  "version": "2.0.4",
+  "version": "2.0.9",
   "identifier": "com.starcore.engine",
   "build": {
     "beforeDevCommand": "npm --prefix frontend run dev",
-    "beforeBuildCommand": "npm --prefix frontend run build",
+    "beforeBuildCommand": "powershell -ExecutionPolicy Bypass -File scripts/before-tauri-build.ps1",
     "devUrl": "http://127.0.0.1:1420",
     "frontendDist": "../frontend/dist"
   },
   "app": {
+    "security": {
+      "csp": "default-src 'self'; connect-src 'self' http://127.0.0.1:8765 http://localhost:8765; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'"
+    },
     "windows": [
       {
         "title": "星核引擎",
