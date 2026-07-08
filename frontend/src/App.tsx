@@ -3442,6 +3442,10 @@ export function App() {
       setAccountsLoading,
       cancelled: () => false,
     });
+    const groups = await loadJson<{ items: AccountGroup[] }>(
+      "/api/account-groups",
+    );
+    setAccountGroups(groups.items);
   }
 
   async function bulkDeleteSelectedAccounts() {
@@ -3464,6 +3468,10 @@ export function App() {
       setAccountsLoading,
       cancelled: () => false,
     });
+    const groups = await loadJson<{ items: AccountGroup[] }>(
+      "/api/account-groups",
+    );
+    setAccountGroups(groups.items);
   }
 
   async function bulkMoveSelectedAccountsToGroup(groupId: number | null) {
@@ -6385,10 +6393,10 @@ function formatVerificationMediaUnavailable(
         ? "media unavailable"
         : reason
     : "media unavailable";
-  const details = [reasonText, item.mime || "", item.size ? String(item.size) + " bytes" : ""]
+  const details = [reasonText, item.mime || "", item.size ? `${item.size} bytes` : ""]
     .filter(Boolean)
-    .join(" - ");
-  return t("tasksConsole.verificationMediaUnavailable") + " (" + details + ")";
+    .join(" · ");
+  return `${t("tasksConsole.verificationMediaUnavailable")} (${details})`;
 }
 
 function formatConversationTitle(
@@ -8038,7 +8046,31 @@ function formatTaskMeta(
     const groups = task.target_group_count ?? task.group_links?.length ?? 0;
     const joined = task.joined_account_count ?? 0;
     const target = task.target_account_count ?? (groups * Number(task.target_accounts_per_group || 1));
-    return `批量加群，目标群 ${groups} 个，覆盖 ${joined}/${target}`;
+    const success = task.success_count ?? 0;
+    const partial = task.partial_count ?? 0;
+    const failed = task.failed_count ?? 0;
+    const pending = task.pending_count ?? 0;
+    
+    // If we have detailed stats, show the full breakdown
+    // Note: backend combines 'pending' and 'running' status into pending_count
+    if (success > 0 || partial > 0 || failed > 0 || pending > 0) {
+      return t("taskText.bulkJoinMeta", {
+        groups,
+        joined,
+        target,
+        success,
+        partial,
+        pending,
+        failed,
+      });
+    }
+    
+    // Fallback to simple format if no detailed stats
+    return t("taskText.bulkJoinMetaSimple", {
+      groups,
+      joined,
+      target,
+    });
   }
   if (task.category === "account_nurture") {
     const strategyMap: Record<string, string> = {
@@ -8187,6 +8219,11 @@ function formatTaskRuntimeSummary(
       messages: messagesSent,
       reactions: reactionsMade,
     });
+  }
+  if (task.category === "bulk_join_groups") {
+    // For bulk join tasks, just show runtime - detailed stats are in meta line
+    const runtime = formatTaskRuntime(task.runtime_seconds ?? 0);
+    return t("taskText.runtimeOnly", { runtime });
   }
   return t("taskText.hitSummary", {
     runtime: formatTaskRuntime(task.runtime_seconds ?? 0),

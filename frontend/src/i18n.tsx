@@ -1179,7 +1179,10 @@ const resources: Record<AppLanguage, TranslationTree> = {
       bulkSummary: "运行 {{runtime}} · 成功:{{success}}/{{total}} 失败:{{failed}} 跳过:{{skipped}} 待处理:{{pending}} · 准备中:{{preparing}} 邀请中:{{working}} 冷却:{{cooling}} 异常:{{exception}}",
       nurtureSummary: "运行 {{runtime}} · 进度:{{completed}}/{{total}}{{roundText}} · 消息:{{messages}} 反应:{{reactions}}",
       hitSummary: "运行 {{runtime}} · 命中 {{count}} 次",
+      runtimeOnly: "运行 {{runtime}}",
       bulkCardLine: "{{runtime}} · 成功{{success}} · 失败{{failed}} · 其它:{{other}}",
+      bulkJoinMeta: "批量加群，{{groups}}个群（{{joined}}/{{target}}账号）：{{success}}已完成，{{partial}}部分完成，{{pending}}待处理，{{failed}}失败",
+      bulkJoinMetaSimple: "批量加群，目标群 {{groups}} 个，覆盖 {{joined}}/{{target}}",
     },
     customers: {
       customers: "客户",
@@ -3143,7 +3146,10 @@ const resources: Record<AppLanguage, TranslationTree> = {
       bulkSummary: "Running {{runtime}} · success: {{success}}/{{total}} failed: {{failed}} skipped: {{skipped}} pending: {{pending}} · preparing: {{preparing}} inviting: {{working}} cooling: {{cooling}} exception: {{exception}}",
       nurtureSummary: "Running {{runtime}} · progress: {{completed}}/{{total}}{{roundText}} · messages: {{messages}} reactions: {{reactions}}",
       hitSummary: "Running {{runtime}} · {{count}} hits",
+      runtimeOnly: "Running {{runtime}}",
       bulkCardLine: "{{runtime}} · success {{success}} · failed {{failed}} · other: {{other}}",
+      bulkJoinMeta: "Bulk join, {{groups}} groups ({{joined}}/{{target}} accounts): {{success}} completed, {{partial}} partial, {{pending}} pending, {{failed}} failed",
+      bulkJoinMetaSimple: "Bulk join, {{groups}} groups, coverage {{joined}}/{{target}}",
     },
     customers: {
       customers: "Customers",

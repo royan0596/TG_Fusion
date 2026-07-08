@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-2.md`
-- **Total Sessions**: 66
+- **Total Sessions**: 68
 - **Last Active**: 2026-07-08
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-2.md` | ~210 | Active |
+| `journal-2.md` | ~276 | Active |
 | `journal-1.md` | ~1998 | Archived |
 <!-- @@@/auto:active-documents -->
 
@@ -30,6 +30,8 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 68 | 2026-07-08 | Sync manual verification completion to stopped bulk join task | `0156b21` | `main` |
+| 67 | 2026-07-08 | Finish-work check with no active task | none | `main` |
 | 66 | 2026-07-08 | Preserve terminal bulk join target failures | `99402e7` | `main` |
 | 65 | 2026-07-08 | Bulk join runtime reset | `a8be2b8`,  `ab694ec` | `main` |
 | 64 | 2026-07-08 | GIF verification media and invalid bulk join targets | `cb13768`, `565b04a`, `fa81637` | `main` |

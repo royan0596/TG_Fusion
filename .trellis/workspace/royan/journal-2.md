@@ -208,3 +208,69 @@ Preserved non-retryable bulk join group failures across reset and dispatch, upda
 ### Next Steps
 
 - None - task complete
+
+
+## Session 67: Finish-work check with no active task
+
+**Date**: 2026-07-08
+**Task**: Finish-work check with no active task
+**Branch**: `main`
+
+### Summary
+
+Ran Trellis record-mode context and git status porcelain. No current task was active, so no task was archived. Dirty files remain uncommitted and untouched.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `none` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
+
+
+## Session 68: Sync manual verification completion to stopped bulk join task
+
+**Date**: 2026-07-08
+**Task**: Sync manual verification completion to stopped bulk join task
+**Branch**: `main`
+
+### Summary
+
+Added tests verifying that manual verification completion updates bulk join task progress even when task is stopped. Updated spec to document the cross-layer contract: _complete_bulk_join_pending_verification() does not check task status, ensuring manual completions from the chat panel sync to stopped task stats.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `0156b21` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
