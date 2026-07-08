@@ -1,0 +1,4 @@
+{"file":".trellis/spec/backend/bulk-join-groups-runtime.md","reason":"Verify reset behavior does not violate successful coverage preservation or dynamic worker-pool contracts."}
+{"file":".trellis/spec/frontend/component-guidelines.md","reason":"Verify UI action placement/copy follows existing dialog conventions and state display rules."}
+{"file":".trellis/spec/frontend/type-safety.md","reason":"Verify TypeScript props and API result handling remain type-safe."}
+{"file":".trellis/tasks/07-08-diagnose-bulk-join-concurrency-online-account-limit/prd.md","reason":"Verify implementation satisfies the agreed reset unsuccessful accounts/runtime retry requirement."}

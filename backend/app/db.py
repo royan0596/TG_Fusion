@@ -11989,11 +11989,28 @@ async def fetch_bulk_join_groups_progress(task_id: int) -> dict:
 
 async def reset_bulk_join_groups_runtime(task_id: int) -> dict:
     async with aiosqlite.connect(DB_PATH) as db:
+        task_cursor = await db.execute("SELECT status FROM tasks WHERE id = ? AND category = 'bulk_join_groups'", (task_id,))
+        task_row = await task_cursor.fetchone()
+        await task_cursor.close()
+        if task_row is None:
+            return {"ok": False, "message": "批量加群任务不存在"}
+        task_status = str(task_row[0] or "").lower()
+        if task_status == "running":
+            return {"ok": False, "message": "任务运行中不能重置运行时状态，请先停止任务"}
+        target_cursor = await db.execute("SELECT COUNT(*) FROM bulk_join_group_targets WHERE task_id = ? AND status IN ('running', 'failed', 'partial')", (task_id,))
+        reset_targets = int((await target_cursor.fetchone())[0] or 0)
+        await target_cursor.close()
+        attempt_cursor = await db.execute("SELECT COUNT(*) FROM bulk_join_group_attempts WHERE task_id = ? AND status NOT IN ('success')", (task_id,))
+        deleted_attempts = int((await attempt_cursor.fetchone())[0] or 0)
+        await attempt_cursor.close()
+        account_cursor = await db.execute("SELECT COUNT(*) FROM bulk_join_group_account_states WHERE task_id = ?", (task_id,))
+        reset_accounts = int((await account_cursor.fetchone())[0] or 0)
+        await account_cursor.close()
         await db.execute("UPDATE bulk_join_group_targets SET status = CASE WHEN success_count >= target_count THEN 'success' ELSE 'pending' END, error_code = '', error_message = '', updated_at = CURRENT_TIMESTAMP WHERE task_id = ? AND status IN ('running', 'failed', 'partial')", (task_id,))
         await db.execute("DELETE FROM bulk_join_group_attempts WHERE task_id = ? AND status NOT IN ('success')", (task_id,))
         await db.execute("UPDATE bulk_join_group_account_states SET status = 'pending', next_available_at = NULL, floodwait_until = NULL, error_message = '', updated_at = CURRENT_TIMESTAMP WHERE task_id = ?", (task_id,))
         await db.commit()
-    return {"ok": True}
+    return {"ok": True, "reset_targets": reset_targets, "deleted_attempts": deleted_attempts, "reset_accounts": reset_accounts}
 
 
 async def restore_due_bulk_join_accounts(task_id: int) -> int:

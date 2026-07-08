@@ -1,0 +1,4 @@
+{"file":".trellis/spec/backend/bulk-join-groups-runtime.md","reason":"Bulk join reset must preserve successful attempts, restore unfinished targets/accounts correctly, and maintain scheduler invariants."}
+{"file":".trellis/spec/frontend/component-guidelines.md","reason":"Frontend reset action must follow existing dialog/component patterns and clear user-visible status copy."}
+{"file":".trellis/spec/frontend/type-safety.md","reason":"New dialog props/API responses should use typed payloads without weakening existing TypeScript safety."}
+{"file":".trellis/tasks/07-08-diagnose-bulk-join-concurrency-online-account-limit/prd.md","reason":"Task requirements now include exposing/resetting unsuccessful bulk join runtime state for retry."}

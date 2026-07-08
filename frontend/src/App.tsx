@@ -1134,6 +1134,7 @@ export function App() {
   const [bulkJoinGroupsTaskSaving, setBulkJoinGroupsTaskSaving] = useState(false);
   const [bulkJoinGroupsTaskStarting, setBulkJoinGroupsTaskStarting] = useState(false);
   const [bulkJoinGroupsTaskStatusChanging, setBulkJoinGroupsTaskStatusChanging] = useState(false);
+  const [bulkJoinGroupsTaskResetting, setBulkJoinGroupsTaskResetting] = useState(false);
   const [editingBulkJoinGroupsTask, setEditingBulkJoinGroupsTask] = useState<TaskRow | null>(null);
   const [bulkInviteWarmupDialog, setBulkInviteWarmupDialog] =
     useState<BulkInviteWarmupDialogState>({
@@ -3533,6 +3534,47 @@ export function App() {
     }
   }
 
+  async function resetBulkJoinGroupsRuntimeFromDialog(taskId: number) {
+    if (bulkJoinGroupsTaskResetting) return { ok: false };
+    setBulkJoinGroupsTaskResetting(true);
+    setFeedback({
+      tone: "success",
+      text: "正在重置批量加群未成功运行状态...",
+      sticky: true,
+    });
+    try {
+      const result = await requestJson<{
+        ok?: boolean;
+        message?: unknown;
+        reset_targets?: number;
+        deleted_attempts?: number;
+        reset_accounts?: number;
+      }>(`/api/tasks/bulk-join-groups/${taskId}/reset-runtime`, { method: "POST" });
+      if (!result?.ok) {
+        const text = formatApiFeedbackText(result?.message, "批量加群运行状态重置失败");
+        setFeedback({ tone: "error", text });
+        return { ok: false, message: text };
+      }
+      const summary = [
+        typeof result.reset_targets === "number" ? `目标 ${result.reset_targets} 个` : "",
+        typeof result.deleted_attempts === "number" ? `非成功尝试 ${result.deleted_attempts} 条` : "",
+        typeof result.reset_accounts === "number" ? `账号状态 ${result.reset_accounts} 个` : "",
+      ].filter(Boolean).join("、");
+      const text = summary
+        ? `批量加群未成功状态已重置（${summary}），成功覆盖已保留。`
+        : "批量加群未成功状态已重置，成功覆盖已保留。";
+      setFeedback({ tone: "success", text });
+      await refreshTasks();
+      return { ok: true, message: text };
+    } catch (exc) {
+      const text = formatApiFeedbackText(exc, "批量加群运行状态重置失败");
+      setFeedback({ tone: "error", text });
+      return { ok: false, message: text };
+    } finally {
+      setBulkJoinGroupsTaskResetting(false);
+    }
+  }
+
   async function setAssetGroupMessageTaskStatusFromDialog(
     taskId: number,
     status: "running" | "stopped",
@@ -5441,15 +5483,17 @@ export function App() {
         saving={bulkJoinGroupsTaskSaving}
         starting={bulkJoinGroupsTaskStarting}
         statusChanging={bulkJoinGroupsTaskStatusChanging}
+        resetRuntimeChanging={bulkJoinGroupsTaskResetting}
         open={bulkJoinGroupsTaskDialogOpen}
         onClose={() => {
-          if (!bulkJoinGroupsTaskSaving && !bulkJoinGroupsTaskStatusChanging) {
+          if (!bulkJoinGroupsTaskSaving && !bulkJoinGroupsTaskStatusChanging && !bulkJoinGroupsTaskResetting) {
             setBulkJoinGroupsTaskDialogOpen(false);
             setEditingBulkJoinGroupsTask(null);
           }
         }}
         onSave={saveBulkJoinGroupsTask}
         onSetStatus={setBulkJoinGroupsTaskStatusFromDialog}
+        onResetRuntime={resetBulkJoinGroupsRuntimeFromDialog}
       />
       <AccountNurtureTaskDialog
         apiBase={API_BASE}

@@ -66,9 +66,11 @@ type Props = {
   saving?: boolean;
   starting?: boolean;
   statusChanging?: boolean;
+  resetRuntimeChanging?: boolean;
   onClose: () => void;
   onSave: (payload: BulkJoinGroupsTaskPayload, nextStatus: "draft" | "running") => Promise<{ ok: boolean; id?: number }>;
   onSetStatus?: (taskId: number, status: "running" | "stopped") => Promise<void>;
+  onResetRuntime?: (taskId: number) => Promise<{ ok: boolean; message?: string }>;
 };
 
 const DEFAULT_PAYLOAD: Omit<BulkJoinGroupsTaskPayload, "id"> = {
@@ -130,7 +132,7 @@ function normalizeTargetForSave(target: TargetRow): TargetRow {
   return next;
 }
 
-export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroups, editingTask, saving, starting, statusChanging, onClose, onSave }: Props) {
+export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroups, editingTask, saving, starting, statusChanging, resetRuntimeChanging, onClose, onSave, onResetRuntime }: Props) {
   const [drawerOpen, setDrawerOpen] = useState<DrawerKind>(null);
   const [draft, setDraft] = useState<BulkJoinGroupsTaskPayload>({ ...DEFAULT_PAYLOAD });
   const [importText, setImportText] = useState("");
@@ -223,11 +225,20 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
     return () => { cancelled = true; };
   }, [open, drawerOpen, resourceSearch, resourceTagFilter, resourcePage, apiBase]);
 
+  const loadProgress = async () => {
+    if (!editingTask?.id) return;
+    try {
+      const data = await fetch(`${apiBase}/api/tasks/bulk-join-groups/${editingTask.id}/progress`).then((res) => res.json());
+      setProgressTargets(data.targets || []);
+    } catch {
+      setProgressTargets([]);
+    }
+  };
+
   useEffect(() => {
     if (!open || !editingTask?.id) return;
-    const load = () => fetch(`${apiBase}/api/tasks/bulk-join-groups/${editingTask.id}/progress`).then((res) => res.json()).then((data) => setProgressTargets(data.targets || [])).catch(() => setProgressTargets([]));
-    void load();
-    const timer = window.setInterval(() => void load(), 5000);
+    void loadProgress();
+    const timer = window.setInterval(() => void loadProgress(), 5000);
     return () => window.clearInterval(timer);
   }, [open, editingTask?.id, apiBase]);
 
@@ -372,7 +383,28 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
     }, nextStatus);
   };
 
-  const busy = saving || starting || statusChanging;
+  const handleResetRuntime = async () => {
+    if (!editingTask?.id || !onResetRuntime) return;
+    const status = String(editingTask.status || draft.status || "").toLowerCase();
+    if (status === "running") {
+      alert("任务运行中不能重置运行时状态，请先停止任务后再重试。");
+      return;
+    }
+    const confirmed = window.confirm(
+      "确认重置该批量加群任务的未成功运行状态吗？\n\n" +
+      "已成功加入/已提交审核的覆盖结果会保留；未成功的账号状态、失败/部分完成目标和非成功尝试记录会被清理为可重试状态。\n\n" +
+      "请先确认代理和账号问题已修复，重置后可再次启动任务继续补足未完成群覆盖。",
+    );
+    if (!confirmed) return;
+    const result = await onResetRuntime(editingTask.id);
+    if (result.ok) await loadProgress();
+  };
+
+  const existingTaskId = typeof editingTask?.id === "number" ? editingTask.id : draft.id;
+  const taskStatus = String(editingTask?.status || draft.status || "").toLowerCase();
+  const isTaskRunning = taskStatus === "running";
+  const busy = saving || starting || statusChanging || resetRuntimeChanging;
+  const canShowResetRuntime = Boolean(existingTaskId && onResetRuntime);
   return (
     <>
       <Dialog open={open} onOpenChange={(_, data) => !data.open && onClose()}>
@@ -436,6 +468,12 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
               </div>
             </DialogContent>
             <DialogActions>
+              {canShowResetRuntime && <Button
+                appearance="secondary"
+                disabled={busy || isTaskRunning}
+                title={isTaskRunning ? "任务运行中不能重置，请先停止任务" : "保留成功覆盖，清理未成功运行状态以便重试"}
+                onClick={() => void handleResetRuntime()}
+              >{resetRuntimeChanging ? "重置中..." : "重置未成功状态"}</Button>}
               <Button onClick={onClose} disabled={busy}>取消</Button>
               <Button onClick={() => void handleSave("draft")} disabled={busy}>{draft.id ? "保存" : "保存草稿"}</Button>
               <Button appearance="primary" onClick={() => void handleSave("running")} disabled={busy}>保存并启动</Button>
