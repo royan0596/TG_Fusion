@@ -23,6 +23,8 @@ from app.group_verification_runtime import extract_buttons
 from app.group_verification_runtime import GroupVerificationRequest
 from app.group_verification_runtime import normalize_bot_start_url
 from app.group_verification_runtime import bot_start_metadata_from_button
+from app.group_verification_runtime import refresh_manual_verification_snapshot
+from app.group_verification_runtime import STALE_CALLBACK_REFRESHED_USER_MESSAGE
 from app.group_verification_runtime import STALE_CALLBACK_USER_MESSAGE
 from app.group_verification_runtime import _build_verification_media_payload
 from app.group_verification_runtime import _handle_auto
@@ -984,6 +986,7 @@ class BotPrivateVerificationStartTest(unittest.IsolatedAsyncioTestCase):
         app_api.DB_PATH = self._original_api_db_path
         app_api.BOT_REPLY_POLL_TIMEOUT_SECONDS = self._original_timeout
         app_api.BOT_REPLY_POLL_INTERVAL_SECONDS = self._original_interval
+        app_db.TELEGRAM_CLIENTS.pop(88, None)
         self._tmp.cleanup()
 
     async def _message_texts(self):
@@ -1169,9 +1172,496 @@ class BotPrivateVerificationStartTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Type the text shown above. You have 3 attempt(s).", texts)
         self.assertNotIn("unrelated old bot message", texts)
 
+    async def _insert_bot_control_message(self, controls):
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute(
+                "UPDATE conversations SET verification_data = ? WHERE id = ?",
+                (json.dumps({"bot_interaction": {"bot_username": "nmnmfunbot"}}, ensure_ascii=False), self.conversation_id),
+            )
+            await db.execute(
+                "INSERT INTO conversation_messages(conversation_id, role, text, tg_message_id, verification_buttons) VALUES (?, 'system', ?, 'bot:123', ?)",
+                (self.conversation_id, "🤖 @nmnmfunbot\n入群验证", json.dumps(controls, ensure_ascii=False)),
+            )
+            await db.commit()
+
+    async def test_bot_private_url_button_joins_public_channel(self):
+        await self._insert_bot_control_message([
+            {"index": 0, "text": "加入频道", "type": "url", "action_hint": "unsupported_bot_url", "url": "https://t.me/example_channel"}
+        ])
+
+        class JoinClient:
+            def __init__(self):
+                self.requests = []
+
+            async def get_entity(self, username):
+                return SimpleNamespace(id=7001, username=username)
+
+            async def iter_messages(self, peer, limit=6):
+                if False:
+                    yield None
+
+            async def __call__(self, request):
+                self.requests.append(type(request).__name__)
+
+        class FakeRequest:
+            async def json(self):
+                return {"message_id": 123, "control_index": 0}
+
+        client = JoinClient()
+        app_db.TELEGRAM_CLIENTS[88] = client
+
+        result = await app_api.click_bot_verification_control(self.conversation_id, FakeRequest())
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(client.requests, ["JoinChannelRequest"])
+        texts = self._text_blob(await self._message_texts())
+        self.assertIn("Bot option selected: 加入频道", texts)
+
+    async def test_bot_private_url_button_imports_invite_link(self):
+        await self._insert_bot_control_message([
+            {"index": 0, "text": "加入频道", "type": "url", "action_hint": "unsupported_bot_url", "url": "https://t.me/+InviteHash"}
+        ])
+
+        class InviteClient:
+            def __init__(self):
+                self.requests = []
+
+            async def get_entity(self, username):
+                return SimpleNamespace(id=7001, username=username)
+
+            async def iter_messages(self, peer, limit=6):
+                if False:
+                    yield None
+
+            async def __call__(self, request):
+                self.requests.append(type(request).__name__)
+
+        class FakeRequest:
+            async def json(self):
+                return {"message_id": 123, "control_index": 0}
+
+        client = InviteClient()
+        app_db.TELEGRAM_CLIENTS[88] = client
+
+        result = await app_api.click_bot_verification_control(self.conversation_id, FakeRequest())
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(client.requests, ["ImportChatInviteRequest"])
+
+    async def test_bot_private_url_button_imports_joinchat_invite_link(self):
+        await self._insert_bot_control_message([
+            {"index": 0, "text": "加入频道", "type": "url", "action_hint": "unsupported_bot_url", "url": "https://t.me/joinchat/InviteHash"}
+        ])
+
+        class JoinChatInviteClient:
+            def __init__(self):
+                self.requests = []
+
+            async def get_entity(self, username):
+                return SimpleNamespace(id=7001, username=username)
+
+            async def iter_messages(self, peer, limit=6):
+                if False:
+                    yield None
+
+            async def __call__(self, request):
+                self.requests.append(type(request).__name__)
+
+        class FakeRequest:
+            async def json(self):
+                return {"message_id": 123, "control_index": 0}
+
+        client = JoinChatInviteClient()
+        app_db.TELEGRAM_CLIENTS[88] = client
+
+        result = await app_api.click_bot_verification_control(self.conversation_id, FakeRequest())
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(client.requests, ["ImportChatInviteRequest"])
+
+    async def test_bot_private_non_telegram_url_remains_unsupported(self):
+        await self._insert_bot_control_message([
+            {"index": 0, "text": "打开网页", "type": "url", "action_hint": "unsupported_bot_url", "url": "https://example.com"}
+        ])
+
+        class ExternalUrlClient:
+            def __init__(self):
+                self.requests = []
+
+            async def get_entity(self, username):
+                return SimpleNamespace(id=7001, username=username)
+
+            async def __call__(self, request):
+                self.requests.append(type(request).__name__)
+
+        class FakeRequest:
+            async def json(self):
+                return {"message_id": 123, "control_index": 0}
+
+        client = ExternalUrlClient()
+        app_db.TELEGRAM_CLIENTS[88] = client
+
+        result = await app_api.click_bot_verification_control(self.conversation_id, FakeRequest())
+
+        self.assertFalse(result["ok"])
+        self.assertIn("Bot URL 控件暂不支持", result["message"])
+        self.assertEqual(client.requests, [])
+
     @staticmethod
     def _text_blob(rows):
         return "\n".join(row[1] for row in rows)
+
+
+class StaleCallbackRefreshTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._original_runtime_db_path = runtime.DB_PATH
+        self._original_api_db_path = app_api.DB_PATH
+        self.db_path = Path(self._tmp.name) / "db.sqlite3"
+        runtime.DB_PATH = self.db_path
+        app_api.DB_PATH = self.db_path
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.executescript(
+                """
+                CREATE TABLE conversations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id INTEGER NOT NULL DEFAULT 77,
+                    account_id INTEGER NOT NULL DEFAULT 88,
+                    source_group_link TEXT NOT NULL DEFAULT '',
+                    group_link TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'pending_verification',
+                    reply_mode TEXT NOT NULL DEFAULT 'manual',
+                    verification_type TEXT NOT NULL DEFAULT 'button_quiz',
+                    verification_data TEXT NOT NULL DEFAULT '{}',
+                    reason TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE TABLE conversation_messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    conversation_id INTEGER NOT NULL,
+                    role TEXT NOT NULL DEFAULT 'system',
+                    text TEXT NOT NULL DEFAULT '',
+                    tg_message_id TEXT NOT NULL DEFAULT '',
+                    verification_buttons TEXT NOT NULL DEFAULT '',
+                    verification_media TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                """
+            )
+            await db.commit()
+        app_db.TELEGRAM_CLIENTS.pop(88, None)
+
+    async def asyncTearDown(self):
+        runtime.DB_PATH = self._original_runtime_db_path
+        app_api.DB_PATH = self._original_api_db_path
+        app_db.TELEGRAM_CLIENTS.pop(88, None)
+        self._tmp.cleanup()
+
+    async def _insert_pending_conversation(self):
+        verification_data = {
+            "source": "bulk_join_groups",
+            "task_id": 77,
+            "account_id": 88,
+            "group_link": "https://t.me/example_group",
+            "chat_id": "1001",
+            "message_id": "111",
+            "question": "旧验证题目",
+            "buttons": [{"text": "旧按钮", "type": "callback", "data": "old", "data_encoding": "text"}],
+            "channel_links": [],
+            "debug_snapshot": {"version": "old"},
+            "media": [],
+            "action_history": [],
+        }
+        async with aiosqlite.connect(self.db_path) as db:
+            cursor = await db.execute(
+                """
+                INSERT INTO conversations(task_id, account_id, source_group_link, group_link, status, reply_mode, verification_type, verification_data, reason)
+                VALUES (77, 88, 'https://t.me/example_group', 'https://t.me/example_group', 'pending_verification', 'manual', 'button_quiz', ?, '等待人工验证')
+                """,
+                (json.dumps(verification_data, ensure_ascii=False),),
+            )
+            conversation_id = int(cursor.lastrowid)
+            await db.execute(
+                "INSERT INTO conversation_messages(conversation_id, role, text, verification_buttons, verification_media) VALUES (?, 'system', ?, ?, ?)",
+                (
+                    conversation_id,
+                    "旧验证消息",
+                    json.dumps(verification_data["buttons"], ensure_ascii=False),
+                    json.dumps([], ensure_ascii=False),
+                ),
+            )
+            await db.commit()
+        return conversation_id
+
+    async def _fetch_conversation(self, conversation_id):
+        async with aiosqlite.connect(self.db_path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute("SELECT * FROM conversations WHERE id = ?", (conversation_id,))
+            row = await cursor.fetchone()
+            await cursor.close()
+        return dict(row) if row else None
+
+    async def _fetch_messages(self, conversation_id):
+        async with aiosqlite.connect(self.db_path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT * FROM conversation_messages WHERE conversation_id = ? ORDER BY id",
+                (conversation_id,),
+            )
+            rows = await cursor.fetchall()
+            await cursor.close()
+        return [dict(row) for row in rows]
+
+    async def test_refresh_manual_verification_snapshot_updates_existing_verification_message(self):
+        conversation_id = await self._insert_pending_conversation()
+
+        class RefreshClient:
+            async def get_entity(self, target):
+                return SimpleNamespace(id=1001, title="Example Group")
+
+            async def get_me(self):
+                return SimpleNamespace(id=88, username="current_user", first_name="Current", last_name="User", phone="123456")
+
+            async def iter_messages(self, peer, limit=15):
+                message = FakeMessage(
+                    "请在 2 分钟内点击下方按钮完成验证，否则将被移除",
+                    [[callback_button("新按钮")]],
+                    media_bytes=b"new-image",
+                )
+                message.id = 222
+                yield message
+
+            def add_event_handler(self, handler, event):
+                return None
+
+            def remove_event_handler(self, handler):
+                return None
+
+        result = await refresh_manual_verification_snapshot(conversation_id, RefreshClient())
+
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["refreshed"])
+        self.assertEqual(result["message"], STALE_CALLBACK_REFRESHED_USER_MESSAGE)
+
+        conversation = await self._fetch_conversation(conversation_id)
+        verification_data = json.loads(conversation["verification_data"])
+        messages = await self._fetch_messages(conversation_id)
+
+        self.assertEqual(conversation["status"], "pending_verification")
+        self.assertEqual(verification_data["message_id"], "222")
+        self.assertEqual(verification_data["chat_id"], "1001")
+        self.assertEqual(verification_data["question"], "请在 2 分钟内点击下方按钮完成验证，否则将被移除")
+        self.assertEqual(verification_data["buttons"][0]["text"], "新按钮")
+        self.assertEqual(verification_data["reason"], STALE_CALLBACK_REFRESHED_USER_MESSAGE)
+        self.assertEqual(len(messages), 1)
+        self.assertIn("新按钮", messages[0]["text"])
+        self.assertEqual(json.loads(messages[0]["verification_buttons"])[0]["text"], "新按钮")
+        self.assertEqual(json.loads(messages[0]["verification_media"])[0]["type"], "image")
+
+    async def test_click_verification_button_stale_callback_refreshes_snapshot_and_returns_recovery_message(self):
+        conversation_id = await self._insert_pending_conversation()
+
+        class RouteClient:
+            async def get_entity(self, target):
+                return SimpleNamespace(id=1001, title="Example Group")
+
+            async def get_me(self):
+                return SimpleNamespace(id=88, username="current_user", first_name="Current", last_name="User", phone="123456")
+
+            async def iter_messages(self, peer, limit=15):
+                message = FakeMessage(
+                    "请在 2 分钟内点击下方按钮完成验证，否则将被移除",
+                    [[callback_button("刷新后按钮")]],
+                    media_bytes=b"new-image",
+                )
+                message.id = 333
+                yield message
+
+            def add_event_handler(self, handler, event):
+                return None
+
+            def remove_event_handler(self, handler):
+                return None
+
+        class FakeRequest:
+            async def json(self):
+                return {"button_index": 0}
+
+        app_db.TELEGRAM_CLIENTS[88] = RouteClient()
+        original_click = app_api.click_verification_callback
+        original_risk = app_api._check_group_reply_risk
+
+        async def fake_click(*args, **kwargs):
+            raise RuntimeError("The specified message ID is invalid or you can't do that operation on such message (caused by GetBotCallbackAnswerRequest)")
+
+        async def allow_risk(*args, **kwargs):
+            return {"allow": True}
+
+        try:
+            app_api.click_verification_callback = fake_click
+            app_api._check_group_reply_risk = allow_risk
+            result = await app_api.click_verification_button(conversation_id, FakeRequest())
+        finally:
+            app_api.click_verification_callback = original_click
+            app_api._check_group_reply_risk = original_risk
+
+        self.assertFalse(result["ok"])
+        self.assertTrue(result["verification_refreshed"])
+        self.assertEqual(result["message"], STALE_CALLBACK_REFRESHED_USER_MESSAGE)
+
+        conversation = await self._fetch_conversation(conversation_id)
+        verification_data = json.loads(conversation["verification_data"])
+        messages = await self._fetch_messages(conversation_id)
+
+        self.assertEqual(verification_data["message_id"], "333")
+        self.assertEqual(verification_data["buttons"][0]["text"], "刷新后按钮")
+        self.assertEqual(len(messages), 1)
+        self.assertEqual(json.loads(messages[0]["verification_buttons"])[0]["text"], "刷新后按钮")
+
+    async def test_click_verification_button_stale_callback_keeps_original_message_when_refresh_finds_nothing(self):
+        conversation_id = await self._insert_pending_conversation()
+
+        class NoRefreshClient:
+            async def get_entity(self, target):
+                return SimpleNamespace(id=1001, title="Example Group")
+
+            async def get_me(self):
+                return SimpleNamespace(id=88, username="current_user", first_name="Current", last_name="User", phone="123456")
+
+            async def iter_messages(self, peer, limit=15):
+                if False:
+                    yield None
+
+            def add_event_handler(self, handler, event):
+                return None
+
+            def remove_event_handler(self, handler):
+                return None
+
+        class FakeRequest:
+            async def json(self):
+                return {"button_index": 0}
+
+        app_db.TELEGRAM_CLIENTS[88] = NoRefreshClient()
+        original_click = app_api.click_verification_callback
+        original_risk = app_api._check_group_reply_risk
+
+        async def fake_click(*args, **kwargs):
+            raise RuntimeError("The specified message ID is invalid or you can't do that operation on such message (caused by GetBotCallbackAnswerRequest)")
+
+        async def allow_risk(*args, **kwargs):
+            return {"allow": True}
+
+        try:
+            app_api.click_verification_callback = fake_click
+            app_api._check_group_reply_risk = allow_risk
+            result = await app_api.click_verification_button(conversation_id, FakeRequest())
+        finally:
+            app_api.click_verification_callback = original_click
+            app_api._check_group_reply_risk = original_risk
+
+        self.assertFalse(result["ok"])
+        self.assertFalse(result["verification_refreshed"])
+        self.assertEqual(result["message"], STALE_CALLBACK_USER_MESSAGE)
+
+        conversation = await self._fetch_conversation(conversation_id)
+        verification_data = json.loads(conversation["verification_data"])
+        messages = await self._fetch_messages(conversation_id)
+
+        self.assertEqual(verification_data["message_id"], "111")
+        self.assertEqual(verification_data["buttons"][0]["text"], "旧按钮")
+        self.assertEqual(len(messages), 1)
+        self.assertEqual(json.loads(messages[0]["verification_buttons"])[0]["text"], "旧按钮")
+
+    async def test_refresh_prefers_changed_snapshot_over_unchanged_higher_rank_old_match(self):
+        conversation_id = await self._insert_pending_conversation()
+
+        class RefreshClient:
+            async def get_entity(self, target):
+                return SimpleNamespace(id=1001, title="Example Group")
+
+            async def get_me(self):
+                return SimpleNamespace(id=88, username="current_user", first_name="Current", last_name="User", phone="123456")
+
+            async def iter_messages(self, peer, limit=15):
+                old_message = FakeMessage(
+                    "欢迎 [Current User](tg://user?id=88) 加入，请在 2 分钟内点击下方按钮完成验证，否则将被移除",
+                    [[callback_button("旧按钮")]],
+                )
+                old_message.id = 111
+                new_message = FakeMessage(
+                    "请在 2 分钟内点击下方按钮完成验证，否则将被移除",
+                    [[callback_button("新按钮")]],
+                    media_bytes=b"new-image",
+                )
+                new_message.id = 444
+                yield old_message
+                yield new_message
+
+            def add_event_handler(self, handler, event):
+                return None
+
+            def remove_event_handler(self, handler):
+                return None
+
+        result = await refresh_manual_verification_snapshot(conversation_id, RefreshClient())
+
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["refreshed"])
+        conversation = await self._fetch_conversation(conversation_id)
+        verification_data = json.loads(conversation["verification_data"])
+        self.assertEqual(verification_data["message_id"], "444")
+        self.assertEqual(verification_data["buttons"][0]["text"], "新按钮")
+
+    async def test_refresh_updates_group_verification_row_without_overwriting_bot_message(self):
+        conversation_id = await self._insert_pending_conversation()
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute(
+                "INSERT INTO conversation_messages(conversation_id, role, text, tg_message_id, verification_buttons, verification_media) VALUES (?, 'system', ?, ?, ?, ?)",
+                (
+                    conversation_id,
+                    "🤖 @GuardBot\n请选择正确答案",
+                    "bot:901",
+                    json.dumps([{"text": "14", "type": "poll_option", "action_hint": "bot_poll_option"}], ensure_ascii=False),
+                    json.dumps([], ensure_ascii=False),
+                ),
+            )
+            await db.commit()
+
+        class RefreshClient:
+            async def get_entity(self, target):
+                return SimpleNamespace(id=1001, title="Example Group")
+
+            async def get_me(self):
+                return SimpleNamespace(id=88, username="current_user", first_name="Current", last_name="User", phone="123456")
+
+            async def iter_messages(self, peer, limit=15):
+                message = FakeMessage(
+                    "请在 2 分钟内点击下方按钮完成验证，否则将被移除",
+                    [[callback_button("新按钮")]],
+                    media_bytes=b"new-image",
+                )
+                message.id = 555
+                yield message
+
+            def add_event_handler(self, handler, event):
+                return None
+
+            def remove_event_handler(self, handler):
+                return None
+
+        result = await refresh_manual_verification_snapshot(conversation_id, RefreshClient())
+
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["refreshed"])
+        messages = await self._fetch_messages(conversation_id)
+        group_rows = [row for row in messages if not str(row.get("tg_message_id") or "").startswith("bot:")]
+        bot_rows = [row for row in messages if str(row.get("tg_message_id") or "").startswith("bot:")]
+        self.assertEqual(len(group_rows), 1)
+        self.assertEqual(len(bot_rows), 1)
+        self.assertEqual(json.loads(group_rows[0]["verification_buttons"])[0]["text"], "新按钮")
+        self.assertIn("@GuardBot", bot_rows[0]["text"])
+        self.assertEqual(json.loads(bot_rows[0]["verification_buttons"])[0]["text"], "14")
 
 
 class GroupVerificationFinalizeBulkJoinTest(unittest.IsolatedAsyncioTestCase):

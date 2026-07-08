@@ -7,6 +7,7 @@ from datetime import datetime
 from datetime import timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import APIRouter
 from fastapi import Request
@@ -197,7 +198,9 @@ from app.group_verification_runtime import click_verification_callback
 from app.group_verification_runtime import bot_start_metadata_from_button
 from app.group_verification_runtime import finalize_manual_verification
 from app.group_verification_runtime import is_stale_callback_error
+from app.group_verification_runtime import refresh_manual_verification_snapshot
 from app.group_verification_runtime import resolve_verification_peer
+from app.group_verification_runtime import STALE_CALLBACK_REFRESHED_USER_MESSAGE
 from app.group_verification_runtime import STALE_CALLBACK_USER_MESSAGE
 from app.group_verification_runtime import _build_verification_media_payload_for_message
 
@@ -266,6 +269,46 @@ def _decode_bot_button_data(button: dict[str, Any]) -> bytes:
     if button.get("data_encoding") == "base64":
         return base64.b64decode(value.encode("ascii"))
     return value.encode("utf-8")
+
+
+def _telegram_join_target_from_url(url: str) -> tuple[str, str]:
+    value = str(url or "").strip()
+    if not value:
+        return "", ""
+    parse_value = value if "://" in value else f"https://{value.lstrip('/')}"
+    parsed = urlparse(parse_value)
+    host = parsed.netloc.lower()
+    if host not in {"t.me", "telegram.me"}:
+        return "", ""
+    path_parts = [part for part in parsed.path.split("/") if part]
+    if not path_parts:
+        return "", ""
+    first = path_parts[0].strip()
+    if first == "joinchat" and len(path_parts) >= 2:
+        return "invite", path_parts[1].strip()
+    if first.startswith("+") and len(first) > 1:
+        return "invite", first[1:].strip()
+    if len(path_parts) == 1 and not parsed.query and first and not first.startswith("+"):
+        return "channel", first.lstrip("@").strip()
+    return "", ""
+
+
+async def _join_telegram_url(client: Any, url: str) -> tuple[bool, str]:
+    from telethon.tl.functions.channels import JoinChannelRequest
+    from telethon.tl.functions.messages import ImportChatInviteRequest
+
+    target_type, target = _telegram_join_target_from_url(url)
+    if not target:
+        return False, ""
+    try:
+        if target_type == "invite":
+            await client(ImportChatInviteRequest(target))
+        else:
+            await client(JoinChannelRequest(target))
+    except Exception as exc:
+        if "ALREADY" not in str(exc).upper():
+            raise
+    return True, target_type
 
 
 def _serialize_bot_message_controls(message: Any) -> list[dict[str, Any]]:
@@ -1060,29 +1103,9 @@ async def click_verification_button(conversation_id: int, request: Request) -> d
             return {"ok": False, "message": str(risk.get("reason") or "风控阻止"), "cooldown_seconds": int(risk.get("cooldown_seconds") or 0)}
 
         if button_type == "url" and action_hint == "join_channel":
-            from telethon.tl.functions.channels import JoinChannelRequest
-            from telethon.tl.functions.messages import ImportChatInviteRequest
-
             url = str(button.get("url") or "")
-            target = url.replace("https://t.me/", "").replace("http://t.me/", "").replace("t.me/", "").lstrip("@/").strip()
-            invite_hash = ""
-            if "+" in url:
-                invite_hash = url.rsplit("+", 1)[-1].strip("/")
-            elif "joinchat/" in url:
-                invite_hash = url.split("joinchat/", 1)[-1].strip("/")
-            if invite_hash:
-                try:
-                    await client(ImportChatInviteRequest(invite_hash))
-                except Exception as exc:
-                    if "ALREADY" not in str(exc).upper():
-                        raise
-            elif target:
-                try:
-                    await client(JoinChannelRequest(target))
-                except Exception as exc:
-                    if "ALREADY" not in str(exc).upper():
-                        raise
-            else:
+            joined, _ = await _join_telegram_url(client, url)
+            if not joined:
                 await _append_verification_action_history(conversation_id, {**action_base, "action": "join_channel", "ok": False, "message": "URL 按钮缺少可加入的频道链接"})
                 return {"ok": False, "message": "URL 按钮缺少可加入的频道链接"}
             action_text = f"已执行加入频道按钮 / Join channel button clicked: {button.get('text') or '加入频道'}"
@@ -1112,10 +1135,17 @@ async def click_verification_button(conversation_id: int, request: Request) -> d
         return result
         
     except Exception as exc:
-        message = STALE_CALLBACK_USER_MESSAGE if is_stale_callback_error(exc) else f"点击按钮失败：{str(exc)}"
-        await _append_verification_action_history(conversation_id, {**action_base, "action": "click_button", "ok": False, "message": message})
         if is_stale_callback_error(exc):
-            return {"ok": False, "message": STALE_CALLBACK_USER_MESSAGE}
+            refresh_result = {"ok": False, "refreshed": False, "message": STALE_CALLBACK_USER_MESSAGE}
+            try:
+                refresh_result = await refresh_manual_verification_snapshot(conversation_id, client)
+            except Exception:
+                refresh_result = {"ok": False, "refreshed": False, "message": STALE_CALLBACK_USER_MESSAGE}
+            message = STALE_CALLBACK_REFRESHED_USER_MESSAGE if refresh_result.get("refreshed") else STALE_CALLBACK_USER_MESSAGE
+            await _append_verification_action_history(conversation_id, {**action_base, "action": "click_button", "ok": False, "message": message, "stale_callback": True, "verification_refreshed": bool(refresh_result.get("refreshed"))})
+            return {"ok": False, "message": message, "verification_refreshed": bool(refresh_result.get("refreshed"))}
+        message = f"点击按钮失败：{str(exc)}"
+        await _append_verification_action_history(conversation_id, {**action_base, "action": "click_button", "ok": False, "message": message})
         return {"ok": False, "message": message}
 
 
@@ -1222,6 +1252,14 @@ async def click_bot_verification_control(conversation_id: int, request: Request)
 
             await client(SendVoteRequest(peer=peer, msg_id=message_id, options=[_decode_bot_button_data(control)]))
             action_name = "bot_poll_option"
+        elif action_hint == "unsupported_bot_url" and control.get("url"):
+            joined, target_type = await _join_telegram_url(client, str(control.get("url") or ""))
+            if not joined:
+                message = "该 Bot URL 控件暂不支持，请在 Telegram 中手动处理 / This bot URL control is not supported."
+                await _append_verification_action_history(conversation_id, {"action": "bot_action", "ok": False, "message": message, "control_type": str(control.get("type") or "")})
+                return {"ok": False, "message": message}
+            action_name = "bot_join_url"
+            await _append_verification_action_history(conversation_id, {"action": action_name, "ok": True, "message": str(control.get("text") or ""), "bot_username": bot_username, "bot_message_id": message_id, "target_type": target_type})
         else:
             message = "该 Bot 控件暂不支持，请在 Telegram 中手动处理 / This bot control is not supported."
             await _append_verification_action_history(conversation_id, {"action": "bot_action", "ok": False, "message": message, "control_type": str(control.get("type") or "")})
@@ -1233,7 +1271,8 @@ async def click_bot_verification_control(conversation_id: int, request: Request)
             )
             await db.commit()
         await _append_bot_messages_until_reply(conversation_id, client, peer, bot_username, limit=6, timeout_seconds=2.0)
-        await _append_verification_action_history(conversation_id, {"action": action_name, "ok": True, "message": str(control.get("text") or ""), "bot_username": bot_username, "bot_message_id": message_id})
+        if action_name != "bot_join_url":
+            await _append_verification_action_history(conversation_id, {"action": action_name, "ok": True, "message": str(control.get("text") or ""), "bot_username": bot_username, "bot_message_id": message_id})
         return {"ok": True, "message": "Bot 操作已发送，请继续处理或检查是否已入群 / Bot action sent. Continue or check group membership."}
     except Exception as exc:
         message = f"Bot 操作失败：{exc}"
