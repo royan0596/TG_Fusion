@@ -1,0 +1,7 @@
+{"file":".trellis/spec/backend/index.md","reason":"Backend quality requirements."}
+{"file":".trellis/spec/frontend/index.md","reason":"Frontend quality requirements."}
+{"file":".trellis/tasks/07-08-fix-bulk-join-non-retryable-group-failures/prd.md","reason":"Acceptance criteria for verification."}
+{"file":"backend/app/db.py","reason":"Verify reset and dispatch SQL changes."}
+{"file":"backend/app/bulk_join_groups_runtime.py","reason":"Verify error-code consistency."}
+{"file":"backend/tests/test_bulk_join_groups_runtime.py","reason":"Verify test coverage for the behavior."}
+{"file":"frontend/src/bulk-join-groups-task-dialog.tsx","reason":"Verify copy accurately describes reset behavior."}

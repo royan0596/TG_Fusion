@@ -175,3 +175,36 @@ Diagnosed bulk join account exhaustion, added a visible reset unsuccessful state
 ### Next Steps
 
 - None - task complete
+
+
+## Session 66: Preserve terminal bulk join target failures
+
+**Date**: 2026-07-08
+**Task**: Preserve terminal bulk join target failures
+**Branch**: `main`
+
+### Summary
+
+Preserved non-retryable bulk join group failures across reset and dispatch, updated tests and backend spec.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `99402e7` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete

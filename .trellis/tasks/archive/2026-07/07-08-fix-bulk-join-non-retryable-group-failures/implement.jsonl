@@ -1,0 +1,7 @@
+{"file":".trellis/spec/backend/index.md","reason":"Backend guidelines for DB/runtime changes."}
+{"file":".trellis/spec/frontend/index.md","reason":"Frontend guideline index for reset copy change."}
+{"file":".trellis/tasks/07-08-fix-bulk-join-non-retryable-group-failures/prd.md","reason":"Task requirements and acceptance criteria."}
+{"file":"backend/app/db.py","reason":"Bulk join target claiming, attempt updates, and reset runtime logic."}
+{"file":"backend/app/bulk_join_groups_runtime.py","reason":"Bulk join group error classification and runtime behavior."}
+{"file":"backend/tests/test_bulk_join_groups_runtime.py","reason":"Existing bulk join runtime tests to extend."}
+{"file":"frontend/src/bulk-join-groups-task-dialog.tsx","reason":"Reset confirmation copy."}
