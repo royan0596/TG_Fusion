@@ -1184,115 +1184,7 @@ class GroupVerificationFinalizeBulkJoinTest(unittest.IsolatedAsyncioTestCase):
         app_db.DB_PATH = self.db_path
         runtime.DB_PATH = self.db_path
         app_api.DB_PATH = self.db_path
-        async with aiosqlite.connect(self.db_path) as db:
-            await db.executescript(
-                """
-                CREATE TABLE conversations (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    task_id INTEGER NOT NULL,
-                    account_id INTEGER,
-                    source_group_link TEXT NOT NULL DEFAULT '',
-                    group_link TEXT NOT NULL DEFAULT '',
-                    status TEXT NOT NULL DEFAULT 'waiting',
-                    reply_mode TEXT NOT NULL DEFAULT 'manual',
-                    verification_type TEXT NOT NULL DEFAULT '',
-                    verification_data TEXT NOT NULL DEFAULT '',
-                    reason TEXT NOT NULL DEFAULT '',
-                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-                );
-                CREATE TABLE conversation_messages (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    conversation_id INTEGER NOT NULL,
-                    role TEXT NOT NULL DEFAULT 'system',
-                    text TEXT NOT NULL DEFAULT '',
-                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-                );
-                CREATE TABLE task_runtime_bindings (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    task_id INTEGER NOT NULL,
-                    group_link TEXT NOT NULL DEFAULT '',
-                    account_id INTEGER NOT NULL,
-                    status TEXT NOT NULL DEFAULT 'assigned',
-                    in_group INTEGER NOT NULL DEFAULT 0,
-                    exception_reason TEXT NOT NULL DEFAULT '',
-                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    UNIQUE(task_id, group_link, account_id)
-                );
-                CREATE TABLE event_logs (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    level TEXT NOT NULL DEFAULT 'info',
-                    event_type TEXT NOT NULL DEFAULT 'event',
-                    message TEXT NOT NULL DEFAULT '',
-                    details TEXT NOT NULL DEFAULT '',
-                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-                );
-                CREATE TABLE action_counters (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    account_id INTEGER NOT NULL,
-                    kind TEXT NOT NULL,
-                    target_key TEXT NOT NULL DEFAULT '',
-                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-                );
-                CREATE TABLE bulk_join_group_targets (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    task_id INTEGER NOT NULL,
-                    tg_resource_id INTEGER,
-                    group_link TEXT NOT NULL DEFAULT '',
-                    display_link TEXT NOT NULL DEFAULT '',
-                    group_name TEXT NOT NULL DEFAULT '',
-                    tg_chat_id TEXT NOT NULL DEFAULT '',
-                    target_count INTEGER NOT NULL DEFAULT 1,
-                    success_count INTEGER NOT NULL DEFAULT 0,
-                    failed_count INTEGER NOT NULL DEFAULT 0,
-                    skipped_count INTEGER NOT NULL DEFAULT 0,
-                    status TEXT NOT NULL DEFAULT 'pending',
-                    error_code TEXT NOT NULL DEFAULT '',
-                    error_message TEXT NOT NULL DEFAULT '',
-                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-                );
-                CREATE TABLE bulk_join_group_attempts (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    task_id INTEGER NOT NULL,
-                    target_id INTEGER NOT NULL,
-                    account_id INTEGER NOT NULL,
-                    status TEXT NOT NULL DEFAULT 'pending',
-                    error_code TEXT NOT NULL DEFAULT '',
-                    error_message TEXT NOT NULL DEFAULT '',
-                    floodwait_until TEXT NOT NULL DEFAULT '',
-                    started_at TEXT,
-                    completed_at TEXT,
-                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    UNIQUE(task_id, target_id, account_id)
-                );
-                CREATE TABLE bulk_join_group_account_states (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    task_id INTEGER NOT NULL,
-                    account_id INTEGER NOT NULL,
-                    status TEXT NOT NULL DEFAULT 'pending',
-                    success_count INTEGER NOT NULL DEFAULT 0,
-                    failed_count INTEGER NOT NULL DEFAULT 0,
-                    skipped_count INTEGER NOT NULL DEFAULT 0,
-                    error_message TEXT NOT NULL DEFAULT '',
-                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    UNIQUE(task_id, account_id)
-                );
-                CREATE TABLE account_joined_groups (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    account_id INTEGER NOT NULL,
-                    tg_resource_id INTEGER,
-                    tg_chat_id TEXT NOT NULL DEFAULT '',
-                    title TEXT NOT NULL DEFAULT '',
-                    link TEXT NOT NULL DEFAULT '',
-                    member_count INTEGER NOT NULL DEFAULT 0,
-                    status TEXT NOT NULL DEFAULT 'active',
-                    synced_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    UNIQUE(account_id, tg_chat_id)
-                );
-                """
-            )
-            await db.commit()
+        await app_db.initialize_database()
 
     async def asyncTearDown(self):
         app_db.DB_PATH = self._original_app_db_path
@@ -1303,6 +1195,19 @@ class GroupVerificationFinalizeBulkJoinTest(unittest.IsolatedAsyncioTestCase):
 
     async def _seed_bulk_join_pending_conversation(self, *, source="bulk_join_groups", target_count=1, target_success_count=0):
         async with aiosqlite.connect(self.db_path) as db:
+            await db.execute(
+                """
+                INSERT INTO tasks(id, name, category, behavior_mode, group_links, account_ids, status)
+                VALUES (77, 'Stopped bulk join', 'bulk_join_groups', 'bulk_join_groups', '["https://t.me/example_group"]', '[88]', 'stopped')
+                """
+            )
+            await db.execute(
+                """
+                INSERT INTO bulk_join_group_task_configs(task_id, target_accounts_per_group, manual_account_ids)
+                VALUES (77, ?, '[88]')
+                """,
+                (target_count,),
+            )
             cursor = await db.execute(
                 """
                 INSERT INTO bulk_join_group_targets(task_id, group_link, display_link, group_name, tg_chat_id, target_count, success_count, skipped_count, status, error_code, error_message)
@@ -1455,6 +1360,81 @@ class GroupVerificationFinalizeBulkJoinTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(target[1], 1)
         self.assertEqual(target[2], 0)
         self.assertEqual(conversation[0], "completed")
+
+    async def test_manual_complete_updates_stopped_bulk_join_task_list_stats(self):
+        conversation_id, target_id = await self._seed_bulk_join_pending_conversation()
+        app_db.TELEGRAM_CLIENTS[88] = SimpleNamespace(is_connected=lambda: True)
+        original_membership = app_api.inspect_group_membership
+        original_permission = app_api.inspect_group_send_permission
+
+        async def fake_membership(client, link):
+            return {"known": True, "joined": True, "membership_status": "member", "reason": ""}
+
+        async def fake_permission(client, link):
+            return {"known": True, "can_send_messages": True, "send_permission_status": "can_send", "reason": ""}
+
+        app_api.inspect_group_membership = fake_membership
+        app_api.inspect_group_send_permission = fake_permission
+        try:
+            result = await app_api.complete_verification_manually(conversation_id)
+        finally:
+            app_api.inspect_group_membership = original_membership
+            app_api.inspect_group_send_permission = original_permission
+
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["bulk_join_update"]["updated"])
+        async with aiosqlite.connect(self.db_path) as db:
+            db.row_factory = aiosqlite.Row
+            task_status = await (await db.execute("SELECT status FROM tasks WHERE id = 77")).fetchone()
+            stats = (await app_db._fetch_bulk_join_stats(db, [77]))[77]
+            attempt = await (await db.execute("SELECT status, error_code FROM bulk_join_group_attempts WHERE target_id = ?", (target_id,))).fetchone()
+
+        tasks = await app_db.fetch_tasks()
+        task = next(item for item in tasks if int(item["id"]) == 77)
+        progress = await app_db.fetch_bulk_join_groups_progress(77)
+
+        self.assertEqual(task_status["status"], "stopped")
+        self.assertEqual(attempt["status"], "success")
+        self.assertEqual(attempt["error_code"], "")
+        self.assertEqual(int(stats["joined_accounts"]), 1)
+        self.assertEqual(task["joined_account_count"], 1)
+        self.assertEqual(task["target_account_count"], 1)
+        self.assertEqual(progress["joined_accounts"], 1)
+
+        second = await runtime.finalize_manual_verification(conversation_id, action_text="done again")
+        self.assertFalse(second["ok"])
+        tasks_after_repeat = await app_db.fetch_tasks()
+        repeated_task = next(item for item in tasks_after_repeat if int(item["id"]) == 77)
+        self.assertEqual(repeated_task["joined_account_count"], 1)
+
+    async def test_manual_complete_marks_stopped_bulk_join_target_partial_until_target_count_met(self):
+        conversation_id, target_id = await self._seed_bulk_join_pending_conversation(target_count=2)
+        app_db.TELEGRAM_CLIENTS[88] = SimpleNamespace(is_connected=lambda: True)
+        original_membership = app_api.inspect_group_membership
+        original_permission = app_api.inspect_group_send_permission
+
+        async def fake_membership(client, link):
+            return {"known": True, "joined": True, "membership_status": "member", "reason": ""}
+
+        async def fake_permission(client, link):
+            return {"known": True, "can_send_messages": True, "send_permission_status": "can_send", "reason": ""}
+
+        app_api.inspect_group_membership = fake_membership
+        app_api.inspect_group_send_permission = fake_permission
+        try:
+            result = await app_api.complete_verification_manually(conversation_id)
+        finally:
+            app_api.inspect_group_membership = original_membership
+            app_api.inspect_group_send_permission = original_permission
+
+        self.assertTrue(result["ok"])
+        async with aiosqlite.connect(self.db_path) as db:
+            target = await (await db.execute("SELECT status, success_count, target_count, skipped_count FROM bulk_join_group_targets WHERE id = ?", (target_id,))).fetchone()
+
+        self.assertEqual(target[0], "partial")
+        self.assertEqual(target[1], 1)
+        self.assertEqual(target[2], 2)
+        self.assertEqual(target[3], 0)
 
     async def test_manual_complete_finalizes_when_membership_joined_even_if_permission_snapshot_fails(self):
         conversation_id, target_id = await self._seed_bulk_join_pending_conversation()

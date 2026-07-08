@@ -139,6 +139,122 @@ await db.execute(
 * Bad：把 `You have successfully requested to join this chat or channel` 归类为异常失败，导致失败日志刷屏并误增 failed 计数。
 * Bad：账号达到加群上限后仍保持 `pending` 或 `cooldown`，导致下一轮继续领取其它群并重复失败。
 
+## Scenario: 停止任务后手动完成群验证同步进度
+
+### 1. Scope / Trigger
+
+* Trigger: 批量加群任务停止后，用户在聊天面板手动完成待验证群消息，确认账号已成功加入群组。
+* 这是跨层契约：聊天面板调用 `complete_verification_manually()` → 后端更新 `bulk_join_group_attempts`、`bulk_join_group_targets`、`bulk_join_group_account_states`、`account_joined_groups` → 任务列表 stats 显示更新后的 `joined_account_count`。
+
+### 2. Signatures
+
+* API: `POST /api/group-verification/conversations/{conversation_id}/complete-manually`
+* Backend function: `finalize_manual_verification(conversation_id: int, *, action_text: str) -> dict`
+* Internal function: `_complete_bulk_join_pending_verification(db: aiosqlite.Connection, conversation: dict, verification_data: dict, action_text: str) -> dict`
+* Success response: `{"ok": true, "bulk_join_update": {"updated": true, "task_id": int, "target_id": int, "account_id": int, ...}}`
+
+### 3. Contracts
+
+* 手动完成验证时，`_complete_bulk_join_pending_verification()` 不检查 `tasks.status`；即使任务已 `stopped`，仍会更新所有相关表。
+* 只有 `verification_data.source = "bulk_join_groups"` 且存在 `status='skipped'` + `error_code='PENDING_VERIFICATION'` 的 attempt 时才执行更新。
+* 单次手动完成只能将一个 pending verification attempt 从 `skipped` 转为 `success`，幂等性保证重复完成不会多次增加计数。
+* 目标表 `success_count` 增量受 `target_count` 上限保护：`success_count < target_count` 时增加 1，否则增加 0，防止超过配置覆盖数。
+* 目标状态根据新的 `success_count` 判断：`>= target_count` 变为 `success`，否则为 `partial`。
+* 账号状态 `success_count` 无条件增加 1，`skipped_count` 减少 1（下限 0）。
+* `action_counters` 记录加群动作，`account_joined_groups` upsert 群资产记录。
+* 任务列表通过 `_fetch_bulk_join_stats()` 查询 `bulk_join_group_targets` 聚合 `success_count`，自动反映手动完成后的进度。
+
+### 4. Validation & Error Matrix
+
+* `source != "bulk_join_groups"` → `{"updated": false, "reason": "not_bulk_join_groups"}`，会话仍完成但不触及批量加群表。
+* 找不到 `status='skipped' AND error_code='PENDING_VERIFICATION'` 的 attempt → `{"updated": false, "reason": "pending_attempt_not_found"}`。
+* attempt 已是 `success` 或其它终态 → UPDATE 的 `rowcount = 0` → `{"updated": false, "reason": "already_completed"}`。
+* 会话不存在或状态不是 `pending_verification` → `{"ok": false, "message": "验证会话不存在"/"会话不是待验证状态"}`。
+
+### 5. Good/Base/Bad Cases
+
+* Good：任务 `stopped`，一个 attempt 为 `skipped/PENDING_VERIFICATION`，用户在聊天面板确认账号已加入，手动完成后 attempt 变为 `success`，target `success_count` 增加，任务列表显示 `joined_account_count` 增加。
+* Base：`target_count = 5`、`success_count = 4`，手动完成第 5 个后，target 变为 `success`，`success_count = 5`。
+* Base：`target_count = 5`、`success_count = 5`，再次手动完成（例如重复点击或其它账号）时，`success_count` 不会增加到 6。
+* Base：重复调用同一 conversation 完成，第二次返回 `already_completed`，计数不变。
+* Bad：手动完成时检查 `tasks.status = 'running'` 才更新，导致停止任务后的手动完成无效。
+* Bad：不检查 attempt 当前状态，直接 `UPDATE ... SET status='success'`，导致已完成的 attempt 被重复计数。
+
+### 6. Tests Required
+
+* 覆盖停止任务手动完成：`tasks.status = 'stopped'`，手动完成后 attempt 变 `success`，target `success_count` 增加，`_fetch_bulk_join_stats()` 返回更新后的 `joined_accounts`。
+* 覆盖 target 部分完成：`target_count = 2`，手动完成 1 个后 target 仍为 `partial`，`success_count = 1`。
+* 覆盖幂等性：重复完成同一 conversation，第二次返回 `already_completed`，`success_count` 不再增加。
+* 覆盖非批量加群会话：`source != "bulk_join_groups"`，手动完成不触及 `bulk_join_group_*` 表。
+* 断言 `bulk_join_group_attempts.status`、`bulk_join_group_targets.success_count/skipped_count/status`、`bulk_join_group_account_states.success_count/skipped_count`、`account_joined_groups` 一致更新。
+
+### 7. Wrong vs Correct
+
+#### Wrong
+
+手动完成时检查任务状态，导致停止任务后无法同步进度：
+
+```python
+async def _complete_bulk_join_pending_verification(db, conversation, verification_data, action_text):
+    task_status = await db.execute("SELECT status FROM tasks WHERE id = ?", (task_id,))
+    if task_status != "running":
+        return {"updated": False, "reason": "task_not_running"}
+```
+
+或不保护 `target_count` 上限，导致超过配置覆盖数：
+
+```python
+await db.execute(
+    "UPDATE bulk_join_group_targets SET success_count = success_count + 1 WHERE id = ?",
+    (target_id,)
+)
+```
+
+#### Correct
+
+手动完成不检查任务状态，直接更新数据层契约表：
+
+```python
+async def _complete_bulk_join_pending_verification(db, conversation, verification_data, action_text):
+    if str(verification_data.get("source") or "") != "bulk_join_groups":
+        return {"updated": False, "reason": "not_bulk_join_groups"}
+    
+    # 原子更新 attempt，只有 pending verification 才能转为 success
+    cursor = await db.execute(
+        """
+        UPDATE bulk_join_group_attempts
+        SET status = 'success', error_code = '', error_message = ?, completed_at = CURRENT_TIMESTAMP
+        WHERE task_id = ? AND target_id = ? AND account_id = ?
+          AND status = 'skipped' AND error_code = 'PENDING_VERIFICATION'
+        """,
+        (action_text[:500], task_id, target_id, account_id),
+    )
+    changed = int(cursor.rowcount or 0)
+    if changed <= 0:
+        return {"updated": False, "reason": "already_completed"}
+    
+    # 保护 target_count 上限
+    target_row = await (await db.execute("SELECT success_count, target_count FROM bulk_join_group_targets WHERE id = ?", (target_id,))).fetchone()
+    current_success = int(target_row["success_count"] or 0)
+    target_count = int(target_row["target_count"] or 1)
+    target_success_delta = 1 if current_success < target_count else 0
+    next_success = current_success + target_success_delta
+    target_status = "success" if next_success >= target_count else "partial"
+    
+    await db.execute(
+        """
+        UPDATE bulk_join_group_targets
+        SET success_count = success_count + ?,
+            skipped_count = CASE WHEN skipped_count > 0 THEN skipped_count - 1 ELSE 0 END,
+            status = ?, error_code = '', error_message = ''
+        WHERE id = ?
+        """,
+        (target_success_delta, target_status, target_id),
+    )
+```
+
+---
+
 ## Tests Required
 
 修改批量加群运行时应至少覆盖：
@@ -151,3 +267,4 @@ await db.execute(
 * `JoinChannelRequest` 成功提交加入申请时不会产生 `bulk_join_group_failed`，且 success 增加、failed/skipped 不增加，同时目标行保留等待管理员审核提示。
 * `USER_CHANNELS_TOO_MUCH` 后同一账号不再领取第二个目标，账号状态不会被 `restore_due_bulk_join_accounts()` 恢复为 `pending`。
 * 有未完成目标但无 pending 账号时，事件日志明确记录无可用账号继续派发。
+* 停止任务后手动完成群验证，task-list stats 反映新的 `joined_account_count`。
