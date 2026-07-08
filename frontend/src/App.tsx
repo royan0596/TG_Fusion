@@ -6760,7 +6760,10 @@ function TasksConsole({
     } catch (error) {
       console.error("[sendMessage] Failed to send message:", error);
       const errorMessage = error instanceof Error ? error.message : String(error);
-      alert(`发送失败: ${errorMessage}`);
+      const apiUrl = selectedConversation.status === "pending_verification"
+        ? `/api/verification/conversations/${selectedConversation.id}/answer`
+        : `/api/tasks/conversations/${selectedConversation.id}/messages`;
+      alert(`发送失败: ${errorMessage}\n\nAPI: ${API_BASE}${apiUrl}\n对话ID: ${selectedConversation.id}\n状态: ${selectedConversation.status}`);
     } finally {
       setMessageSending(false);
     }

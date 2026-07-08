@@ -9206,13 +9206,25 @@ async def fetch_conversation_messages(conversation_id: int) -> list[dict]:
     return [dict(row) for row in rows]
 
 
-async def send_conversation_message(conversation_id: int, text: str) -> dict:
+async def send_conversation_message(
+    conversation_id: int, 
+    text: str,
+    image_data_url: str = "",
+    image_name: str = "",
+    image_mime: str = "",
+) -> dict:
     message = text.strip()
     if not message:
         return {"ok": False, "message": "Message is required"}
     from app.task_runtime import get_task_runtime_manager
 
-    return await get_task_runtime_manager().send_manual_message(conversation_id, message)
+    return await get_task_runtime_manager().send_manual_message(
+        conversation_id, 
+        message,
+        image_data_url=image_data_url,
+        image_name=image_name,
+        image_mime=image_mime,
+    )
 
 
 async def set_conversation_status(conversation_id: int, status: str) -> dict:
@@ -11399,6 +11411,12 @@ def _normalize_asset_group_message_config_payload(payload: dict) -> dict:
     raw = payload.get("asset_group_message_config") or {}
     if not isinstance(raw, dict):
         raw = {}
+    unlimited_per_group = _bool_int(raw.get("unlimited_per_group"), False)
+    per_group_send_limit = _bounded_int(raw.get("per_group_send_limit"), 1, 0)
+    if per_group_send_limit == 0:
+        unlimited_per_group = 1
+    elif unlimited_per_group:
+        per_group_send_limit = 0
     return {
         "account_group_ids": _bulk_join_normalized_ids(raw.get("account_group_ids") or payload.get("account_group_ids") or []),
         "target_statuses": [str(item).strip() for item in (raw.get("target_statuses") or []) if str(item).strip()],
@@ -11409,8 +11427,8 @@ def _normalize_asset_group_message_config_payload(payload: dict) -> dict:
         "batch_size": _bounded_int(raw.get("batch_size"), 10, 1, 1000),
         "batch_interval_seconds": _bounded_int(raw.get("batch_interval_seconds"), 60, 1),
         "total_success_target": _bounded_int(raw.get("total_success_target"), 100, 1),
-        "per_group_send_limit": _bounded_int(raw.get("per_group_send_limit"), 1, 1),
-        "unlimited_per_group": _bool_int(raw.get("unlimited_per_group"), False),
+        "per_group_send_limit": per_group_send_limit,
+        "unlimited_per_group": unlimited_per_group,
         "repeat_interval_seconds": _bounded_int(raw.get("repeat_interval_seconds"), 3600, 1),
         "account_interval_seconds": _bounded_int(raw.get("account_interval_seconds"), 60, 1),
         "per_account_send_limit": _bounded_int(raw.get("per_account_send_limit"), 0, 0),
@@ -11631,6 +11649,73 @@ async def _collect_asset_group_message_targets(db: aiosqlite.Connection, account
     return [item for item in grouped.values() if item["candidate_account_ids"]]
 
 
+def _has_selected_asset_group_links(payload: dict) -> bool:
+    return isinstance(payload.get("selected_group_links"), list)
+
+
+def _normalize_selected_asset_group_links(payload: dict) -> set[str]:
+    selected: set[str] = set()
+    for item in payload.get("selected_group_links") or []:
+        normalized = _normalize_group_link(str(item or ""))
+        if normalized:
+            selected.add(normalized)
+    return selected
+
+
+async def _insert_asset_group_message_target_rows(db: aiosqlite.Connection, task_id: int, targets: list[dict]) -> None:
+    for target in targets:
+        candidates = [int(item) for item in target.get("candidate_account_ids") or [] if int(item) > 0]
+        primary = candidates[0] if candidates else None
+        await db.execute(
+            """
+            INSERT INTO asset_group_message_targets(task_id, tg_resource_id, group_link, display_link, group_name, tg_chat_id, member_count, candidate_account_ids, primary_account_id, current_account_id, status)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+            """,
+            (task_id, target.get("tg_resource_id"), target["group_link"], target["display_link"], target["group_name"], target["tg_chat_id"], target["member_count"], json.dumps(candidates, ensure_ascii=True), primary, primary),
+        )
+
+
+async def _replace_asset_group_message_selected_target_snapshot(db: aiosqlite.Connection, task_id: int, account_ids: list[int], config: dict, selected_links: set[str]) -> int:
+    targets = await _collect_asset_group_message_targets(db, account_ids, config)
+    selected_targets = {
+        _normalize_group_link(str(target.get("group_link") or "")): target
+        for target in targets
+        if _normalize_group_link(str(target.get("group_link") or "")) in selected_links
+    }
+    cursor = await db.execute("SELECT id, group_link FROM asset_group_message_targets WHERE task_id = ?", (task_id,))
+    existing_rows = await cursor.fetchall()
+    await cursor.close()
+    existing_by_link = {
+        _normalize_group_link(str(row["group_link"] or "")): int(row["id"] or 0)
+        for row in existing_rows
+    }
+
+    removed_links = set(existing_by_link) - set(selected_targets)
+    for link in removed_links:
+        row_id = existing_by_link.get(link)
+        if row_id:
+            await db.execute("DELETE FROM asset_group_message_targets WHERE id = ?", (row_id,))
+
+    for link, target in selected_targets.items():
+        candidates = [int(item) for item in target.get("candidate_account_ids") or [] if int(item) > 0]
+        primary = candidates[0] if candidates else None
+        row_id = existing_by_link.get(link)
+        if row_id:
+            await db.execute(
+                """
+                UPDATE asset_group_message_targets
+                SET tg_resource_id = ?, group_link = ?, display_link = ?, group_name = ?, tg_chat_id = ?, member_count = ?,
+                    candidate_account_ids = ?, primary_account_id = ?, current_account_id = COALESCE(current_account_id, ?),
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (target.get("tg_resource_id"), target["group_link"], target["display_link"], target["group_name"], target["tg_chat_id"], target["member_count"], json.dumps(candidates, ensure_ascii=True), primary, primary, row_id),
+            )
+        else:
+            await _insert_asset_group_message_target_rows(db, task_id, [target])
+    return len(selected_targets)
+
+
 async def create_asset_group_message_task(payload: dict, next_status: str = "draft") -> dict:
     name = str(payload.get("name") or "").strip()
     if not name:
@@ -11639,7 +11724,10 @@ async def create_asset_group_message_task(payload: dict, next_status: str = "dra
     if license_block:
         return license_block
     config = _normalize_asset_group_message_config_payload(payload)
+    has_selected_links = _has_selected_asset_group_links(payload)
+    selected_links = _normalize_selected_asset_group_links(payload)
     async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
         account_ids = await _bulk_join_expand_account_pool(db, config["account_group_ids"], [])
         if not account_ids:
             return {"ok": False, "message": "请选择至少一个包含账号的账号组"}
@@ -11654,6 +11742,8 @@ async def create_asset_group_message_task(payload: dict, next_status: str = "dra
         await cursor.close()
         await _upsert_asset_group_message_config(db, task_id, payload)
         await _upsert_group_message_config(db, task_id, payload)
+        if has_selected_links:
+            await _replace_asset_group_message_selected_target_snapshot(db, task_id, account_ids, config, selected_links)
         await _append_event_log(db, level="info", event_type="asset_group_message_task_saved", message=f"批量群组信息任务已创建: {name}", details={"task_id": task_id, "accounts": len(account_ids), "status": next_status})
         await db.commit()
     return {"ok": True, "id": task_id}
@@ -11664,7 +11754,10 @@ async def update_asset_group_message_task(task_id: int, payload: dict, next_stat
     if not name:
         return {"ok": False, "message": "任务名称为必填项"}
     config = _normalize_asset_group_message_config_payload(payload)
+    has_selected_links = _has_selected_asset_group_links(payload)
+    selected_links = _normalize_selected_asset_group_links(payload)
     async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
         cursor = await db.execute("SELECT status FROM tasks WHERE id = ? AND category = 'asset_group_message'", (task_id,))
         row = await cursor.fetchone()
         await cursor.close()
@@ -11681,6 +11774,8 @@ async def update_asset_group_message_task(task_id: int, payload: dict, next_stat
         )
         await _upsert_asset_group_message_config(db, task_id, payload)
         await _upsert_group_message_config(db, task_id, payload)
+        if has_selected_links:
+            await _replace_asset_group_message_selected_target_snapshot(db, task_id, account_ids, config, selected_links)
         await db.commit()
     return {"ok": True, "updated": 1}
 
@@ -11694,16 +11789,7 @@ async def refresh_asset_group_message_targets(task_id: int) -> dict:
         account_ids = await _bulk_join_expand_account_pool(db, config["account_group_ids"], [])
         targets = await _collect_asset_group_message_targets(db, account_ids, config)
         await db.execute("DELETE FROM asset_group_message_targets WHERE task_id = ?", (task_id,))
-        for target in targets:
-            candidates = [int(item) for item in target["candidate_account_ids"] if int(item) > 0]
-            primary = candidates[0] if candidates else None
-            await db.execute(
-                """
-                INSERT INTO asset_group_message_targets(task_id, tg_resource_id, group_link, display_link, group_name, tg_chat_id, member_count, candidate_account_ids, primary_account_id, current_account_id, status)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
-                """,
-                (task_id, target.get("tg_resource_id"), target["group_link"], target["display_link"], target["group_name"], target["tg_chat_id"], target["member_count"], json.dumps(candidates, ensure_ascii=True), primary, primary),
-            )
+        await _insert_asset_group_message_target_rows(db, task_id, targets)
         await db.commit()
     return {"ok": True, "total": len(targets), "account_count": len(account_ids)}
 
