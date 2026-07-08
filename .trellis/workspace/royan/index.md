@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-2.md`
-- **Total Sessions**: 68
-- **Last Active**: 2026-07-08
+- **Total Sessions**: 72
+- **Last Active**: 2026-07-09
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-2.md` | ~276 | Active |
+| `journal-2.md` | ~408 | Active |
 | `journal-1.md` | ~1998 | Archived |
 <!-- @@@/auto:active-documents -->
 
@@ -30,6 +30,10 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 72 | 2026-07-09 | Fix bot verification URL buttons for joining channels | `e382e79` | `main` |
+| 71 | 2026-07-08 | Fix account library context menu position | `c027fbc` | `main` |
+| 70 | 2026-07-08 | Fix stopped bulk join verification stats sync | `69e39d0` | `main` |
+| 69 | 2026-07-08 | 优化批量加群任务卡片显示 | `c055e7c` | `main` |
 | 68 | 2026-07-08 | Sync manual verification completion to stopped bulk join task | `0156b21` | `main` |
 | 67 | 2026-07-08 | Finish-work check with no active task | none | `main` |
 | 66 | 2026-07-08 | Preserve terminal bulk join target failures | `99402e7` | `main` |

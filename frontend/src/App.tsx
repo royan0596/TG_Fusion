@@ -38,6 +38,7 @@ import {
 } from "@fluentui/react-components";
 import packageJson from "../package.json";
 import starCoreLogo from "./assets/star-core-logo.svg";
+import { open } from "@tauri-apps/plugin-shell";
 import {
   ActiveUserCollectTaskDialog,
   type ActiveUserCollectTaskPayload,
@@ -6685,7 +6686,24 @@ function TasksConsole({
   }, [messages.length, selectedConversation?.id, isAiTyping]);
 
   async function sendMessage() {
-    if (!selectedConversation || !canSend) return;
+    // Add debug logging for condition failures
+    if (!selectedConversation) {
+      console.error("[sendMessage] Cannot send: no conversation selected");
+      return;
+    }
+    if (!canSend) {
+      console.error("[sendMessage] Cannot send - conditions not met:", {
+        canCompose,
+        conversationStatus,
+        isAiMode,
+        isCompletedMode,
+        hasMessage: Boolean(messageDraft.trim()),
+        hasImage: Boolean(imageDraft),
+        messageSending,
+        modeSwitching,
+      });
+      return;
+    }
     setMessageSending(true);
     try {
       // 如果是验证会话，使用验证回答 API；图片也保持在验证流程内
@@ -6723,6 +6741,10 @@ function TasksConsole({
       setMessages(data.items);
       setMessageDraft("");
       setImageDraft(null);
+    } catch (error) {
+      console.error("[sendMessage] Failed to send message:", error);
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      alert(`发送失败: ${errorMessage}`);
     } finally {
       setMessageSending(false);
     }
@@ -6731,7 +6753,21 @@ function TasksConsole({
   function handleMessageKeyDown(event: ReactKeyboardEvent<HTMLTextAreaElement>) {
     if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
     event.preventDefault();
-    if (canSend) void sendMessage();
+    if (canSend) {
+      void sendMessage();
+    } else {
+      // Provide feedback when Enter is pressed but send is not allowed
+      console.warn("[handleMessageKeyDown] Enter pressed but cannot send:", {
+        canCompose,
+        conversationStatus,
+        isAiMode,
+        isCompletedMode,
+        hasMessage: Boolean(messageDraft.trim()),
+        hasImage: Boolean(imageDraft),
+        messageSending,
+        modeSwitching,
+      });
+    }
   }
 
   function handleImageChange(event: ChangeEvent<HTMLInputElement>) {
@@ -6756,7 +6792,7 @@ function TasksConsole({
     buttonIndex: number,
   ) {
     try {
-      const result = await requestJson<{ ok: boolean; message: string }>(
+      const result = await requestJson<{ ok: boolean; message: string; open_in_browser?: boolean; url?: string }>(
         `/api/verification/conversations/${conversationId}/click-button`,
         {
           method: "POST",
@@ -6765,10 +6801,27 @@ function TasksConsole({
       );
 
       if (result.ok) {
-        onShowFeedback(
-          "success",
-          result.message || t("tasksConsole.verificationDone"),
-        );
+        // Handle browser opening for URL auth buttons
+        if (result.open_in_browser && result.url) {
+          try {
+            await open(result.url);
+            onShowFeedback(
+              "success",
+              "✓ 已打开浏览器，请在浏览器中完成验证",
+            );
+          } catch (browserErr) {
+            onShowFeedback(
+              "error",
+              `浏览器打开失败：${browserErr instanceof Error ? browserErr.message : String(browserErr)}`,
+            );
+          }
+        } else {
+          onShowFeedback(
+            "success",
+            result.message || t("tasksConsole.verificationDone"),
+          );
+        }
+        
         await onRefresh();
         const data = await loadJson<{ items: TaskMessage[] }>(
           `/api/tasks/conversations/${conversationId}/messages`,
@@ -6800,7 +6853,7 @@ function TasksConsole({
       return;
     }
     try {
-      const result = await requestJson<{ ok: boolean; message: string }>(
+      const result = await requestJson<{ ok: boolean; message: string; open_in_browser?: boolean; url?: string }>(
         `/api/verification/conversations/${conversationId}/bot-action`,
         {
           method: "POST",
@@ -6811,7 +6864,24 @@ function TasksConsole({
         },
       );
       if (result.ok) {
-        onShowFeedback("success", result.message || t("tasksConsole.botActionSent"));
+        // Handle browser opening for URL auth buttons
+        if (result.open_in_browser && result.url) {
+          try {
+            await open(result.url);
+            onShowFeedback(
+              "success",
+              "✓ 已打开浏览器，请在浏览器中完成验证",
+            );
+          } catch (browserErr) {
+            onShowFeedback(
+              "error",
+              `浏览器打开失败：${browserErr instanceof Error ? browserErr.message : String(browserErr)}`,
+            );
+          }
+        } else {
+          onShowFeedback("success", result.message || t("tasksConsole.botActionSent"));
+        }
+        
         await onRefresh();
         const data = await loadJson<{ items: TaskMessage[] }>(
           `/api/tasks/conversations/${conversationId}/messages`,

@@ -274,3 +274,135 @@ Added tests verifying that manual verification completion updates bulk join task
 ### Next Steps
 
 - None - task complete
+
+
+## Session 69: 优化批量加群任务卡片显示
+
+**Date**: 2026-07-08
+**Task**: 优化批量加群任务卡片显示
+**Branch**: `main`
+
+### Summary
+
+移除误导性的'命中X次'显示，增加群状态汇总（已完成/部分完成/待处理/失败），账号覆盖率以括号形式紧凑显示。修复了错误的状态映射（partial=部分完成，不是运行中），添加完整的中英文i18n支持和降级处理。
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `c055e7c` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
+
+
+## Session 70: Fix stopped bulk join verification stats sync
+
+**Date**: 2026-07-08
+**Task**: Fix stopped bulk join verification stats sync
+**Branch**: `main`
+
+### Summary
+
+Fixed stopped bulk join verification sessions so manual completion can safely sync task stats via stable group identity fallback, added regression tests, updated backend spec, and verified the targeted backend test suite.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `69e39d0` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
+
+
+## Session 71: Fix account library context menu position
+
+**Date**: 2026-07-08
+**Task**: Fix account library context menu position
+**Branch**: `main`
+
+### Summary
+
+Fixed the account library right-click menu opening offset by converting viewport click coordinates into local table-panel coordinates, switching the account context menu to absolute positioning, and documenting the transformed-container popup positioning convention.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `c027fbc` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
+
+
+## Session 72: Fix bot verification URL buttons for joining channels
+
+**Date**: 2026-07-09
+**Task**: Fix bot verification URL buttons for joining channels
+**Branch**: `main`
+
+### Summary
+
+Implemented support for bot private-chat URL buttons to join Telegram channels and groups. Previously unsupported '加入频道' buttons now work for t.me links (public channels, +invite, joinchat/invite). Added URL parsing and routing logic in api.py, refactored existing join_channel logic to reuse new parser. Added 4 comprehensive tests covering all URL scenarios. All 79 group verification tests pass.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `e382e79` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
