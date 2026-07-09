@@ -503,3 +503,36 @@ Completed two frontend fixes: (1) Added port display to account list proxy colum
 ### Next Steps
 
 - None - task complete
+
+
+## Session 76: Improve asset group message task panel UX and fix progress display
+
+**Date**: 2026-07-09
+**Task**: Improve asset group message task panel UX and fix progress display
+**Branch**: `main`
+
+### Summary
+
+改进批量群组信息任务面板用户体验：修正文案（尝试记录→执行记录）、添加运行时自动刷新（5秒间隔）、支持停止按钮、修复进度百分比计算逻辑（使用recordSummary而非过期的targets数据）、提升百分比精度到两位小数、添加目标群全选功能、实现记录表格群链接和消息结果点击复制、同步父子组件activeTab状态。
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `c8258ee` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete

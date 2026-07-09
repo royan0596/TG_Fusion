@@ -11538,23 +11538,60 @@ async def _fetch_asset_group_message_stats(db: aiosqlite.Connection, task_ids: l
     if not task_ids:
         return {}
     placeholders = ",".join("?" for _ in task_ids)
+    
+    # Fetch target group count from targets table
     cursor = await db.execute(
         f"""
         SELECT task_id,
-               COUNT(*) AS target_group_count,
-               SUM(send_count) AS send_success_count,
-               SUM(failed_count) AS send_failed_count,
-               SUM(skipped_count) AS send_skipped_count,
-               SUM(CASE WHEN status IN ('pending', 'running') THEN 1 ELSE 0 END) AS pending_count
+               COUNT(*) AS target_group_count
         FROM asset_group_message_targets
         WHERE task_id IN ({placeholders})
         GROUP BY task_id
         """,
         task_ids,
     )
-    rows = await cursor.fetchall()
+    target_rows = await cursor.fetchall()
     await cursor.close()
-    return {int(row["task_id"]): dict(row) for row in rows}
+    
+    # Fetch send statistics from records table (source of truth)
+    cursor = await db.execute(
+        f"""
+        SELECT task_id,
+               SUM(CASE WHEN status = 'sent' THEN 1 ELSE 0 END) AS send_success_count,
+               SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS send_failed_count,
+               SUM(CASE WHEN status = 'skipped' THEN 1 ELSE 0 END) AS send_skipped_count,
+               SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending_count
+        FROM group_message_send_records
+        WHERE task_id IN ({placeholders})
+        GROUP BY task_id
+        """,
+        task_ids,
+    )
+    record_rows = await cursor.fetchall()
+    await cursor.close()
+    
+    # Merge results
+    result = {}
+    for row in target_rows:
+        task_id = int(row["task_id"])
+        result[task_id] = {
+            "target_group_count": row["target_group_count"],
+            "send_success_count": 0,
+            "send_failed_count": 0,
+            "send_skipped_count": 0,
+            "pending_count": 0,
+        }
+    
+    for row in record_rows:
+        task_id = int(row["task_id"])
+        if task_id not in result:
+            result[task_id] = {"target_group_count": 0}
+        result[task_id]["send_success_count"] = row["send_success_count"] or 0
+        result[task_id]["send_failed_count"] = row["send_failed_count"] or 0
+        result[task_id]["send_skipped_count"] = row["send_skipped_count"] or 0
+        result[task_id]["pending_count"] = row["pending_count"] or 0
+    
+    return result
 
 
 async def preview_asset_group_message_targets(payload: dict) -> dict:
