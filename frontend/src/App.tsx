@@ -1126,6 +1126,7 @@ export function App() {
   const [assetGroupMessageRecords, setAssetGroupMessageRecords] = useState<
     GroupMessageRecord[]
   >([]);
+  const [assetGroupMessageActiveTab, setAssetGroupMessageActiveTab] = useState<"config" | "records">("config");
   const [bulkInviteTaskSaving, setBulkInviteTaskSaving] = useState(false);
   const [bulkInviteTaskStarting, setBulkInviteTaskStarting] = useState(false);
   const [bulkInviteTaskStatusChanging, setBulkInviteTaskStatusChanging] =
@@ -1708,6 +1709,40 @@ export function App() {
     setAssetGroupMessageRecords(data.items);
   }
 
+  async function loadAssetGroupMessageTask(taskId: number) {
+    const detail = await loadJson<Record<string, unknown>>(
+      `/api/tasks/asset-group-message/${taskId}`,
+    );
+    setEditingAssetGroupMessageTask((current) => {
+      if (!current || current.id !== taskId) return current;
+      return { ...current, ...detail } as TaskRow;
+    });
+  }
+
+  // Auto-refresh asset group message records when task is running and on records tab
+  useEffect(() => {
+    const shouldRefresh =
+      assetGroupMessageTaskDialogOpen &&
+      editingAssetGroupMessageTask?.id &&
+      editingAssetGroupMessageTask?.status === "running" &&
+      assetGroupMessageActiveTab === "records";
+
+    if (!shouldRefresh) return;
+
+    const intervalId = setInterval(() => {
+      const taskId = editingAssetGroupMessageTask.id as number;
+      void loadAssetGroupMessageRecords(taskId);
+      void loadAssetGroupMessageTask(taskId);
+    }, 5000);
+
+    return () => clearInterval(intervalId);
+  }, [
+    assetGroupMessageTaskDialogOpen,
+    editingAssetGroupMessageTask?.id,
+    editingAssetGroupMessageTask?.status,
+    assetGroupMessageActiveTab,
+  ]);
+
   async function ensureTaskDependenciesLoaded() {
     const [accountsResponse, groupsResponse, knowledgeResponse] =
       await Promise.all([
@@ -1731,6 +1766,7 @@ export function App() {
   async function openNewAssetGroupMessageTask() {
     setEditingAssetGroupMessageTask(null);
     setAssetGroupMessageRecords([]);
+    setAssetGroupMessageActiveTab("config");
     setAssetGroupMessageTaskDialogOpen(true);
     await ensureTaskDependenciesLoaded();
   }
@@ -1765,6 +1801,7 @@ export function App() {
   async function openAssetGroupMessageTaskEditor(task: TaskRow) {
     setEditingAssetGroupMessageTask(task);
     setAssetGroupMessageRecords([]);
+    setAssetGroupMessageActiveTab("config");
     setAssetGroupMessageTaskDialogOpen(true);
     try {
       const [detail] = await Promise.all([
@@ -4038,6 +4075,22 @@ export function App() {
     setEditingAccountId(account.id);
     setSelectedGroupId(account.group_id);
     const proxy = proxies.find((item) => item.id === account.proxy_id);
+    
+    // Determine proxy_source and proxy_id
+    // If proxy_id points to deleted proxy, reset to inherit
+    let proxySource: "inherit" | "manual" | "subscription";
+    let proxyId: string;
+    
+    if (!account.proxy_id || !proxy) {
+      // No proxy assigned OR proxy deleted (stale reference)
+      proxySource = "inherit";
+      proxyId = "";
+    } else {
+      // Valid proxy exists
+      proxySource = proxy.source_type === "subscription" ? "subscription" : "manual";
+      proxyId = String(account.proxy_id);
+    }
+    
     setAccountDraft({
       phone: account.phone,
       display_name: account.display_name,
@@ -4045,12 +4098,8 @@ export function App() {
       api_profile_id: account.api_profile_id
         ? String(account.api_profile_id)
         : "",
-      proxy_source: !account.proxy_id
-        ? "inherit"
-        : proxy?.source_type === "subscription"
-          ? "subscription"
-          : "manual",
-      proxy_id: account.proxy_id ? String(account.proxy_id) : "",
+      proxy_source: proxySource,
+      proxy_id: proxyId,
       session_path: account.session_path || "",
     });
     setAccountDialogOpen(true);
@@ -5454,17 +5503,20 @@ export function App() {
         saving={assetGroupMessageTaskSaving}
         starting={assetGroupMessageTaskStarting}
         statusChanging={assetGroupMessageTaskStatusChanging}
+        activeTab={assetGroupMessageActiveTab}
         open={assetGroupMessageTaskDialogOpen}
         onClose={() => {
           if (!assetGroupMessageTaskSaving && !assetGroupMessageTaskStatusChanging) {
             setAssetGroupMessageTaskDialogOpen(false);
             setEditingAssetGroupMessageTask(null);
             setAssetGroupMessageRecords([]);
+            setAssetGroupMessageActiveTab("config");
           }
         }}
         onPreviewAi={previewGroupMessageAi}
         onSave={saveAssetGroupMessageTask}
         onSetStatus={setAssetGroupMessageTaskStatusFromDialog}
+        onTabChange={setAssetGroupMessageActiveTab}
       />
       <BulkInviteTaskDialog
         apiBase={API_BASE}
@@ -7503,6 +7555,7 @@ function TasksConsole({
                     const isBotMessage = String(message.tg_message_id || "").startsWith("bot:") ||
                       buttons.some((button) =>
                         String(button.action_hint || "").startsWith("bot_") ||
+                        button.action_hint === "url_auth" ||
                         button.action_hint === "unsupported_bot_url" ||
                         button.action_hint === "unsupported_bot_control" ||
                         isBotStartVerificationButton(button),
@@ -7569,17 +7622,19 @@ function TasksConsole({
                                 ? isBotStartButton && btn.action_hint !== "start_bot_verification"
                                   ? `${btn.text} · ${t("tasksConsole.startBotVerificationButton")}`
                                   : btn.text
-                                : btn.type === "url"
-                                  ? isBotStartButton
-                                    ? t("tasksConsole.startBotVerificationButton")
-                                    : btn.action_hint === "join_channel"
-                                      ? t("tasksConsole.joinChannelButton")
-                                      : t("tasksConsole.openLink")
-                                  : btn.type === "poll_option"
-                                    ? t("tasksConsole.botPollOption")
-                                    : btn.action_hint === "confirm_joined"
-                                      ? t("tasksConsole.confirmJoinedButton")
-                                      : t("tasksConsole.verificationButton");
+                                : btn.type === "url_auth"
+                                  ? t("tasksConsole.openBrowserVerification")
+                                  : btn.type === "url"
+                                    ? isBotStartButton
+                                      ? t("tasksConsole.startBotVerificationButton")
+                                      : btn.action_hint === "join_channel"
+                                        ? t("tasksConsole.joinChannelButton")
+                                        : t("tasksConsole.openLink")
+                                    : btn.type === "poll_option"
+                                      ? t("tasksConsole.botPollOption")
+                                      : btn.action_hint === "confirm_joined"
+                                        ? t("tasksConsole.confirmJoinedButton")
+                                        : t("tasksConsole.verificationButton");
                               return (
                                 <button
                                   key={idx}
@@ -7587,6 +7642,7 @@ function TasksConsole({
                                   onClick={() =>
                                     btn.action_hint === "bot_callback" ||
                                     btn.action_hint === "bot_poll_option" ||
+                                    btn.action_hint === "url_auth" ||
                                     btn.action_hint === "unsupported_bot_url" ||
                                     btn.action_hint === "unsupported_bot_control"
                                       ? handleBotVerificationControl(
@@ -9227,10 +9283,32 @@ function AccountsView({
     createTableColumn<Account>({
       columnId: "proxy",
       renderHeaderCell: () => t("accounts.proxy"),
-      renderCell: (account) =>
-        account.proxy_name ||
-        account.group_proxy_name ||
-        t("accounts.unconfigured"),
+      renderCell: (account) => {
+        const proxyName = account.proxy_name || account.group_proxy_name;
+        if (!proxyName) return t("accounts.unconfigured");
+        
+        // Lookup full proxy record to get port
+        let proxy: ProxyRow | undefined;
+        
+        if (account.proxy_name && account.proxy_id) {
+          // Account has direct proxy assignment
+          proxy = proxies.find(p => p.id === account.proxy_id);
+        } else if (account.group_proxy_name && account.group_id) {
+          // Account uses inherited proxy from group
+          const group = groups.find(g => g.id === account.group_id);
+          if (group?.default_proxy_id) {
+            proxy = proxies.find(p => p.id === group.default_proxy_id);
+          }
+        }
+        
+        // If proxy found and has valid port, append :port
+        if (proxy && proxy.proxy_port > 0) {
+          return `${proxyName}:${proxy.proxy_port}`;
+        }
+        
+        // Fallback to name only
+        return proxyName;
+      },
     }),
     createTableColumn<Account>({
       columnId: "api",

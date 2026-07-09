@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
   Checkbox,
@@ -22,7 +22,19 @@ import { localizeGroupMessageRecordReason, type GroupMessageRecord } from "./gro
 
 type AccountGroup = { id: number; name: string };
 type KnowledgeBase = { id: number; name: string; is_default?: boolean | number };
-type PreviewTarget = { group_link: string; display_link?: string; group_name?: string; tg_chat_id?: string | number | null; member_count?: number; availability?: string; candidate_account_ids?: number[] };
+type PreviewTarget = {
+  group_link: string;
+  display_link?: string;
+  group_name?: string;
+  tg_chat_id?: string | number | null;
+  member_count?: number;
+  availability?: string;
+  candidate_account_ids?: number[];
+  send_count?: number;
+  failed_count?: number;
+  skipped_count?: number;
+  status?: string;
+};
 type AttachmentKind = "file" | "image";
 type Attachment = { kind: AttachmentKind; name: string; url?: string };
 type Translate = (key: string, params?: Record<string, string | number>) => string;
@@ -38,6 +50,7 @@ export type AssetGroupMessageTaskPayload = {
   description: string;
   account_group_ids: number[];
   selected_group_links?: string[];
+  targets?: PreviewTarget[];
   asset_group_message_config: {
     account_group_ids: number[];
     target_statuses: string[];
@@ -85,10 +98,12 @@ type Props = {
   saving?: boolean;
   starting?: boolean;
   statusChanging?: boolean;
+  activeTab?: AssetDialogTab;
   onClose: () => void;
   onSave: (payload: AssetGroupMessageTaskPayload, nextStatus: "draft" | "running") => Promise<{ ok: boolean; id?: number }>;
   onSetStatus?: (taskId: number, status: "running" | "stopped") => Promise<void>;
   onPreviewAi?: (prompt: string, sampleGroups: Array<{ group_name: string; group_link: string }>) => Promise<string[]>;
+  onTabChange?: (tab: AssetDialogTab) => void;
 };
 
 const DEFAULT_PAYLOAD: AssetGroupMessageTaskPayload = {
@@ -192,13 +207,43 @@ function assetRecordStatusLabel(status: Exclude<AssetRecordFilter, "all">, t: Tr
   return t("groupMessageDialog.recordPending");
 }
 
+function publicTelegramUsername(value: string | undefined) {
+  const link = String(value || "").trim();
+  if (!link) return null;
+  const usernameMatch = link.match(/^@?([A-Za-z0-9_]{5,32})$/);
+  if (usernameMatch) return usernameMatch[1];
+  const urlMatch = link.match(/^(?:https?:\/\/)?(?:www\.)?(?:t\.me|telegram\.me)\/([A-Za-z0-9_]{5,32})(?:[/?#].*)?$/i);
+  if (urlMatch) return urlMatch[1];
+  const tgResolveMatch = link.match(/^tg:\/\/resolve\?(?:[^#]*&)?domain=([A-Za-z0-9_]{5,32})(?:[&#].*)?$/i);
+  return tgResolveMatch ? tgResolveMatch[1] : null;
+}
+
+function browserTelegramGroupUrl(groupLink: string | undefined) {
+  const link = String(groupLink || "").trim();
+  if (!link) return null;
+  const username = publicTelegramUsername(link);
+  if (username) return `https://t.me/${username}`;
+  const telegramUrlMatch = link.match(/^(?:https?:\/\/)?(?:www\.)?(?:t\.me|telegram\.me)\/(.+)$/i);
+  if (!telegramUrlMatch) return null;
+  const path = telegramUrlMatch[1].replace(/^\/+/, "");
+  return path ? `https://t.me/${path}` : null;
+}
+
+function bestRecordGroupCopyText(record: GroupMessageRecord) {
+  const groupLink = String(record.group_link || "").trim();
+  const groupName = String(record.group_name || "").trim();
+  const browserLink = browserTelegramGroupUrl(groupLink) || browserTelegramGroupUrl(groupName);
+  if (browserLink) return browserLink;
+  if (groupLink && !groupLink.toLowerCase().startsWith("tg://")) return groupLink;
+  return groupName;
+}
+
 function publicTelegramMessageUrl(groupLink: string | undefined, messageId: string | undefined) {
   const id = String(messageId || "").trim();
   if (!id) return null;
-  const link = String(groupLink || "").trim();
-  const match = link.match(/^(?:https?:\/\/)?(?:www\.)?(?:t\.me|telegram\.me)\/([A-Za-z0-9_]{5,32})(?:[/?#].*)?$/i);
-  if (!match) return null;
-  return `https://t.me/${match[1]}/${encodeURIComponent(id)}`;
+  const username = publicTelegramUsername(groupLink);
+  if (!username) return null;
+  return `https://t.me/${username}/${encodeURIComponent(id)}`;
 }
 
 function hasChatId(value: PreviewTarget["tg_chat_id"]): boolean {
@@ -226,7 +271,7 @@ function Field({ label, hint, full, children }: { label: string; hint?: string; 
 
 
 
-export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, knowledgeBases, editingTask, records = [], saving, starting, statusChanging, onClose, onSave, onPreviewAi }: Props) {
+export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, knowledgeBases, editingTask, records = [], saving, starting, statusChanging, activeTab: externalActiveTab, onClose, onSave, onSetStatus, onPreviewAi, onTabChange }: Props) {
   const { language, t } = useI18n();
   const [draft, setDraft] = useState<AssetGroupMessageTaskPayload>(DEFAULT_PAYLOAD);
   const [templatesText, setTemplatesText] = useState(DEFAULT_PAYLOAD.group_message_config.templates.join("\n"));
@@ -241,11 +286,15 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
   const [aiPreviewLoading, setAiPreviewLoading] = useState(false);
   const [aiPreviewError, setAiPreviewError] = useState("");
   const [aiPreviewPrompt, setAiPreviewPrompt] = useState("");
-  const [activeTab, setActiveTab] = useState<AssetDialogTab>("config");
+  const [internalActiveTab, setInternalActiveTab] = useState<AssetDialogTab>("config");
+  const activeTab = externalActiveTab ?? internalActiveTab;
   const [recordFilter, setRecordFilter] = useState<AssetRecordFilter>("all");
   const [recordPage, setRecordPage] = useState(1);
   const [feedback, setFeedback] = useState("");
+  const [copyNotice, setCopyNotice] = useState<{ text: string; tone: "success" | "error" } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const targetSelectAllRef = useRef<HTMLInputElement | null>(null);
+  const copyNoticeTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -262,25 +311,43 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     setDraft({ ...DEFAULT_PAYLOAD, ...editingTask, account_group_ids: accountGroupIds, asset_group_message_config: assetConfig, group_message_config: groupConfig } as AssetGroupMessageTaskPayload);
     setTemplatesText(templateText(groupConfig.templates));
     setTagText(assetConfig.tag_ids.join(","));
-    setPreview(null);
-    setSelectedTargetLinks(new Set());
+    const editingTargets = Array.isArray(editingTask?.targets)
+      ? editingTask.targets.filter((target): target is PreviewTarget => Boolean(target?.group_link))
+      : [];
+    if (editingTargets.length > 0) {
+      const accountIds = new Set<number>();
+      editingTargets.forEach((target) => idList(target.candidate_account_ids).forEach((accountId) => accountIds.add(accountId)));
+      setPreview({ total: editingTargets.length, account_count: accountIds.size, items: editingTargets });
+      setSelectedTargetLinks(new Set(editingTargets.map((target) => target.group_link)));
+    } else {
+      setPreview(null);
+      setSelectedTargetLinks(new Set());
+    }
     setTargetPage(1);
     setSelectedAttachment(null);
     setAiPreviewOpen(false);
     setAiPreviewResults([]);
     setAiPreviewError("");
     setAiPreviewPrompt("");
-    setActiveTab("config");
+    setInternalActiveTab("config");
     setRecordFilter("all");
     setRecordPage(1);
     setFeedback("");
+    setCopyNotice(null);
   }, [open, editingTask]);
+
+  useEffect(() => () => {
+    if (copyNoticeTimerRef.current !== null) {
+      window.clearTimeout(copyNoticeTimerRef.current);
+    }
+  }, []);
 
   useEffect(() => {
     if (!editingTask?.id && activeTab === "records") {
-      setActiveTab("config");
+      setInternalActiveTab("config");
+      onTabChange?.("config");
     }
-  }, [activeTab, editingTask?.id]);
+  }, [activeTab, editingTask?.id, onTabChange]);
 
   const selectedGroupNames = useMemo(() => {
     const selected = new Set(draft.account_group_ids);
@@ -304,7 +371,7 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     const perGroupLimit = positiveInt(draft.asset_group_message_config.per_group_send_limit, DEFAULT_PAYLOAD.asset_group_message_config.per_group_send_limit);
     return {
       ...draft,
-      selected_group_links: selectedTargetLinks.size > 0 ? Array.from(selectedTargetLinks) : undefined,
+      selected_group_links: preview ? Array.from(selectedTargetLinks) : undefined,
       asset_group_message_config: {
         ...draft.asset_group_message_config,
         account_group_ids: draft.account_group_ids,
@@ -314,6 +381,37 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
       },
       group_message_config: { ...draft.group_message_config, templates },
     };
+  }
+
+  function showCopyNotice(text: string, tone: "success" | "error" = "success") {
+    if (copyNoticeTimerRef.current !== null) {
+      window.clearTimeout(copyNoticeTimerRef.current);
+    }
+    setCopyNotice({ text, tone });
+    copyNoticeTimerRef.current = window.setTimeout(() => {
+      setCopyNotice(null);
+      copyNoticeTimerRef.current = null;
+    }, 2200);
+  }
+
+  async function copyRecordText(value: string, label: string) {
+    const text = value.trim();
+    if (!text) {
+      showCopyNotice("没有可复制的内容", "error");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      showCopyNotice(`${label}链接/内容已复制`);
+    } catch (exc) {
+      showCopyNotice(feedbackText(exc instanceof Error ? exc.message : exc, "复制失败"), "error");
+    }
+  }
+
+  function handleCopyKeyDown(event: KeyboardEvent<HTMLElement>, value: string, label: string) {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    void copyRecordText(value, label);
   }
 
   function handleAttachmentPick(_kind: AttachmentKind, files: FileList | null) {
@@ -380,6 +478,35 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     return preview.items.slice(start, start + TARGET_PAGE_SIZE);
   }, [preview, targetPage]);
 
+  const loadedTargetLinks = useMemo(() => {
+    return Array.from(new Set((preview?.items || []).map((item) => item.group_link).filter(Boolean)));
+  }, [preview]);
+
+  const selectedLoadedTargetCount = useMemo(() => {
+    return loadedTargetLinks.filter((link) => selectedTargetLinks.has(link)).length;
+  }, [loadedTargetLinks, selectedTargetLinks]);
+
+  const allLoadedTargetsSelected = loadedTargetLinks.length > 0 && selectedLoadedTargetCount === loadedTargetLinks.length;
+  const someLoadedTargetsSelected = selectedLoadedTargetCount > 0 && selectedLoadedTargetCount < loadedTargetLinks.length;
+
+  useEffect(() => {
+    if (targetSelectAllRef.current) {
+      targetSelectAllRef.current.indeterminate = someLoadedTargetsSelected;
+    }
+  }, [someLoadedTargetsSelected, loadedTargetLinks.length]);
+
+  function toggleAllLoadedTargets() {
+    setSelectedTargetLinks((current) => {
+      const next = new Set(current);
+      if (allLoadedTargetsSelected) {
+        loadedTargetLinks.forEach((link) => next.delete(link));
+      } else {
+        loadedTargetLinks.forEach((link) => next.add(link));
+      }
+      return next;
+    });
+  }
+
   const targetRange = useMemo(() => {
     if (!preview || preview.items.length === 0) return { start: 0, end: 0 };
     const start = (targetPage - 1) * TARGET_PAGE_SIZE + 1;
@@ -399,6 +526,15 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     return summary;
   }, [records]);
 
+  const targetProgress = useMemo(() => {
+    const targets = Array.isArray(editingTask?.targets) ? editingTask.targets : [];
+    const success = targets.reduce((sum, target) => sum + positiveInt(target.send_count, 0), 0);
+    const failed = targets.reduce((sum, target) => sum + positiveInt(target.failed_count, 0), 0);
+    const skipped = targets.reduce((sum, target) => sum + positiveInt(target.skipped_count, 0), 0);
+    const completedTargets = targets.filter((target) => String(target.status || "") === "completed").length;
+    return { totalTargets: targets.length, success, failed, skipped, completedTargets };
+  }, [editingTask?.targets]);
+
   const filteredRecords = useMemo(() => {
     if (recordFilter === "all") return records;
     return records.filter((record) => normalizeAssetRecordStatus(record.status) === recordFilter);
@@ -416,10 +552,18 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
         start: (currentRecordPage - 1) * RECORD_PAGE_SIZE + 1,
         end: Math.min(currentRecordPage * RECORD_PAGE_SIZE, filteredRecords.length),
       };
-  const progressPercent = recordSummary.total > 0
-    ? Math.round(((recordSummary.success + recordSummary.failed + recordSummary.skipped) / recordSummary.total) * 100)
+  const goalTotal = draft.asset_group_message_config.end_condition === "success_total"
+    ? Math.max(1, positiveInt(draft.asset_group_message_config.total_success_target, DEFAULT_PAYLOAD.asset_group_message_config.total_success_target))
+    : Math.max(1, targetProgress.totalTargets);
+  const goalDone = draft.asset_group_message_config.end_condition === "success_total"
+    ? recordSummary.success
+    : targetProgress.completedTargets;
+  const progressPercent = goalTotal > 0
+    ? Math.min(100, Math.round((goalDone / goalTotal) * 10000) / 100)
     : 0;
-
+  const progressLabel = draft.asset_group_message_config.end_condition === "success_total"
+    ? `成功发送 ${goalDone} / ${goalTotal}`
+    : `完成目标群 ${goalDone} / ${targetProgress.totalTargets}`;
   useEffect(() => {
     setRecordPage(1);
   }, [recordFilter, records.length]);
@@ -444,12 +588,30 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     }
   }
 
+  function handleToggleStatus() {
+    if (editingTask?.id && onSetStatus) {
+      void onSetStatus(editingTask.id, editingTask.status === "running" ? "stopped" : "running");
+      return;
+    }
+    void onSave(payloadForSave(), "running");
+  }
+
   const isEditing = Boolean(editingTask?.id);
   const busy = saving || starting || statusChanging;
+  const statusButtonLabel = editingTask?.id
+    ? editingTask.status === "running"
+      ? statusChanging ? "停止中..." : "停止"
+      : statusChanging ? "启动中..." : "启动"
+    : "保存并启动";
   return (
     <>
       <Dialog open={open} onOpenChange={(_, data) => { if (!data.open) onClose(); }}>
         <DialogSurface className="wide-dialog asset-gmt-dialog-surface">
+          {copyNotice && (
+            <div className={`asset-gmt-copy-toast asset-gmt-copy-toast-${copyNotice.tone}`} role="status" aria-live="polite">
+              {copyNotice.text}
+            </div>
+          )}
           <DialogBody className="asset-gmt-dialog-body">
             <DialogTitle>{editingTask?.id ? "编辑批量群组信息任务" : "新建批量群组信息任务"}</DialogTitle>
             <DialogContent className="asset-gmt-dialog-content">
@@ -457,7 +619,11 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
                 aria-label="批量群组信息任务编辑区域"
                 className="group-message-tab-list asset-gmt-tab-list"
                 selectedValue={activeTab}
-                onTabSelect={(_, data) => setActiveTab(data.value as AssetDialogTab)}
+                onTabSelect={(_, data) => {
+                  const newTab = data.value as AssetDialogTab;
+                  setInternalActiveTab(newTab);
+                  onTabChange?.(newTab);
+                }}
               >
                 <Tab value="config">任务配置</Tab>
                 {isEditing && <Tab value="records">执行记录({records.length})</Tab>}
@@ -503,7 +669,15 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
                 </div>
                 <div className="asset-gmt-target-list" role="table" aria-label="目标群组预览">
                   <div className="asset-gmt-target-header" role="row">
-                    <span>选择</span>
+                    <span title="全选/取消全选已加载目标群">
+                      <Checkbox
+                        ref={targetSelectAllRef}
+                        aria-label="全选或取消全选已加载目标群"
+                        checked={someLoadedTargetsSelected ? "mixed" : allLoadedTargetsSelected}
+                        disabled={loadedTargetLinks.length === 0}
+                        onChange={toggleAllLoadedTargets}
+                      />
+                    </span>
                     <span>#</span>
                     <span>群名称</span>
                     <span>链接</span>
@@ -515,6 +689,7 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
                   {paginatedTargets.map((item, index) => (
                     <label key={item.group_link} className="asset-gmt-target-item" role="row">
                       <Checkbox
+                        aria-label={`选择目标群 ${item.group_name || item.display_link || item.group_link}`}
                         checked={selectedTargetLinks.has(item.group_link)}
                         onChange={(_, data) => {
                           setSelectedTargetLinks((current) => {
@@ -740,11 +915,11 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
                 </>
               )}
             {isEditing && activeTab === "records" && (
-                <section className="asset-gmt-records-panel" aria-label="发送记录">
+                <section className="asset-gmt-records-panel" aria-label="执行记录">
                   <div className="asset-gmt-records-head">
                     <div>
                       <h3>发送记录</h3>
-                      <p>查看当前批量群组信息任务的发送进度、结果和失败原因。</p>
+                      <p>查看当前批量群组信息任务的目标进度、实际发送执行和失败原因。</p>
                     </div>
                     <Select
                       aria-label="发送记录状态筛选"
@@ -762,14 +937,20 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
                   <div className="asset-gmt-record-progress">
                     <div className="asset-gmt-record-progress-top">
                       <strong>{progressPercent}%</strong>
-                      <span>已处理 {recordSummary.success + recordSummary.failed + recordSummary.skipped} / {recordSummary.total}</span>
+                      <span>{progressLabel}</span>
                     </div>
-                    <div className="asset-gmt-record-progress-track" aria-label={`发送记录进度 ${progressPercent}%`} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progressPercent}>
+                    <div className="asset-gmt-record-progress-track" aria-label={`目标进度 ${progressPercent}%`} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progressPercent}>
                       <span style={{ width: `${progressPercent}%` }} />
+                    </div>
+                    <div className="asset-gmt-record-progress-meta">
+                      <span>目标群 {targetProgress.totalTargets} 个</span>
+                      <span>执行记录 {recordSummary.total} 条</span>
+                      <span>目标累计失败 {targetProgress.failed} 次</span>
+                      <span>目标累计跳过 {targetProgress.skipped} 次</span>
                     </div>
                   </div>
                   <div className="asset-gmt-record-stats">
-                    <span><strong>{recordSummary.total}</strong>总计</span>
+                    <span><strong>{recordSummary.total}</strong>执行记录</span>
                     <span className="asset-gmt-record-stat-success"><strong>{recordSummary.success}</strong>成功</span>
                     <span className="asset-gmt-record-stat-failed"><strong>{recordSummary.failed}</strong>失败</span>
                     <span className="asset-gmt-record-stat-skipped"><strong>{recordSummary.skipped}</strong>跳过</span>
@@ -792,15 +973,35 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
                         const reason = status === "success" ? "" : record.reason || record.error_message || "";
                         const localizedReason = reason ? localizeGroupMessageRecordReason(reason, language, t) : "";
                         const messageUrl = publicTelegramMessageUrl(record.group_link, record.tg_message_id);
-                        const recordResult = localizedReason || (messageUrl ? <a href={messageUrl} rel="noreferrer" target="_blank">消息 {record.tg_message_id}</a> : record.tg_message_id || "-");
-                        const recordResultTitle = localizedReason || record.tg_message_id || "";
+                        const recordResult = localizedReason || (record.tg_message_id ? `消息 ${record.tg_message_id}` : "-");
+                        const recordResultTitle = reason || messageUrl || record.tg_message_id || "";
+                        const groupCopyText = bestRecordGroupCopyText(record);
+                        const resultCopyText = status === "success"
+                          ? messageUrl || record.tg_message_id || ""
+                          : reason || localizedReason || "";
                         return (
                           <div className="asset-gmt-record-row" key={record.id} role="row">
-                            <span className="asset-gmt-record-main" title={record.group_name || record.group_link || ""}>{record.group_name || record.group_link || "-"}</span>
+                            <span
+                              className="asset-gmt-record-main asset-gmt-record-copyable"
+                              onClick={() => void copyRecordText(groupCopyText, "群组")}
+                              onKeyDown={(event) => handleCopyKeyDown(event, groupCopyText, "群组")}
+                              role="button"
+                              tabIndex={0}
+                              title={groupCopyText || record.group_name || ""}
+                            >
+                              {record.group_name || record.group_link || "-"}
+                            </span>
                             <span className="asset-gmt-record-muted" title={record.account_phone || ""}>{record.account_phone || "-"}</span>
                             <span className="asset-gmt-record-content" title={record.message_text || ""}>{record.message_text || "-"}</span>
                             <span><span className={`asset-gmt-record-status asset-gmt-record-status-${status}`}>{assetRecordStatusLabel(status, t)}</span></span>
-                            <span className="asset-gmt-record-result" title={recordResultTitle}>
+                            <span
+                              className="asset-gmt-record-result asset-gmt-record-copyable"
+                              onClick={() => void copyRecordText(resultCopyText, status === "success" ? "消息" : "原因")}
+                              onKeyDown={(event) => handleCopyKeyDown(event, resultCopyText, status === "success" ? "消息" : "原因")}
+                              role="button"
+                              tabIndex={0}
+                              title={recordResultTitle}
+                            >
                               {recordResult}
                             </span>
                             <span className="asset-gmt-record-muted" title={record.time || ""}>{record.time || "-"}</span>
@@ -822,8 +1023,8 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
           </DialogContent>
           <DialogActions className="asset-gmt-dialog-actions">
             <Button appearance="secondary" disabled={busy} onClick={onClose}>取消</Button>
-            <Button disabled={busy} onClick={() => void onSave(payloadForSave(), "draft")}>{saving ? "保存中..." : isEditing ? "保存" : "保存草稿"}</Button>
-            <Button appearance="primary" disabled={busy} onClick={() => void onSave(payloadForSave(), "running")}>{starting ? "启动中..." : "保存并启动"}</Button>
+            <Button appearance="secondary" disabled={busy} onClick={() => void onSave(payloadForSave(), "draft")}>{saving ? "保存中..." : isEditing ? "保存" : "保存草稿"}</Button>
+            <Button appearance="primary" disabled={busy} onClick={handleToggleStatus}>{statusButtonLabel}</Button>
           </DialogActions>
         </DialogBody>
       </DialogSurface>

@@ -439,3 +439,67 @@ Diagnosed and fixed message sending failure. Root cause: backend function signat
 ### Next Steps
 
 - None - task complete
+
+
+## Session 74: Fix browser verification button with API fallback
+
+**Date**: 2026-07-09
+**Task**: Fix browser verification button with API fallback
+**Branch**: `main`
+
+### Summary
+
+修复打开浏览器验证按钮功能。根本问题：1) 后端传错参数（button_index而非button_id）；2) 前端在webview模式下Tauri API不可用。修复方案：后端使用正确的button_id并添加API失败时直接打开URL的降级逻辑；前端检测Tauri可用性，降级使用window.open()。同时实现了群验证和Bot私聊两个流程。
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `bb6811b` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
+
+
+## Session 75: Add proxy port display to account list and fix stale proxy dropdown
+
+**Date**: 2026-07-09
+**Task**: Add proxy port display to account list and fix stale proxy dropdown
+**Branch**: `main`
+
+### Summary
+
+Completed two frontend fixes: (1) Added port display to account list proxy column using name:port format, with smart lookup for both direct and inherited proxies. (2) Fixed account edit dialog proxy dropdown showing blank when proxy_id points to deleted subscription proxy by resetting to inherit mode. Code changes in frontend/src/App.tsx are complete but uncommitted (mixed with other task changes). Frontend rebuilt successfully.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+(No commits - planning session)
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete

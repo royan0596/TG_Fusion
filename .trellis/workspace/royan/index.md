@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-2.md`
-- **Total Sessions**: 73
+- **Total Sessions**: 75
 - **Last Active**: 2026-07-09
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-2.md` | ~441 | Active |
+| `journal-2.md` | ~505 | Active |
 | `journal-1.md` | ~1998 | Archived |
 <!-- @@@/auto:active-documents -->
 
@@ -30,6 +30,8 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 75 | 2026-07-09 | Add proxy port display to account list and fix stale proxy dropdown | - | `main` |
+| 74 | 2026-07-09 | Fix browser verification button with API fallback | `bb6811b` | `main` |
 | 73 | 2026-07-09 | Fix 'Failed to fetch' error when sending messages | `654849d` `0487ac7` `71ae12e` `2786c65` | `main` |
 | 72 | 2026-07-09 | Fix bot verification URL buttons for joining channels | `e382e79` | `main` |
 | 71 | 2026-07-08 | Fix account library context menu position | `c027fbc` | `main` |
