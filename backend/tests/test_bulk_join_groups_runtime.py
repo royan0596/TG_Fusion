@@ -13,6 +13,166 @@ if str(BACKEND_DIR) not in sys.path:
 
 from app import bulk_join_groups_runtime as runtime
 from app import db as app_db
+from app import task_runtime as group_task_runtime
+
+
+async def _seed_asset_message_candidate(db_path: Path) -> int:
+    async with aiosqlite.connect(db_path) as db:
+        cursor = await db.execute("INSERT INTO account_groups(name) VALUES ('Asset Group')")
+        group_id = int(cursor.lastrowid or 0)
+        await cursor.close()
+        cursor = await db.execute("INSERT INTO accounts(group_id, phone, display_name, status) VALUES (?, '+1001', 'Account 1', 'online')", (group_id,))
+        account_id = int(cursor.lastrowid or 0)
+        await cursor.close()
+        cursor = await db.execute(
+            """
+            INSERT INTO tg_resources(kind, link, display_link, title, tg_chat_id, member_count, availability, can_send_messages)
+            VALUES ('group', 'selected_a', 'https://t.me/selected_a', 'Selected A', '1001', 120, 'can_send', 1)
+            """
+        )
+        resource_id = int(cursor.lastrowid or 0)
+        await cursor.close()
+        await db.execute(
+            """
+            INSERT INTO account_joined_groups(account_id, tg_resource_id, tg_chat_id, title, link, member_count, status)
+            VALUES (?, ?, '1001', 'Selected A', 'https://t.me/selected_a', 120, 'active')
+            """,
+            (account_id, resource_id),
+        )
+        await db.commit()
+    return group_id
+
+
+def test_asset_group_message_membership_loss_marks_joined_group_left(monkeypatch, tmp_path):
+    async def run_test():
+        db_path = tmp_path / "asset-membership-left.sqlite3"
+        monkeypatch.setattr(app_db, "DATA_DIR", tmp_path)
+        monkeypatch.setattr(app_db, "DB_PATH", db_path)
+        await app_db.initialize_database()
+        group_id = await _seed_asset_message_candidate(db_path)
+        async with aiosqlite.connect(db_path) as db:
+            db.row_factory = aiosqlite.Row
+            row = await (await db.execute("SELECT account_id, tg_resource_id, tg_chat_id FROM account_joined_groups WHERE tg_chat_id = '1001'")).fetchone()
+            cursor = await db.execute("INSERT INTO account_groups(name) VALUES ('Other Asset Group')")
+            other_group_id = int(cursor.lastrowid or 0)
+            await cursor.close()
+            cursor = await db.execute("INSERT INTO accounts(group_id, phone, display_name, status) VALUES (?, '+1002', 'Account 2', 'online')", (other_group_id,))
+            other_account_id = int(cursor.lastrowid or 0)
+            await cursor.close()
+            await db.execute(
+                """
+                INSERT INTO account_joined_groups(account_id, tg_chat_id, title, link, member_count, status)
+                VALUES (?, '2002', 'Same Link Stale Asset', 'https://t.me/selected_a', 10, 'active')
+                """,
+                (other_account_id,),
+            )
+            await db.commit()
+
+        result = await app_db.mark_account_joined_group_left_best_effort(
+            int(row["account_id"]),
+            tg_chat_id=str(row["tg_chat_id"]),
+            tg_resource_id=int(row["tg_resource_id"]),
+            group_link="https://t.me/selected_a",
+            reason="USER_NOT_PARTICIPANT",
+        )
+
+        assert result["updated"] == 1
+        async with aiosqlite.connect(db_path) as db:
+            status = await (await db.execute("SELECT status FROM account_joined_groups WHERE tg_chat_id = '1001'")).fetchone()
+            same_link_status = await (await db.execute("SELECT status FROM account_joined_groups WHERE tg_chat_id = '2002'")).fetchone()
+        assert status[0] == "left"
+        assert same_link_status[0] == "active"
+
+        preview = await app_db.preview_asset_group_message_targets(
+            {
+                "account_group_ids": [group_id],
+                "asset_group_message_config": {"account_group_ids": [group_id]},
+            }
+        )
+        assert preview["items"] == []
+
+    asyncio.run(run_test())
+
+
+def test_asset_group_message_transient_error_does_not_mark_joined_group_left(monkeypatch):
+    async def run_test():
+        worker = group_task_runtime.AssetGroupMessageTaskWorker(25, type("Manager", (), {"_workers": {}})())
+        marked: list[dict] = []
+
+        async def mark_left(account_id: int, **kwargs):
+            marked.append({"account_id": account_id, **kwargs})
+            return {"ok": True, "updated": 1}
+
+        monkeypatch.setattr(group_task_runtime, "mark_account_joined_group_left_best_effort", mark_left)
+        group = {
+            "asset_group_message_target": True,
+            "group_link": "selected_a",
+            "display_link": "https://t.me/selected_a",
+            "group_name": "Selected A",
+            "tg_chat_id": "1001",
+            "tg_resource_id": 10,
+        }
+
+        result = await worker._mark_asset_group_membership_left_from_error(group, 1001, "FLOOD_WAIT_60")
+
+        assert result is False
+        assert marked == []
+
+    asyncio.run(run_test())
+
+
+def test_asset_group_message_private_error_does_not_mark_global_availability(monkeypatch):
+    async def run_test():
+        worker = group_task_runtime.AssetGroupMessageTaskWorker(26, type("Manager", (), {"_workers": {}})())
+        resource_marks: list[dict] = []
+        records: list[dict] = []
+        bindings: list[dict] = []
+
+        async def mark_left(account_id: int, **kwargs):
+            return {"ok": False, "updated": 0}
+
+        async def mark_resource(raw_link: str, availability: str, **kwargs):
+            resource_marks.append({"raw_link": raw_link, "availability": availability, **kwargs})
+            return True
+
+        async def update_record(record_id: int, status: str, error_message: str, **kwargs):
+            records.append({"record_id": record_id, "status": status, "error_message": error_message, **kwargs})
+
+        async def update_binding(*args, **kwargs):
+            bindings.append({"args": args, "kwargs": kwargs})
+
+        async def log_event(*args, **kwargs):
+            return None
+
+        monkeypatch.setattr(group_task_runtime, "mark_account_joined_group_left_best_effort", mark_left)
+        monkeypatch.setattr(group_task_runtime, "_update_binding", update_binding)
+        monkeypatch.setattr(group_task_runtime, "_log_event", log_event)
+        monkeypatch.setattr(worker, "_mark_resource_availability", mark_resource)
+        monkeypatch.setattr(worker, "_update_record", update_record)
+        group = {
+            "asset_group_message_target": True,
+            "group_link": "selected_a",
+            "display_link": "https://t.me/selected_a",
+            "group_name": "Selected A",
+            "tg_chat_id": "1001",
+            "tg_resource_id": 10,
+        }
+
+        await worker._handle_send_failure({}, 99, 1001, "CHANNEL_PRIVATE", group=group)
+
+        assert worker._has_asset_membership_loss_signal(group, "CHANNEL_PRIVATE") is True
+        assert resource_marks == []
+        assert records[-1]["status"] == "failed"
+        assert bindings[-1]["kwargs"]["status"] == "exception"
+
+    asyncio.run(run_test())
+
+
+def test_asset_group_message_chat_admin_required_is_not_membership_loss():
+    worker = group_task_runtime.AssetGroupMessageTaskWorker(27, type("Manager", (), {"_workers": {}})())
+
+    assert worker._is_asset_membership_loss_error("CHAT_ADMIN_REQUIRED") is False
+    assert worker._is_asset_membership_loss_error("USER_NOT_PARTICIPANT") is True
 
 
 def test_no_user_has_username_error_is_target_group_not_found():

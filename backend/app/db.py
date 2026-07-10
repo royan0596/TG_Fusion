@@ -3647,6 +3647,113 @@ async def fetch_account_joined_groups(account_id: int) -> dict:
     return {"ok": True, "items": items, "total": len(items)}
 
 
+async def mark_account_joined_group_left_best_effort(
+    account_id: int,
+    *,
+    tg_chat_id: str | int | None = None,
+    tg_resource_id: int | None = None,
+    group_link: str = "",
+    display_link: str = "",
+    reason: str = "",
+) -> dict:
+    """Narrowly mark one account-group asset as left when runtime has strong evidence.
+
+    This is intentionally best-effort and scoped to a single account plus the best
+    available group identifiers.  It does not scan Telegram dialogs and only
+    updates rows that are currently active.
+    """
+    try:
+        normalized_account_id = int(account_id or 0)
+    except (TypeError, ValueError):
+        normalized_account_id = 0
+    if normalized_account_id <= 0:
+        return {"ok": False, "updated": 0, "message": "invalid account_id"}
+
+    identifiers: list[str] = []
+    params: list[object] = [normalized_account_id]
+    chat_id = str(tg_chat_id or "").strip()
+    if chat_id:
+        identifiers.append("g.tg_chat_id = ?")
+        params.append(chat_id)
+    try:
+        resource_id = int(tg_resource_id or 0)
+    except (TypeError, ValueError):
+        resource_id = 0
+    if resource_id > 0:
+        # tg_chat_id is the stable Telegram identity.  Only use resource id when
+        # chat id is unavailable, so a stale/reused link cannot broaden the
+        # update beyond the single intended account-group row.
+        if not identifiers:
+            identifiers.append("g.tg_resource_id = ?")
+            params.append(resource_id)
+
+    link_candidates: list[str] = []
+    for raw_link in (group_link, display_link):
+        raw = str(raw_link or "").strip()
+        if not raw:
+            continue
+        normalized = _normalize_group_link(raw)
+        for candidate in (raw, normalized, f"https://t.me/{normalized}" if normalized and not normalized.startswith("tg://") else ""):
+            candidate = str(candidate or "").strip()
+            if candidate and candidate not in link_candidates:
+                link_candidates.append(candidate)
+    if link_candidates and not identifiers:
+        placeholders = ",".join("?" for _ in link_candidates)
+        identifiers.append(
+            f"""
+            (
+                g.link IN ({placeholders})
+                OR EXISTS (
+                    SELECT 1 FROM tg_resources r
+                    WHERE r.id = g.tg_resource_id
+                      AND (r.link IN ({placeholders}) OR r.display_link IN ({placeholders}))
+                )
+            )
+            """
+        )
+        params.extend(link_candidates)
+        params.extend(link_candidates)
+        params.extend(link_candidates)
+
+    if not identifiers:
+        return {"ok": False, "updated": 0, "message": "missing group identifiers"}
+
+    try:
+        async with aiosqlite.connect(DB_PATH) as db:
+            cursor = await db.execute(
+                f"""
+                UPDATE account_joined_groups AS g
+                SET status = 'left', synced_at = CURRENT_TIMESTAMP
+                WHERE g.account_id = ?
+                  AND g.status = 'active'
+                  AND ({' OR '.join(identifiers)})
+                """,
+                params,
+            )
+            updated = int(cursor.rowcount or 0)
+            await cursor.close()
+            if updated:
+                await _append_event_log(
+                    db,
+                    level="warning",
+                    event_type="account_joined_group_asset_marked_left",
+                    message=f"账号 {normalized_account_id} 的群资产已按运行时证据标记为 left",
+                    details={
+                        "account_id": normalized_account_id,
+                        "tg_chat_id": chat_id,
+                        "tg_resource_id": resource_id or None,
+                        "group_link": group_link,
+                        "display_link": display_link,
+                        "reason": reason[:500],
+                        "updated": updated,
+                    },
+                )
+            await db.commit()
+        return {"ok": updated > 0, "updated": updated}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "updated": 0, "message": str(exc)}
+
+
 async def sync_account_joined_groups(account_id: int) -> dict:
     client = TELEGRAM_CLIENTS.get(account_id)
     if not client or not client.is_connected():

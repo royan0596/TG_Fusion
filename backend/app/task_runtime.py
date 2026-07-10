@@ -39,6 +39,7 @@ from app.db import fetch_active_user_collect_config
 from app.db import fetch_knowledge_bases
 from app.db import fetch_license_quota
 from app.db import inspect_group_send_permission
+from app.db import mark_account_joined_group_left_best_effort
 from app.db import mark_tg_resource_availability
 from app.db import update_customer_library_feedback
 from app.db import warmup_task_subscription_proxies
@@ -2254,6 +2255,86 @@ class GroupMessageTaskWorker:
         await self._mark_resource_availability(group_link, analysis.mark_group_unavailable, reason=analysis.friendly_message, account_id=account_id)
         return analysis.mark_group_unavailable
 
+    def _is_asset_membership_loss_error(self, error_message: str, error_name: str = "") -> bool:
+        upper_text = (error_message or "").upper()
+        upper_name = (error_name or "").upper()
+        if not upper_text and not upper_name:
+            return False
+        excluded_tokens = (
+            "USER_BANNED_IN_CHANNEL",
+            "CHAT_WRITE_FORBIDDEN",
+            "CAN'T WRITE IN THIS CHAT",
+            "SLOWMODE_WAIT",
+            "SLOW_MODE_WAIT",
+            "FLOOD_WAIT",
+            "FLOODWAIT",
+            "TIMEOUT",
+            "TIMED OUT",
+            "CONNECTION",
+            "NETWORK",
+        )
+        if any(token in upper_text for token in excluded_tokens):
+            return False
+        membership_tokens = (
+            "USER_NOT_PARTICIPANT",
+            "USERNOTPARTICIPANT",
+            "NOT PARTICIPANT",
+            "NOT A PARTICIPANT",
+            "NO LONGER A PARTICIPANT",
+            "不是群成员",
+            "不在该群",
+            "已不在群",
+            "被踢出",
+            "无权访问",
+        )
+        if any(token in upper_text for token in membership_tokens) or any(token in upper_name for token in membership_tokens):
+            return True
+        private_tokens = (
+            "CHANNEL_PRIVATE",
+            "CHANNELPRIVATE",
+            "CHANNEL SPECIFIED IS PRIVATE",
+            "PRIVATE CHANNEL",
+            "PRIVATE GROUP",
+            "私密群",
+        )
+        return any(token in upper_text for token in private_tokens) or any(token in upper_name for token in private_tokens)
+
+    def _has_asset_membership_loss_signal(self, group: dict | None, error_message: str, error_name: str = "") -> bool:
+        if not group or not bool(group.get("asset_group_message_target")):
+            return False
+        return self._is_asset_membership_loss_error(error_message, error_name)
+
+    async def _mark_asset_group_membership_left_from_error(self, group: dict, account_id: int | None, error_message: str, error_name: str = "") -> bool:
+        if not account_id or not self._has_asset_membership_loss_signal(group, error_message, error_name):
+            return False
+        result = await self._retry_runtime_db(
+            lambda: mark_account_joined_group_left_best_effort(
+                int(account_id),
+                tg_chat_id=str(group.get("tg_chat_id") or ""),
+                tg_resource_id=group.get("tg_resource_id"),
+                group_link=str(group.get("group_link") or ""),
+                display_link=str(group.get("display_link") or ""),
+                reason=error_message,
+            )
+        )
+        if int(result.get("updated") or 0) > 0:
+            await _log_event(
+                "warning",
+                "asset_group_message_membership_marked_left",
+                f"账号 {account_id} 无法访问群资产 {group.get('group_name') or group.get('group_link') or ''}，已标记该账号群资产为 left",
+                {
+                    "task_id": self.task_id,
+                    "account_id": account_id,
+                    "group_link": group.get("group_link"),
+                    "tg_chat_id": group.get("tg_chat_id"),
+                    "tg_resource_id": group.get("tg_resource_id"),
+                    "error": (error_message or "")[:500],
+                    "updated": int(result.get("updated") or 0),
+                },
+            )
+            return True
+        return False
+
     async def start(self) -> bool:
         task = await _load_task(self.task_id)
         if not task:
@@ -2673,7 +2754,9 @@ class GroupMessageTaskWorker:
             analysis = analyze_send_error(reason_raw, type(exc).__name__)
             friendly = analysis.friendly_message
             # 群级问题：标记到资源库，避免下次再选
-            if analysis.mark_group_unavailable:
+            membership_loss_signal = self._has_asset_membership_loss_signal(group, reason_raw, type(exc).__name__)
+            membership_marked_left = await self._mark_asset_group_membership_left_from_error(group, account_id, reason_raw, type(exc).__name__)
+            if analysis.mark_group_unavailable and not membership_loss_signal:
                 await self._mark_resource_availability(
                     group["group_link"], analysis.mark_group_unavailable,
                     reason=friendly, account_id=account_id,
@@ -2697,7 +2780,9 @@ class GroupMessageTaskWorker:
                     "strategy": strategy,
                     "error_category": analysis.category,
                     "raw_error": reason_raw[:500],
-                    "marked_group_unavailable": analysis.mark_group_unavailable,
+                    "marked_group_unavailable": None if membership_loss_signal else analysis.mark_group_unavailable,
+                    "asset_membership_loss_signal": membership_loss_signal,
+                    "marked_asset_membership_left": membership_marked_left,
                     "marked_account_frozen": analysis.mark_account_frozen,
                 },
             )
@@ -2740,7 +2825,11 @@ class GroupMessageTaskWorker:
                 )
             return
 
-        if analysis.mark_group_unavailable and group:
+        membership_loss_signal = self._has_asset_membership_loss_signal(group, error_text)
+        if group:
+            await self._mark_asset_group_membership_left_from_error(group, account_id, error_text)
+
+        if analysis.mark_group_unavailable and group and not membership_loss_signal:
             await self._mark_resource_availability(
                 group["group_link"], analysis.mark_group_unavailable,
                 reason=analysis.friendly_message, account_id=account_id,
@@ -3702,8 +3791,12 @@ class AssetGroupMessageTaskWorker(GroupMessageTaskWorker):
     async def _process_target(self, task: dict, content_config: dict, asset_config: dict, target: dict, period_index: int, message_index: int, account_next_at: dict[int, float], account_success_count: dict[int, int]) -> None:
         target_id = int(target["id"])
         group = {
+            "asset_group_message_target": True,
             "group_link": str(target.get("group_link") or ""),
+            "display_link": str(target.get("display_link") or ""),
             "group_name": str(target.get("group_name") or target.get("display_link") or target.get("group_link") or ""),
+            "tg_chat_id": str(target.get("tg_chat_id") or ""),
+            "tg_resource_id": int(target.get("tg_resource_id") or 0) or None,
             "member_count": int(target.get("member_count") or 0),
             "account_ids": self._json_ids(target.get("candidate_account_ids")),
             "assigned_account_id": int(target.get("current_account_id") or target.get("primary_account_id") or 0) or None,
@@ -3743,7 +3836,10 @@ class AssetGroupMessageTaskWorker(GroupMessageTaskWorker):
                 account_next_at[account_id] = datetime.now(timezone.utc).timestamp() + max(1, int(asset_config.get("account_interval_seconds") or 60))
                 await self._mark_target_success(target_id, account_id, asset_config)
                 return
-            await self._mark_resource_availability_from_record_error(group["group_link"], error_message, account_id)
+            membership_loss_signal = self._has_asset_membership_loss_signal(group, error_message)
+            await self._mark_asset_group_membership_left_from_error(group, account_id, error_message)
+            if not membership_loss_signal:
+                await self._mark_resource_availability_from_record_error(group["group_link"], error_message, account_id)
             await self._mark_target_attempt(target_id, "skipped" if status == "skipped" else "failed", error_message or "发送失败", complete=False)
             action = self._classify_job_result(status, error_message, content_config, account_id)
             if action in {"cooldown_account", "retry_other_account", "block_account_group"}:
