@@ -58,7 +58,7 @@ def analyze_send_error(error_text: str, error_name: str = "") -> ErrorAnalysis:
     upper_name = (error_name or "").upper()
 
     # ─── 群级错误：群里不能发言 ───
-    if "CAN'T WRITE IN THIS CHAT" in upper_text or "CHAT_WRITE_FORBIDDEN" in upper_text:
+    if "CAN'T WRITE IN THIS CHAT" in upper_text or "CHAT_WRITE_FORBIDDEN" in upper_text or "群不可发言" in (error_text or ""):
         return ErrorAnalysis(
             category=CATEGORY_GROUP_FORBIDDEN,
             friendly_message="该群禁止发言（已被禁言/群默认禁言/慢速模式限制），已自动跳过该群后续发送",
@@ -71,9 +71,9 @@ def analyze_send_error(error_text: str, error_name: str = "") -> ErrorAnalysis:
     if "USER_BANNED_IN_CHANNEL" in upper_text:
         return ErrorAnalysis(
             category=CATEGORY_GROUP_FORBIDDEN,
-            friendly_message="该账号已被该群封禁，已自动标记不可用",
+            friendly_message="该账号已被该群封禁，仅跳过当前账号与群组合",
             record_status="failed",
-            mark_group_unavailable=AVAILABILITY_MUTED,
+            mark_group_unavailable=None,
             mark_account_frozen=False,
             is_retryable=False,
         )
@@ -89,7 +89,7 @@ def analyze_send_error(error_text: str, error_name: str = "") -> ErrorAnalysis:
         )
 
     # ─── 群级错误：付费群（Telegram Stars）───
-    if "ALLOW_PAYMENT_REQUIRED" in upper_text or "PAYMENT_REQUIRED" in upper_text:
+    if "ALLOW_PAYMENT_REQUIRED" in upper_text or "PAYMENT_REQUIRED" in upper_text or "付费群" in (error_text or ""):
         return ErrorAnalysis(
             category=CATEGORY_GROUP_PAID,
             friendly_message="该群为付费群（需要 Telegram Stars 才能发言），已自动跳过",
@@ -110,7 +110,7 @@ def analyze_send_error(error_text: str, error_name: str = "") -> ErrorAnalysis:
             is_retryable=False,
         )
 
-    if "CANNOT FIND ANY ENTITY" in upper_text:
+    if "CANNOT FIND ANY ENTITY" in upper_text or "群链接格式错误" in (error_text or ""):
         return ErrorAnalysis(
             category=CATEGORY_GROUP_INVALID_LINK,
             friendly_message="群链接格式错误（疑似带消息 ID），无法定位群组",
@@ -120,7 +120,7 @@ def analyze_send_error(error_text: str, error_name: str = "") -> ErrorAnalysis:
             is_retryable=False,
         )
 
-    if "USERNAME_NOT_OCCUPIED" in upper_text or "USERNAME_INVALID" in upper_text:
+    if "USERNAME_NOT_OCCUPIED" in upper_text or "USERNAME_INVALID" in upper_text or "群用户名无效" in (error_text or "") or "群已不存在" in (error_text or ""):
         return ErrorAnalysis(
             category=CATEGORY_GROUP_NOT_FOUND,
             friendly_message="群用户名无效或不存在，请检查群链接",
@@ -161,15 +161,26 @@ def analyze_send_error(error_text: str, error_name: str = "") -> ErrorAnalysis:
             is_retryable=True,  # 审批通过后可重试
         )
 
+    # ─── 账号级错误：发送能力受限，但账号仍可能正常登录 ───
+    if "BANNED FROM SENDING MESSAGES IN SUPERGROUPS/CHANNELS" in upper_text:
+        return ErrorAnalysis(
+            category=CATEGORY_ACCOUNT_RESTRICTED,
+            friendly_message="账号被 Telegram 限制在超级群/频道发言，需要降低发送频率或等待限制解除",
+            record_status="failed",
+            mark_group_unavailable=None,
+            mark_account_frozen=False,
+            is_retryable=False,
+        )
+
     # ─── 账号级错误：冻结/封禁 ───
     frozen_tokens = (
-        "FROZEN_METHOD_INVALID", "FROZEN", "DEACTIVATED", "BANNED",
-        "PHONE_NUMBER_BANNED", "USER_DELETED", "USER_RESTRICTED",
+        "FROZEN_METHOD_INVALID", "FROZEN", "DEACTIVATED",
+        "PHONE_NUMBER_BANNED", "USER_DELETED",
         "AUTH_KEY_UNREGISTERED",
     )
     frozen_names = (
         "PHONENUMBERBANNEDERROR", "USERDEACTIVATEDBANERROR",
-        "USERDEACTIVATEDERROR", "USERDELETEDERROR", "USERRESTRICTEDERROR",
+        "USERDEACTIVATEDERROR", "USERDELETEDERROR",
         "AUTHKEYUNREGISTEREDERROR",
     )
     if any(token in upper_text for token in frozen_tokens) or upper_name in frozen_names:

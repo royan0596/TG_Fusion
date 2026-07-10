@@ -105,6 +105,25 @@ if permission["send_permission_status"] == "muted" and permission.get("send_perm
 
 不要把账号维度限制写入 `tg_resources`。`tg_resources` 表示群/频道资源本身的全局状态；账号维度权限应留在任务记录、运行绑定或未来的账号-群维度状态中。
 
+发送记录中的友好中文错误文案也必须遵守同一边界。批量群组信息任务复用群发发送记录时，可以把“群链接格式错误”“群不可发言”“付费群”“群已不存在”等群级文案映射回 `tg_resources.availability`；但 `USER_BANNED_IN_CHANNEL`、包含“当前账号”或“该账号”的文案只能表示账号-群组合限制，不能写成全局 `muted`。
+
+#### Wrong
+
+```python
+analysis = analyze_send_error(record_error)
+if analysis.category == CATEGORY_GROUP_FORBIDDEN:
+    await mark_tg_resource_availability(group_link, "muted")
+```
+
+#### Correct
+
+```python
+if "USER_BANNED_IN_CHANNEL" not in record_error and "当前账号" not in record_error and "该账号" not in record_error:
+    analysis = analyze_send_error(record_error)
+    if analysis.mark_group_unavailable:
+        await mark_tg_resource_availability(group_link, analysis.mark_group_unavailable)
+```
+
 ---
 
 ## Scenario: 批量邀请目标解析与管理员名额恢复

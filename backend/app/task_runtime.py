@@ -9,6 +9,7 @@ import random
 import re
 import tempfile
 import traceback
+from contextlib import asynccontextmanager
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
@@ -66,12 +67,35 @@ async def _connect_runtime_db() -> aiosqlite.Connection:
     return db
 
 
+@asynccontextmanager
+async def _runtime_db() -> Any:
+    db = await _connect_runtime_db()
+    try:
+        yield db
+    finally:
+        await db.close()
+
+
 def _is_database_locked_error(exc: Exception) -> bool:
-    return "database is locked" in str(exc).lower()
+    text = str(exc).lower()
+    return "database is locked" in text or "database table is locked" in text or "database is busy" in text or "sqlite_busy" in text
 
 
 async def _sleep_for_db_retry(attempt: int) -> None:
     await asyncio.sleep(min(2.0, 0.15 * (attempt + 1)))
+
+
+async def _retry_sqlite_locked(operation: Any, *, attempts: int = 5) -> Any:
+    """Retry a small SQLite operation when another runtime writer holds the DB lock."""
+    for attempt in range(max(1, attempts)):
+        try:
+            return await operation()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            if not _is_database_locked_error(exc) or attempt >= max(1, attempts) - 1:
+                raise
+            await _sleep_for_db_retry(attempt)
 
 
 def _split_lines(text: str) -> list[str]:
@@ -330,18 +354,21 @@ async def _list_conversation_messages(conversation_id: int, limit: int = 16) -> 
 
 
 async def _set_task_status_row(task_id: int, status: str, *, started: bool = False) -> None:
-    async with aiosqlite.connect(DB_PATH) as db:
-        if started:
-            await db.execute(
-                "UPDATE tasks SET status = ?, started_at = COALESCE(started_at, CURRENT_TIMESTAMP), updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                (status, task_id),
-            )
-        else:
-            await db.execute(
-                "UPDATE tasks SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                (status, task_id),
-            )
-        await db.commit()
+    async def op() -> None:
+        async with _runtime_db() as db:
+            if started:
+                await db.execute(
+                    "UPDATE tasks SET status = ?, started_at = COALESCE(started_at, CURRENT_TIMESTAMP), updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    (status, task_id),
+                )
+            else:
+                await db.execute(
+                    "UPDATE tasks SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    (status, task_id),
+                )
+            await db.commit()
+
+    await _retry_sqlite_locked(op)
 
 
 async def _reset_running_tasks_to_paused() -> None:
@@ -354,33 +381,39 @@ async def _reset_running_tasks_to_paused() -> None:
 
 
 async def _sync_runtime_bindings(task_id: int, groups: list[TaskGroupBinding]) -> None:
-    async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute("DELETE FROM task_runtime_bindings WHERE task_id = ?", (task_id,))
-        for group in groups:
-            status = "paused" if group.monitor_status == "paused" else "assigned"
-            reason = group.monitor_pause_reason if status == "paused" else ""
-            for account_id in group.account_ids:
-                await db.execute(
-                    """
-                    INSERT INTO task_runtime_bindings(task_id, group_link, group_name, account_id, status, in_group, exception_reason, updated_at)
-                    VALUES (?, ?, ?, ?, ?, 0, ?, CURRENT_TIMESTAMP)
-                    """,
-                    (task_id, group.group_link, group.group_name, account_id, status, reason[:500]),
-                )
-        await db.commit()
+    async def op() -> None:
+        async with _runtime_db() as db:
+            await db.execute("DELETE FROM task_runtime_bindings WHERE task_id = ?", (task_id,))
+            for group in groups:
+                status = "paused" if group.monitor_status == "paused" else "assigned"
+                reason = group.monitor_pause_reason if status == "paused" else ""
+                for account_id in group.account_ids:
+                    await db.execute(
+                        """
+                        INSERT INTO task_runtime_bindings(task_id, group_link, group_name, account_id, status, in_group, exception_reason, updated_at)
+                        VALUES (?, ?, ?, ?, ?, 0, ?, CURRENT_TIMESTAMP)
+                        """,
+                        (task_id, group.group_link, group.group_name, account_id, status, reason[:500]),
+                    )
+            await db.commit()
+
+    await _retry_sqlite_locked(op)
 
 
 async def _update_binding(task_id: int, group_link: str, account_id: int, *, status: str, in_group: bool, reason: str = "") -> None:
-    async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute(
-            """
-            UPDATE task_runtime_bindings
-            SET status = ?, in_group = ?, exception_reason = ?, updated_at = CURRENT_TIMESTAMP
-            WHERE task_id = ? AND group_link = ? AND account_id = ?
-            """,
-            (status, 1 if in_group else 0, reason[:500], task_id, group_link, account_id),
-        )
-        await db.commit()
+    async def op() -> None:
+        async with _runtime_db() as db:
+            await db.execute(
+                """
+                UPDATE task_runtime_bindings
+                SET status = ?, in_group = ?, exception_reason = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE task_id = ? AND group_link = ? AND account_id = ?
+                """,
+                (status, 1 if in_group else 0, reason[:500], task_id, group_link, account_id),
+            )
+            await db.commit()
+
+    await _retry_sqlite_locked(op)
 
 
 async def _update_group_bindings(task_id: int, group_link: str, *, status: str, in_group: bool, reason: str = "") -> None:
@@ -397,18 +430,21 @@ async def _update_group_bindings(task_id: int, group_link: str, *, status: str, 
 
 
 async def _update_task_bindings_status(task_id: int, status: str, *, in_group: bool | None = None) -> None:
-    async with aiosqlite.connect(DB_PATH) as db:
-        if in_group is None:
-            await db.execute(
-                "UPDATE task_runtime_bindings SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE task_id = ? AND status != 'paused'",
-                (status, task_id),
-            )
-        else:
-            await db.execute(
-                "UPDATE task_runtime_bindings SET status = ?, in_group = ?, updated_at = CURRENT_TIMESTAMP WHERE task_id = ? AND status != 'paused'",
-                (status, 1 if in_group else 0, task_id),
-            )
-        await db.commit()
+    async def op() -> None:
+        async with _runtime_db() as db:
+            if in_group is None:
+                await db.execute(
+                    "UPDATE task_runtime_bindings SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE task_id = ? AND status != 'paused'",
+                    (status, task_id),
+                )
+            else:
+                await db.execute(
+                    "UPDATE task_runtime_bindings SET status = ?, in_group = ?, updated_at = CURRENT_TIMESTAMP WHERE task_id = ? AND status != 'paused'",
+                    (status, 1 if in_group else 0, task_id),
+                )
+            await db.commit()
+
+    await _retry_sqlite_locked(op)
 
 
 async def _mark_account_status(account_id: int, status: str) -> None:
@@ -444,9 +480,12 @@ async def _increment_task_hit(task_id: int, count: int = 1) -> None:
 
 
 async def _record_action(account_id: int, kind: str, target_key: str = "") -> None:
-    async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute("INSERT INTO action_counters(account_id, kind, target_key) VALUES (?, ?, ?)", (account_id, kind, str(target_key or "").strip()))
-        await db.commit()
+    async def op() -> None:
+        async with _runtime_db() as db:
+            await db.execute("INSERT INTO action_counters(account_id, kind, target_key) VALUES (?, ?, ?)", (account_id, kind, str(target_key or "").strip()))
+            await db.commit()
+
+    await _retry_sqlite_locked(op)
 
 
 async def _check_group_message_risk(account_id: int, target_key: str, action: str = "group_msg_active") -> dict[str, Any]:
@@ -2194,6 +2233,27 @@ class GroupMessageTaskWorker:
         self._task: asyncio.Task[None] | None = None
         self._consecutive_failures: dict[int, int] = {}
 
+    async def _retry_runtime_db(self, operation: Any, *, attempts: int = 5) -> Any:
+        return await _retry_sqlite_locked(operation, attempts=attempts)
+
+    async def _mark_resource_availability(self, raw_link: str, availability: str, *, reason: str = "", account_id: int | None = None) -> bool:
+        return bool(await self._retry_runtime_db(lambda: mark_tg_resource_availability(raw_link, availability, reason=reason, account_id=account_id)))
+
+    def _is_account_level_send_error(self, error_message: str) -> bool:
+        upper = (error_message or "").upper()
+        if "USER_BANNED_IN_CHANNEL" in upper:
+            return True
+        return "当前账号" in (error_message or "") or "该账号" in (error_message or "")
+
+    async def _mark_resource_availability_from_record_error(self, group_link: str, error_message: str, account_id: int | None) -> str | None:
+        if not group_link or not error_message or self._is_account_level_send_error(error_message):
+            return None
+        analysis = analyze_send_error(error_message)
+        if not analysis.mark_group_unavailable:
+            return None
+        await self._mark_resource_availability(group_link, analysis.mark_group_unavailable, reason=analysis.friendly_message, account_id=account_id)
+        return analysis.mark_group_unavailable
+
     async def start(self) -> bool:
         task = await _load_task(self.task_id)
         if not task:
@@ -2427,15 +2487,18 @@ class GroupMessageTaskWorker:
         return bool(row)
 
     async def _fetch_record(self, record_id: int) -> dict:
-        async with aiosqlite.connect(DB_PATH) as db:
-            db.row_factory = aiosqlite.Row
-            cursor = await db.execute(
-                "SELECT id, status, error_message, scheduled_at FROM group_message_send_records WHERE id = ?",
-                (record_id,),
-            )
-            row = await cursor.fetchone()
-            await cursor.close()
-        return dict(row) if row else {"id": record_id, "status": "failed", "error_message": "发送记录不存在", "scheduled_at": ""}
+        async def op() -> dict:
+            async with _runtime_db() as db:
+                db.row_factory = aiosqlite.Row
+                cursor = await db.execute(
+                    "SELECT id, status, error_message, scheduled_at FROM group_message_send_records WHERE id = ?",
+                    (record_id,),
+                )
+                row = await cursor.fetchone()
+                await cursor.close()
+            return dict(row) if row else {"id": record_id, "status": "failed", "error_message": "发送记录不存在", "scheduled_at": ""}
+
+        return await self._retry_runtime_db(op)
 
     def _classify_job_result(self, status: str, error_message: str, config: dict, account_id: int) -> str:
         if status == "sent":
@@ -2477,18 +2540,21 @@ class GroupMessageTaskWorker:
         return max(10, min(delay, 3600))
 
     async def _insert_record(self, task: dict, group: dict, account_id: int | None, text: str, round_index: int, message_index: int, status: str, error_message: str) -> int:
-        async with aiosqlite.connect(DB_PATH) as db:
-            cursor = await db.execute(
-                """
-                INSERT INTO group_message_send_records(task_id, account_id, group_link, group_name, message_text, status, error_message, round_index, message_index, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-                """,
-                (self.task_id, account_id, group["group_link"], group["group_name"], text[:4000], status, error_message[:500], round_index, message_index),
-            )
-            record_id = int(cursor.lastrowid)
-            await cursor.close()
-            await db.commit()
-        return record_id
+        async def op() -> int:
+            async with _runtime_db() as db:
+                cursor = await db.execute(
+                    """
+                    INSERT INTO group_message_send_records(task_id, account_id, group_link, group_name, message_text, status, error_message, round_index, message_index, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                    """,
+                    (self.task_id, account_id, group["group_link"], group["group_name"], text[:4000], status, error_message[:500], round_index, message_index),
+                )
+                record_id = int(cursor.lastrowid)
+                await cursor.close()
+                await db.commit()
+            return record_id
+
+        return int(await self._retry_runtime_db(op))
 
     async def _send_record(self, task: dict, config: dict, record_id: int, group: dict, account_id: int, text: str) -> None:
         await self._update_record(record_id, "sending", "")
@@ -2554,7 +2620,7 @@ class GroupMessageTaskWorker:
                     elif perm_status == "muted" and perm_scope != "account":
                         availability = "muted"
                     if availability:
-                        await mark_tg_resource_availability(group["group_link"], availability, reason=reason, account_id=account_id)
+                        await self._mark_resource_availability(group["group_link"], availability, reason=reason, account_id=account_id)
                     await _log_event(
                         "warning",
                         "group_message_send_permission_blocked",
@@ -2608,7 +2674,7 @@ class GroupMessageTaskWorker:
             friendly = analysis.friendly_message
             # 群级问题：标记到资源库，避免下次再选
             if analysis.mark_group_unavailable:
-                await mark_tg_resource_availability(
+                await self._mark_resource_availability(
                     group["group_link"], analysis.mark_group_unavailable,
                     reason=friendly, account_id=account_id,
                 )
@@ -2675,7 +2741,7 @@ class GroupMessageTaskWorker:
             return
 
         if analysis.mark_group_unavailable and group:
-            await mark_tg_resource_availability(
+            await self._mark_resource_availability(
                 group["group_link"], analysis.mark_group_unavailable,
                 reason=analysis.friendly_message, account_id=account_id,
             )
@@ -2719,47 +2785,56 @@ class GroupMessageTaskWorker:
             await _update_binding(self.task_id, group["group_link"], account_id, status="exception", in_group=False, reason=analysis.friendly_message[:500])
 
     async def _update_record(self, record_id: int, status: str, error_message: str, *, tg_message_id: str = "", sent: bool = False) -> None:
-        async with aiosqlite.connect(DB_PATH) as db:
-            await db.execute(
-                """
-                UPDATE group_message_send_records
-                SET status = ?, error_message = ?, tg_message_id = CASE WHEN ? != '' THEN ? ELSE tg_message_id END,
-                    sent_at = CASE WHEN ? THEN CURRENT_TIMESTAMP ELSE sent_at END,
-                    attempt_count = CASE WHEN ? = 'sending' THEN attempt_count + 1 ELSE attempt_count END,
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE id = ?
-                """,
-                (status, error_message[:500], tg_message_id, tg_message_id, 1 if sent else 0, status, record_id),
-            )
-            await db.commit()
+        async def op() -> None:
+            async with _runtime_db() as db:
+                await db.execute(
+                    """
+                    UPDATE group_message_send_records
+                    SET status = ?, error_message = ?, tg_message_id = CASE WHEN ? != '' THEN ? ELSE tg_message_id END,
+                        sent_at = CASE WHEN ? THEN CURRENT_TIMESTAMP ELSE sent_at END,
+                        attempt_count = CASE WHEN ? = 'sending' THEN attempt_count + 1 ELSE attempt_count END,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (status, error_message[:500], tg_message_id, tg_message_id, 1 if sent else 0, status, record_id),
+                )
+                await db.commit()
+
+        await self._retry_runtime_db(op)
 
     async def _release_record(self, record_id: int, error_message: str, delay_seconds: int) -> None:
-        async with aiosqlite.connect(DB_PATH) as db:
-            await db.execute(
-                """
-                UPDATE group_message_send_records
-                SET status = 'pending', error_message = ?, scheduled_at = datetime('now', ?), updated_at = CURRENT_TIMESTAMP
-                WHERE id = ?
-                """,
-                (error_message[:500], f"+{max(10, delay_seconds)} seconds", record_id),
-            )
-            await db.commit()
+        async def op() -> None:
+            async with _runtime_db() as db:
+                await db.execute(
+                    """
+                    UPDATE group_message_send_records
+                    SET status = 'pending', error_message = ?, scheduled_at = datetime('now', ?), updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (error_message[:500], f"+{max(10, delay_seconds)} seconds", record_id),
+                )
+                await db.commit()
+
+        await self._retry_runtime_db(op)
 
     async def _update_latest_record_for_group(self, group_link: str, account_id: int, status: str, error_message: str) -> None:
-        async with aiosqlite.connect(DB_PATH) as db:
-            await db.execute(
-                """
-                UPDATE group_message_send_records
-                SET status = ?, error_message = ?, updated_at = CURRENT_TIMESTAMP
-                WHERE id = (
-                    SELECT id FROM group_message_send_records
-                    WHERE task_id = ? AND group_link = ? AND account_id = ?
-                    ORDER BY id DESC LIMIT 1
+        async def op() -> None:
+            async with _runtime_db() as db:
+                await db.execute(
+                    """
+                    UPDATE group_message_send_records
+                    SET status = ?, error_message = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE id = (
+                        SELECT id FROM group_message_send_records
+                        WHERE task_id = ? AND group_link = ? AND account_id = ?
+                        ORDER BY id DESC LIMIT 1
+                    )
+                    """,
+                    (status, error_message[:500], self.task_id, group_link, account_id),
                 )
-                """,
-                (status, error_message[:500], self.task_id, group_link, account_id),
-            )
-            await db.commit()
+                await db.commit()
+
+        await self._retry_runtime_db(op)
 
     def _parse_groups(self, task: dict) -> list[dict]:
         groups: list[dict] = []
@@ -3539,12 +3614,19 @@ class AssetGroupMessageTaskWorker(GroupMessageTaskWorker):
                 if str(content_config.get("schedule_mode") or "immediate") == "recurring" and not self._within_active_window(content_config):
                     await asyncio.sleep(30)
                     continue
-                if period_index > 0 or not await self._has_snapshot_targets():
-                    refreshed = await refresh_asset_group_message_targets(self.task_id)
-                    groups = await self._snapshot_bindings()
-                    await _sync_runtime_bindings(self.task_id, groups)
-                    await _log_event("info", "asset_group_message_targets_refreshed", f"批量群组信息任务 {self.task_id} 已刷新本周期目标快照", {"task_id": self.task_id, "period_index": period_index, "refresh": refreshed})
-                await self._dispatch_period(task, content_config, asset_config, period_index)
+                try:
+                    if period_index > 0 or not await self._has_snapshot_targets():
+                        refreshed = await self._retry_runtime_db(lambda: refresh_asset_group_message_targets(self.task_id))
+                        groups = await self._snapshot_bindings()
+                        await self._retry_runtime_db(lambda: _sync_runtime_bindings(self.task_id, groups))
+                        await self._log_runtime_event("info", "asset_group_message_targets_refreshed", f"批量群组信息任务 {self.task_id} 已刷新本周期目标快照", {"task_id": self.task_id, "period_index": period_index, "refresh": refreshed})
+                    await self._dispatch_period(task, content_config, asset_config, period_index)
+                except Exception as exc:
+                    if not _is_database_locked_error(exc):
+                        raise
+                    await self._log_runtime_event("warning", "asset_group_message_sqlite_lock_retry", f"批量群组信息任务 {self.task_id} 遇到 SQLite 写入锁，已等待后重试：{exc}", {"task_id": self.task_id, "period_index": period_index, "error": str(exc)})
+                    await asyncio.sleep(2.0)
+                    continue
                 period_index += 1
                 if str(content_config.get("schedule_mode") or "immediate") != "recurring":
                     break
@@ -3559,9 +3641,24 @@ class AssetGroupMessageTaskWorker(GroupMessageTaskWorker):
         except Exception as exc:
             self.status = "exception"
             await _set_task_status_row(self.task_id, "stopped")
-            await _log_event("error", "asset_group_message_task_runtime_error", f"批量群组信息任务 {self.task_id} 运行异常：{exc}", {"task_id": self.task_id, "error": str(exc), "traceback": traceback.format_exc()})
+            await self._log_runtime_event("error", "asset_group_message_task_runtime_error", f"批量群组信息任务 {self.task_id} 运行异常，任务已停止。原因：{exc}", {"task_id": self.task_id, "error": str(exc), "traceback": traceback.format_exc(), "status": "stopped"})
         finally:
             self.manager._workers.pop(self.task_id, None)
+
+    async def _retry_runtime_db(self, operation: Any, *, attempts: int = 6) -> Any:
+        return await _retry_sqlite_locked(operation, attempts=attempts)
+
+    async def _log_runtime_event(self, level: str, event_type: str, message: str, details: dict[str, Any] | None = None) -> None:
+        await self._retry_runtime_db(lambda: _log_event(level, event_type, message, details or {}))
+
+    def _batch_target_stagger_seconds(self, target_index: int) -> float:
+        return min(0.5, max(0, target_index) * 0.05)
+
+    async def _process_target_staggered(self, task: dict, content_config: dict, asset_config: dict, target: dict, period_index: int, target_index: int, account_next_at: dict[int, float], account_success_count: dict[int, int]) -> None:
+        delay_seconds = self._batch_target_stagger_seconds(target_index)
+        if delay_seconds > 0:
+            await asyncio.sleep(delay_seconds)
+        await self._process_target(task, content_config, asset_config, target, period_index, target_index, account_next_at, account_success_count)
 
     async def _dispatch_period(self, task: dict, content_config: dict, asset_config: dict, period_index: int) -> None:
         account_next_at: dict[int, float] = {}
@@ -3582,7 +3679,24 @@ class AssetGroupMessageTaskWorker(GroupMessageTaskWorker):
                     return
                 await asyncio.sleep(min(30, batch_interval))
                 continue
-            await asyncio.gather(*(self._process_target(task, content_config, asset_config, target, period_index, index, account_next_at, account_success_count) for index, target in enumerate(due_targets)), return_exceptions=False)
+            results = await asyncio.gather(
+                *(self._process_target_staggered(task, content_config, asset_config, target, period_index, index, account_next_at, account_success_count) for index, target in enumerate(due_targets)),
+                return_exceptions=True,
+            )
+            for target, result in zip(due_targets, results):
+                if result is None:
+                    continue
+                if isinstance(result, asyncio.CancelledError):
+                    raise result
+                if isinstance(result, Exception):
+                    target_id = int(target.get("id") or 0)
+                    group_link = str(target.get("group_link") or target.get("display_link") or "")
+                    if _is_database_locked_error(result):
+                        await self._log_runtime_event("warning", "asset_group_message_target_sqlite_lock_retry", f"批量群组信息任务 {self.task_id} 目标 {target_id} 遇到 SQLite 写入锁，已保留任务继续运行：{result}", {"task_id": self.task_id, "target_id": target_id, "group_link": group_link, "error": str(result), "period_index": period_index})
+                        await self._set_target_status(target_id, "pending", f"SQLite 写入繁忙，稍后自动重试：{result}")
+                        continue
+                    await self._log_runtime_event("error", "asset_group_message_target_runtime_error", f"批量群组信息任务 {self.task_id} 目标 {target_id} 执行异常，已跳过该目标本轮并继续任务：{result}", {"task_id": self.task_id, "target_id": target_id, "group_link": group_link, "error": str(result), "traceback": "".join(traceback.format_exception(type(result), result, result.__traceback__)), "period_index": period_index})
+                    await self._mark_target_attempt(target_id, "failed", str(result).strip() or type(result).__name__, complete=False)
             await asyncio.sleep(batch_interval)
 
     async def _process_target(self, task: dict, content_config: dict, asset_config: dict, target: dict, period_index: int, message_index: int, account_next_at: dict[int, float], account_success_count: dict[int, int]) -> None:
@@ -3629,6 +3743,7 @@ class AssetGroupMessageTaskWorker(GroupMessageTaskWorker):
                 account_next_at[account_id] = datetime.now(timezone.utc).timestamp() + max(1, int(asset_config.get("account_interval_seconds") or 60))
                 await self._mark_target_success(target_id, account_id, asset_config)
                 return
+            await self._mark_resource_availability_from_record_error(group["group_link"], error_message, account_id)
             await self._mark_target_attempt(target_id, "skipped" if status == "skipped" else "failed", error_message or "发送失败", complete=False)
             action = self._classify_job_result(status, error_message, content_config, account_id)
             if action in {"cooldown_account", "retry_other_account", "block_account_group"}:
@@ -3657,37 +3772,46 @@ class AssetGroupMessageTaskWorker(GroupMessageTaskWorker):
         return groups
 
     async def _has_snapshot_targets(self) -> bool:
-        async with aiosqlite.connect(DB_PATH) as db:
-            cursor = await db.execute("SELECT 1 FROM asset_group_message_targets WHERE task_id = ? LIMIT 1", (self.task_id,))
-            row = await cursor.fetchone()
-            await cursor.close()
-        return bool(row)
+        async def op() -> bool:
+            async with _runtime_db() as db:
+                cursor = await db.execute("SELECT 1 FROM asset_group_message_targets WHERE task_id = ? LIMIT 1", (self.task_id,))
+                row = await cursor.fetchone()
+                await cursor.close()
+            return bool(row)
+
+        return bool(await self._retry_runtime_db(op))
 
     async def _fetch_all_targets(self) -> list[dict]:
-        async with aiosqlite.connect(DB_PATH) as db:
-            db.row_factory = aiosqlite.Row
-            cursor = await db.execute("SELECT * FROM asset_group_message_targets WHERE task_id = ? ORDER BY id ASC", (self.task_id,))
-            rows = await cursor.fetchall()
-            await cursor.close()
-        return [dict(row) for row in rows]
+        async def op() -> list[dict]:
+            async with _runtime_db() as db:
+                db.row_factory = aiosqlite.Row
+                cursor = await db.execute("SELECT * FROM asset_group_message_targets WHERE task_id = ? ORDER BY id ASC", (self.task_id,))
+                rows = await cursor.fetchall()
+                await cursor.close()
+            return [dict(row) for row in rows]
+
+        return await self._retry_runtime_db(op)
 
     async def _fetch_due_targets(self, limit: int) -> list[dict]:
-        async with aiosqlite.connect(DB_PATH) as db:
-            db.row_factory = aiosqlite.Row
-            cursor = await db.execute(
-                """
-                SELECT * FROM asset_group_message_targets
-                WHERE task_id = ?
-                  AND status IN ('pending', 'running')
-                  AND (next_send_at IS NULL OR next_send_at = '' OR next_send_at <= CURRENT_TIMESTAMP)
-                ORDER BY COALESCE(next_send_at, created_at), id ASC
-                LIMIT ?
-                """,
-                (self.task_id, max(1, limit)),
-            )
-            rows = await cursor.fetchall()
-            await cursor.close()
-        return [dict(row) for row in rows]
+        async def op() -> list[dict]:
+            async with _runtime_db() as db:
+                db.row_factory = aiosqlite.Row
+                cursor = await db.execute(
+                    """
+                    SELECT * FROM asset_group_message_targets
+                    WHERE task_id = ?
+                      AND status IN ('pending', 'running')
+                      AND (next_send_at IS NULL OR next_send_at = '' OR next_send_at <= CURRENT_TIMESTAMP)
+                    ORDER BY COALESCE(next_send_at, created_at), id ASC
+                    LIMIT ?
+                    """,
+                    (self.task_id, max(1, limit)),
+                )
+                rows = await cursor.fetchall()
+                await cursor.close()
+            return [dict(row) for row in rows]
+
+        return await self._retry_runtime_db(op)
 
     async def _target_progress(self, asset_config: dict) -> dict:
         targets = await self._fetch_all_targets()
@@ -3713,42 +3837,50 @@ class AssetGroupMessageTaskWorker(GroupMessageTaskWorker):
         return int(target.get("send_count") or 0) >= max(1, int(asset_config.get("per_group_send_limit") or 1))
 
     async def _set_target_status(self, target_id: int, status: str, error_message: str = "") -> None:
-        async with aiosqlite.connect(DB_PATH) as db:
-            await db.execute("UPDATE asset_group_message_targets SET status = ?, error_message = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (status, error_message[:500], target_id))
-            await db.commit()
+        async def op() -> None:
+            async with _runtime_db() as db:
+                await db.execute("UPDATE asset_group_message_targets SET status = ?, error_message = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (status, error_message[:500], target_id))
+                await db.commit()
+
+        await self._retry_runtime_db(op)
 
     async def _mark_target_attempt(self, target_id: int, status: str, error_message: str, *, complete: bool) -> None:
         field = "skipped_count" if status == "skipped" else "failed_count"
         next_status = "completed" if complete else "pending"
-        async with aiosqlite.connect(DB_PATH) as db:
-            await db.execute(f"UPDATE asset_group_message_targets SET {field} = {field} + 1, status = ?, error_message = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (next_status, error_message[:500], target_id))
-            await db.commit()
+        async def op() -> None:
+            async with _runtime_db() as db:
+                await db.execute(f"UPDATE asset_group_message_targets SET {field} = {field} + 1, status = ?, error_message = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (next_status, error_message[:500], target_id))
+                await db.commit()
+
+        await self._retry_runtime_db(op)
 
     async def _mark_target_success(self, target_id: int, account_id: int, asset_config: dict) -> None:
-        complete_after = False
-        async with aiosqlite.connect(DB_PATH) as db:
-            db.row_factory = aiosqlite.Row
-            cursor = await db.execute("SELECT send_count FROM asset_group_message_targets WHERE id = ?", (target_id,))
-            row = await cursor.fetchone()
-            await cursor.close()
-            next_count = int(row["send_count"] if row else 0) + 1
-            complete_after = (not bool(asset_config.get("unlimited_per_group"))) and next_count >= max(1, int(asset_config.get("per_group_send_limit") or 1))
-            await db.execute(
-                """
-                UPDATE asset_group_message_targets
-                SET send_count = send_count + 1,
-                    primary_account_id = ?,
-                    current_account_id = ?,
-                    status = ?,
-                    last_sent_at = CURRENT_TIMESTAMP,
-                    next_send_at = CASE WHEN ? THEN NULL ELSE datetime('now', ?) END,
-                    error_message = '',
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE id = ?
-                """,
-                (account_id, account_id, "completed" if complete_after else "pending", 1 if complete_after else 0, f"+{max(1, int(asset_config.get('repeat_interval_seconds') or 3600))} seconds", target_id),
-            )
-            await db.commit()
+        async def op() -> None:
+            async with _runtime_db() as db:
+                db.row_factory = aiosqlite.Row
+                cursor = await db.execute("SELECT send_count FROM asset_group_message_targets WHERE id = ?", (target_id,))
+                row = await cursor.fetchone()
+                await cursor.close()
+                next_count = int(row["send_count"] if row else 0) + 1
+                complete_after = (not bool(asset_config.get("unlimited_per_group"))) and next_count >= max(1, int(asset_config.get("per_group_send_limit") or 1))
+                await db.execute(
+                    """
+                    UPDATE asset_group_message_targets
+                    SET send_count = send_count + 1,
+                        primary_account_id = ?,
+                        current_account_id = ?,
+                        status = ?,
+                        last_sent_at = CURRENT_TIMESTAMP,
+                        next_send_at = CASE WHEN ? THEN NULL ELSE datetime('now', ?) END,
+                        error_message = '',
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (account_id, account_id, "completed" if complete_after else "pending", 1 if complete_after else 0, f"+{max(1, int(asset_config.get('repeat_interval_seconds') or 3600))} seconds", target_id),
+                )
+                await db.commit()
+
+        await self._retry_runtime_db(op)
 
     def _json_ids(self, value: object) -> list[int]:
         if isinstance(value, list):
