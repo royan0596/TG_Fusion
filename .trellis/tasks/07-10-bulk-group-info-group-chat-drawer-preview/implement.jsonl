@@ -1,0 +1,6 @@
+{"file":".trellis/spec/frontend/component-guidelines.md","reason":"Implement the drawer and target-row affordance using existing Fluent UI component patterns, status localization, and dialog/drawer constraints."}
+{"file":".trellis/spec/frontend/quality-guidelines.md","reason":"Ensure API errors and backend messages are normalized before showing them in drawer state or feedback."}
+{"file":".trellis/spec/frontend/type-safety.md","reason":"Add typed frontend API request/response and message preview state without unsafe any usage."}
+{"file":".trellis/spec/backend/group-permission-availability.md","reason":"Live preview must not persist account-level read/access failures as global tg_resources availability changes."}
+{"file":".trellis/spec/backend/database-query-contracts.md","reason":"Avoid overloading existing conversation tables or cross-table query patterns while adding a lightweight preview endpoint."}
+{"file":".trellis/tasks/07-10-bulk-group-info-group-chat-drawer-preview/research/codebase-findings.md","reason":"Use the researched frontend target list, existing drawer pattern, and backend Telegram iter_messages constraints for implementation."}

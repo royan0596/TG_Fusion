@@ -78,6 +78,7 @@ from app.db import update_asset_group_message_task
 from app.db import fetch_asset_group_message_task_detail
 from app.db import fetch_asset_group_message_progress
 from app.db import preview_asset_group_message_targets
+from app.db import connect_account
 from app.db import delete_account
 from app.db import delete_account_group
 from app.db import delete_api_profile
@@ -312,6 +313,8 @@ async def _join_telegram_url(client: Any, url: str) -> tuple[bool, str]:
 
 
 def _serialize_bot_message_controls(message: Any) -> list[dict[str, Any]]:
+    from telethon.tl.types import KeyboardButtonUrlAuth
+
     controls: list[dict[str, Any]] = []
     markup = getattr(message, "reply_markup", None)
     for row in getattr(markup, "rows", None) or []:
@@ -319,8 +322,16 @@ def _serialize_bot_message_controls(message: Any) -> list[dict[str, Any]]:
             data, encoding = _encode_bot_button_data(getattr(button, "data", b""))
             text = str(getattr(button, "text", "") or "")
             url = str(getattr(button, "url", "") or "")
+
             if data:
                 controls.append({"index": len(controls), "text": text, "type": "callback", "action_hint": "bot_callback", "data": data, "data_encoding": encoding})
+            elif isinstance(button, KeyboardButtonUrlAuth):
+                # Browser OAuth verification button
+                button_id = getattr(button, "button_id", None)
+                control_dict = {"index": len(controls), "text": text, "type": "url_auth", "action_hint": "url_auth", "url": url}
+                if button_id is not None:
+                    control_dict["button_id"] = button_id
+                controls.append(control_dict)
             elif url:
                 controls.append({"index": len(controls), "text": text, "type": "url", "action_hint": "unsupported_bot_url", "url": url})
             else:
@@ -1840,8 +1851,177 @@ class GroupProfileAnalyzePayload(BaseModel):
     account_id: int
 
 
+class GroupChatPreviewPayload(BaseModel):
+    group_link: str
+    candidate_account_ids: list[int] | None = None
+    limit: int = 30
+
+
 class GroupProfileClearPayload(BaseModel):
     group_links: list[str]
+
+
+def _compact_sender_name(sender: Any) -> str:
+    if not sender:
+        return ""
+    title = getattr(sender, "title", None)
+    if title:
+        return str(title)
+    first_name = str(getattr(sender, "first_name", "") or "").strip()
+    last_name = str(getattr(sender, "last_name", "") or "").strip()
+    full_name = " ".join(part for part in (first_name, last_name) if part).strip()
+    if full_name:
+        return full_name
+    username = str(getattr(sender, "username", "") or "").strip()
+    return f"@{username}" if username else ""
+
+
+def _compact_preview_text(value: Any, max_length: int = 4000) -> str:
+    text = str(value or "").strip()
+    if len(text) <= max_length:
+        return text
+    return f"{text[:max_length]}..."
+
+
+def _serialize_group_chat_message(message: Any) -> dict[str, Any]:
+    sender = getattr(message, "sender", None)
+    sender_id = getattr(message, "sender_id", None)
+    date_value = getattr(message, "date", None)
+    if isinstance(date_value, datetime):
+        date_text = date_value.isoformat()
+    else:
+        date_text = str(date_value or "")
+    return {
+        "id": getattr(message, "id", None),
+        "text": _compact_preview_text(getattr(message, "text", None) or getattr(message, "message", None) or ""),
+        "sender_id": str(sender_id) if sender_id is not None else None,
+        "sender_name": _compact_preview_text(_compact_sender_name(sender), 120),
+        "date": date_text,
+        "outgoing": bool(getattr(message, "out", False)),
+        "has_media": bool(getattr(message, "media", None)),
+    }
+
+
+def _group_chat_preview_stage(key: str, status: str, message: str, account_id: int | None = None) -> dict[str, Any]:
+    stage: dict[str, Any] = {"key": key, "status": status, "message": message}
+    if account_id is not None:
+        stage["account_id"] = account_id
+    return stage
+
+
+def _client_connected(client: Any) -> bool:
+    if client is None:
+        return False
+    is_connected = getattr(client, "is_connected", None)
+    if not callable(is_connected):
+        return True
+    try:
+        return bool(is_connected())
+    except Exception:
+        return False
+
+
+@router.post("/tasks/asset-group-message/group-chat-preview")
+async def preview_asset_group_message_group_chat(payload: GroupChatPreviewPayload) -> dict:
+    """Read-only live preview of recent group messages for the asset group message dialog."""
+    from app.db import TELEGRAM_CLIENTS
+
+    group_link = payload.group_link.strip()
+    if not group_link:
+        return {
+            "ok": False,
+            "items": [],
+            "total": 0,
+            "stage": "failed",
+            "stages": [_group_chat_preview_stage("read", "failed", "群链接不能为空")],
+            "message": "群链接不能为空",
+        }
+
+    limit = max(1, min(int(payload.limit or 30), 50))
+    candidate_ids = []
+    for raw_id in payload.candidate_account_ids or []:
+        try:
+            account_id = int(raw_id)
+        except (TypeError, ValueError):
+            continue
+        if account_id > 0 and account_id not in candidate_ids:
+            candidate_ids.append(account_id)
+        if len(candidate_ids) >= 50:
+            break
+    if not candidate_ids:
+        candidate_ids = [int(account_id) for account_id in TELEGRAM_CLIENTS.keys()]
+
+    if not candidate_ids:
+        return {
+            "ok": False,
+            "items": [],
+            "total": 0,
+            "stage": "failed",
+            "stages": [_group_chat_preview_stage("connect", "failed", "没有可用于预览的候选账号")],
+            "message": "没有可用于预览的候选账号",
+        }
+
+    errors: list[str] = []
+    last_stages: list[dict[str, Any]] = []
+    for account_id in candidate_ids:
+        stages: list[dict[str, Any]] = []
+        client = TELEGRAM_CLIENTS.get(account_id)
+        if _client_connected(client):
+            stages.append(_group_chat_preview_stage("connect", "skipped", f"账号 {account_id} 已在线，直接读取群聊", account_id))
+        else:
+            stages.append(_group_chat_preview_stage("connect", "active", f"账号 {account_id} 未在线，正在自动连接", account_id))
+            connect_result = await connect_account(account_id)
+            if not connect_result.get("ok"):
+                connect_message = str(connect_result.get("message") or "账号连接失败")
+                stages[-1] = _group_chat_preview_stage("connect", "failed", f"账号 {account_id} 自动连接失败：{connect_message}", account_id)
+                errors.append(f"账号 {account_id} 自动连接失败: {connect_message}")
+                last_stages = stages
+                continue
+            stages[-1] = _group_chat_preview_stage("connect", "done", f"账号 {account_id} 已连接，准备读取群聊", account_id)
+            client = TELEGRAM_CLIENTS.get(account_id)
+
+        if not _client_connected(client):
+            stages.append(_group_chat_preview_stage("read", "failed", f"账号 {account_id} 连接后客户端不可用", account_id))
+            errors.append(f"账号 {account_id} 连接后客户端不可用")
+            last_stages = stages
+            continue
+
+        try:
+            stages.append(_group_chat_preview_stage("read", "active", f"账号 {account_id} 正在读取最近群聊消息", account_id))
+            entity = await client.get_entity(group_link)
+            group_name = str(getattr(entity, "title", "") or "")
+            messages: list[dict[str, Any]] = []
+            async for message in client.iter_messages(entity, limit=limit):
+                item = _serialize_group_chat_message(message)
+                if item["text"] or item["has_media"]:
+                    messages.append(item)
+            stages[-1] = _group_chat_preview_stage("read", "done", f"读取完成，共 {len(messages)} 条可显示消息", account_id)
+            stages.append(_group_chat_preview_stage("success", "done", "群聊预览已更新", account_id))
+            return {
+                "ok": True,
+                "items": messages,
+                "total": len(messages),
+                "account_id": account_id,
+                "account_label": str(account_id),
+                "group_name": group_name,
+                "stage": "success",
+                "stages": stages,
+                "message": "" if messages else "最近没有可显示的消息",
+            }
+        except Exception as exc:
+            stages[-1] = _group_chat_preview_stage("read", "failed", f"账号 {account_id} 读取失败：{str(exc)}", account_id)
+            errors.append(f"账号 {account_id}: {str(exc)}")
+            last_stages = stages
+
+    message = "；".join(errors[:3]) if errors else "候选账号无法读取该群消息"
+    return {
+        "ok": False,
+        "items": [],
+        "total": 0,
+        "stage": "failed",
+        "stages": last_stages or [_group_chat_preview_stage("read", "failed", message or "候选账号无法读取该群消息")],
+        "message": message or "候选账号无法读取该群消息",
+    }
 
 
 @router.post("/tg-resources/analyze-profile")

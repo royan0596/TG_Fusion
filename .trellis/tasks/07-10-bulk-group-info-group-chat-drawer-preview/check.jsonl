@@ -1,0 +1,6 @@
+{"file":".trellis/spec/frontend/component-guidelines.md","reason":"Check that the drawer implementation follows Fluent UI patterns, target-row interaction remains accessible, and backend enum/status text is not leaked raw."}
+{"file":".trellis/spec/frontend/quality-guidelines.md","reason":"Check drawer loading/error/empty feedback uses readable normalized strings instead of raw objects."}
+{"file":".trellis/spec/frontend/type-safety.md","reason":"Check new frontend preview types and response handling are typed and bounded."}
+{"file":".trellis/spec/backend/group-permission-availability.md","reason":"Check live preview does not write account-specific failures into global resource availability."}
+{"file":".trellis/spec/backend/database-query-contracts.md","reason":"Check the backend endpoint does not misuse conversation tables or introduce unsafe ambiguous query patterns."}
+{"file":".trellis/tasks/07-10-bulk-group-info-group-chat-drawer-preview/research/codebase-findings.md","reason":"Check implementation aligns with researched files and keeps MVP raw-message-only with no AI or persistence scope creep."}

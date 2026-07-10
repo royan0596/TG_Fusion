@@ -8,15 +8,21 @@ import {
   DialogContent,
   DialogSurface,
   DialogTitle,
+  DrawerBody,
+  DrawerFooter,
+  DrawerHeader,
+  DrawerHeaderTitle,
   Dropdown,
   Input,
   Option,
+  OverlayDrawer,
   Select,
   Tab,
   TabList,
   Textarea,
 } from "@fluentui/react-components";
 import { Toolbar, ToolbarButton } from "@fluentui/react-toolbar";
+import { ArrowSyncRegular } from "@fluentui/react-icons";
 import { useI18n } from "./i18n";
 import { localizeGroupMessageRecordReason, type GroupMessageRecord } from "./group-message-task-dialog";
 
@@ -40,6 +46,31 @@ type Attachment = { kind: AttachmentKind; name: string; url?: string };
 type Translate = (key: string, params?: Record<string, string | number>) => string;
 type AssetDialogTab = "config" | "records";
 type AssetRecordFilter = "all" | "success" | "failed" | "skipped" | "pending";
+type ChatPreviewMessage = {
+  id?: number | string | null;
+  text: string;
+  sender_name?: string;
+  sender_id?: string | number | null;
+  date?: string;
+  outgoing?: boolean;
+  has_media?: boolean;
+};
+type ChatPreviewResult = {
+  items: ChatPreviewMessage[];
+  total: number;
+  account_id?: number | null;
+  account_label?: string;
+  group_name?: string;
+  message?: string;
+  stage?: string;
+  stages?: ChatPreviewStage[];
+};
+type ChatPreviewStage = {
+  key: string;
+  status: "active" | "done" | "failed" | "skipped" | string;
+  message: string;
+  account_id?: number | null;
+};
 
 const TARGET_PAGE_SIZE = 25;
 const RECORD_PAGE_SIZE = 8;
@@ -104,6 +135,7 @@ type Props = {
   onSetStatus?: (taskId: number, status: "running" | "stopped") => Promise<void>;
   onPreviewAi?: (prompt: string, sampleGroups: Array<{ group_name: string; group_link: string }>) => Promise<string[]>;
   onTabChange?: (tab: AssetDialogTab) => void;
+  onRefreshRecords?: () => Promise<void>;
 };
 
 const DEFAULT_PAYLOAD: AssetGroupMessageTaskPayload = {
@@ -250,6 +282,17 @@ function hasChatId(value: PreviewTarget["tg_chat_id"]): boolean {
   return value !== undefined && value !== null && String(value).trim() !== "";
 }
 
+function formatChatPreviewTime(value: string | undefined): string {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString("zh-CN", { hour12: false });
+}
+
+function isInteractivePreviewTarget(value: EventTarget | null): boolean {
+  return value instanceof HTMLElement && Boolean(value.closest("button,input,select,textarea,a,[role='button'],[role='checkbox']"));
+}
+
 function SectionHeader({ title, actions }: { title: string; actions?: ReactNode }) {
   return (
     <div className="asset-gmt-section-head">
@@ -271,7 +314,7 @@ function Field({ label, hint, full, children }: { label: string; hint?: string; 
 
 
 
-export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, knowledgeBases, editingTask, records = [], saving, starting, statusChanging, activeTab: externalActiveTab, onClose, onSave, onSetStatus, onPreviewAi, onTabChange }: Props) {
+export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, knowledgeBases, editingTask, records = [], saving, starting, statusChanging, activeTab: externalActiveTab, onClose, onSave, onSetStatus, onPreviewAi, onTabChange, onRefreshRecords }: Props) {
   const { language, t } = useI18n();
   const [draft, setDraft] = useState<AssetGroupMessageTaskPayload>(DEFAULT_PAYLOAD);
   const [templatesText, setTemplatesText] = useState(DEFAULT_PAYLOAD.group_message_config.templates.join("\n"));
@@ -292,9 +335,17 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
   const [recordPage, setRecordPage] = useState(1);
   const [feedback, setFeedback] = useState("");
   const [copyNotice, setCopyNotice] = useState<{ text: string; tone: "success" | "error" } | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [chatDrawerOpen, setChatDrawerOpen] = useState(false);
+  const [chatTarget, setChatTarget] = useState<PreviewTarget | null>(null);
+  const [chatPreview, setChatPreview] = useState<ChatPreviewResult | null>(null);
+  const [chatPreviewLoading, setChatPreviewLoading] = useState(false);
+  const [chatPreviewError, setChatPreviewError] = useState("");
+  const [chatPreviewStages, setChatPreviewStages] = useState<ChatPreviewStage[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const targetSelectAllRef = useRef<HTMLInputElement | null>(null);
   const copyNoticeTimerRef = useRef<number | null>(null);
+  const chatPreviewRequestRef = useRef(0);
 
   useEffect(() => {
     if (!open) return;
@@ -334,6 +385,12 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     setRecordPage(1);
     setFeedback("");
     setCopyNotice(null);
+    chatPreviewRequestRef.current += 1;
+    setChatDrawerOpen(false);
+    setChatTarget(null);
+    setChatPreview(null);
+    setChatPreviewError("");
+    setChatPreviewStages([]);
   }, [open, editingTask]);
 
   useEffect(() => () => {
@@ -568,6 +625,87 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     setRecordPage(1);
   }, [recordFilter, records.length]);
 
+  async function handleRefreshRecords() {
+    if (!onRefreshRecords) return;
+    setRefreshing(true);
+    try {
+      await onRefreshRecords();
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
+  async function loadChatPreview(target: PreviewTarget) {
+    const requestId = chatPreviewRequestRef.current + 1;
+    chatPreviewRequestRef.current = requestId;
+    const isCurrentRequest = () => chatPreviewRequestRef.current === requestId;
+    const firstCandidateId = (target.candidate_account_ids || [])[0];
+    setChatPreviewLoading(true);
+    setChatPreviewError("");
+    setChatPreviewStages([
+      {
+        key: "connect",
+        status: "active",
+        account_id: firstCandidateId ?? null,
+        message: firstCandidateId ? `正在检查账号 ${firstCandidateId} 连接状态，未在线将自动连接…` : "正在查找可用于预览的候选账号…",
+      },
+      { key: "read", status: "skipped", message: "连接就绪后读取最近群聊消息" },
+    ]);
+    try {
+      const response = await fetch(`${apiBase}/api/tasks/asset-group-message/group-chat-preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          group_link: target.group_link,
+          candidate_account_ids: target.candidate_account_ids || [],
+          limit: 30,
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!isCurrentRequest()) return;
+      const stages = Array.isArray(data.stages) ? data.stages : [];
+      if (stages.length > 0) setChatPreviewStages(stages);
+      if (!response.ok || !data?.ok) throw new Error(feedbackText(data?.message, "加载群聊天预览失败"));
+      setChatPreview({
+        items: Array.isArray(data.items) ? data.items : [],
+        total: Number(data.total) || 0,
+        account_id: data.account_id ?? null,
+        account_label: typeof data.account_label === "string" ? data.account_label : "",
+        group_name: typeof data.group_name === "string" ? data.group_name : "",
+        message: typeof data.message === "string" ? data.message : "",
+        stage: typeof data.stage === "string" ? data.stage : "success",
+        stages,
+      });
+      setChatPreviewStages(stages.length > 0 ? stages : [{ key: "success", status: "done", message: "群聊预览已更新" }]);
+    } catch (exc) {
+      if (!isCurrentRequest()) return;
+      setChatPreview(null);
+      setChatPreviewError(feedbackText(exc instanceof Error ? exc.message : exc, "加载群聊天预览失败"));
+      setChatPreviewStages((current) => {
+        const next = current.length > 0 ? [...current] : [];
+        const failedMessage = feedbackText(exc instanceof Error ? exc.message : exc, "加载群聊天预览失败");
+        if (next.length === 0) return [{ key: "failed", status: "failed", message: failedMessage }];
+        return next.map((stage, index) => index === next.length - 1 ? { ...stage, status: "failed", message: failedMessage } : stage);
+      });
+    } finally {
+      if (isCurrentRequest()) setChatPreviewLoading(false);
+    }
+  }
+
+  function closeChatPreview() {
+    chatPreviewRequestRef.current += 1;
+    setChatDrawerOpen(false);
+  }
+
+  function openChatPreview(target: PreviewTarget) {
+    setChatTarget(target);
+    setChatPreview(null);
+    setChatPreviewError("");
+    setChatPreviewStages([]);
+    setChatDrawerOpen(true);
+    void loadChatPreview(target);
+  }
+
   async function previewTargets() {
     setPreviewLoading(true);
     setFeedback("");
@@ -685,12 +823,28 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
                     <span>候选账号</span>
                     <span>状态</span>
                     <span>聊天 ID</span>
+                    <span>预览</span>
                   </div>
                   {paginatedTargets.map((item, index) => (
-                    <label key={item.group_link} className="asset-gmt-target-item" role="row">
+                    <div
+                      key={item.group_link}
+                      className="asset-gmt-target-item"
+                      role="row"
+                      tabIndex={0}
+                      title="点击查看最近群聊内容"
+                      onClick={() => openChatPreview(item)}
+                      onKeyDown={(event: KeyboardEvent<HTMLDivElement>) => {
+                        if (isInteractivePreviewTarget(event.target)) return;
+                        if (event.key === "Enter" || event.key === " ") {
+                          event.preventDefault();
+                          openChatPreview(item);
+                        }
+                      }}
+                    >
                       <Checkbox
                         aria-label={`选择目标群 ${item.group_name || item.display_link || item.group_link}`}
                         checked={selectedTargetLinks.has(item.group_link)}
+                        onClick={(event) => event.stopPropagation()}
                         onChange={(_, data) => {
                           setSelectedTargetLinks((current) => {
                             const next = new Set(current);
@@ -707,7 +861,8 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
                       <span>{(item.candidate_account_ids || []).length}</span>
                       <span className={`asset-gmt-target-status ${statusClassName(item.availability)}`}>{translateTargetAvailability(item.availability, t)}</span>
                       <span className="asset-gmt-target-chat-id" title={hasChatId(item.tg_chat_id) ? String(item.tg_chat_id) : ""}>{hasChatId(item.tg_chat_id) ? String(item.tg_chat_id) : "-"}</span>
-                    </label>
+                      <Button size="small" onClick={(event) => { event.stopPropagation(); openChatPreview(item); }}>查看</Button>
+                    </div>
                   ))}
                 </div>
                 <div className="asset-gmt-pagination">
@@ -921,18 +1076,28 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
                       <h3>发送记录</h3>
                       <p>查看当前批量群组信息任务的目标进度、实际发送执行和失败原因。</p>
                     </div>
-                    <Select
-                      aria-label="发送记录状态筛选"
-                      className="asset-gmt-record-filter"
-                      value={recordFilter}
-                      onChange={(_, data) => setRecordFilter(data.value as AssetRecordFilter)}
-                    >
-                      <option value="all">全部</option>
-                      <option value="success">成功</option>
-                      <option value="failed">失败</option>
-                      <option value="skipped">跳过</option>
-                      <option value="pending">待发送/发送中</option>
-                    </Select>
+                    <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                      <Button
+                        appearance="subtle"
+                        icon={<ArrowSyncRegular />}
+                        disabled={refreshing || !onRefreshRecords}
+                        onClick={() => void handleRefreshRecords()}
+                        aria-label="刷新执行记录"
+                        title="刷新执行记录"
+                      />
+                      <Select
+                        aria-label="发送记录状态筛选"
+                        className="asset-gmt-record-filter"
+                        value={recordFilter}
+                        onChange={(_, data) => setRecordFilter(data.value as AssetRecordFilter)}
+                      >
+                        <option value="all">全部</option>
+                        <option value="success">成功</option>
+                        <option value="failed">失败</option>
+                        <option value="skipped">跳过</option>
+                        <option value="pending">待发送/发送中</option>
+                      </Select>
+                    </div>
                   </div>
                   <div className="asset-gmt-record-progress">
                     <div className="asset-gmt-record-progress-top">
@@ -1063,6 +1228,58 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
           </DialogSurface>
         </Dialog>
       )}
+      <OverlayDrawer
+        open={chatDrawerOpen}
+        onOpenChange={(_, data) => !data.open && closeChatPreview()}
+        position="end"
+        size="medium"
+      >
+        <DrawerHeader className="asset-gmt-chat-drawer-head">
+          <DrawerHeaderTitle action={<Button appearance="subtle" onClick={closeChatPreview}>关闭</Button>}>
+            群聊预览
+          </DrawerHeaderTitle>
+          <div className="asset-gmt-chat-drawer-meta">
+            <strong title={chatTarget?.group_name || chatTarget?.display_link || chatTarget?.group_link}>{chatTarget?.group_name || chatTarget?.display_link || chatTarget?.group_link || "未选择群组"}</strong>
+            <span title={chatTarget?.display_link || chatTarget?.group_link}>{chatTarget?.display_link || chatTarget?.group_link || "-"}</span>
+            <small>候选账号 {(chatTarget?.candidate_account_ids || []).length} 个{chatPreview?.account_id ? ` · 使用账号 ${chatPreview.account_label || chatPreview.account_id}` : ""}</small>
+          </div>
+        </DrawerHeader>
+        <DrawerBody className="asset-gmt-chat-drawer-body">
+          {chatPreviewStages.length > 0 && (
+            <div className="asset-gmt-chat-stage-list" aria-label="群聊预览加载阶段">
+              {chatPreviewStages.map((stage, index) => (
+                <div key={`${stage.key}-${stage.account_id ?? "account"}-${index}`} className={`asset-gmt-chat-stage asset-gmt-chat-stage-${stage.status || "active"}`}>
+                  <span>{stage.status === "done" ? "完成" : stage.status === "failed" ? "失败" : stage.status === "skipped" ? "等待" : "进行中"}</span>
+                  <p>{stage.message}</p>
+                </div>
+              ))}
+            </div>
+          )}
+          {chatPreviewLoading && <div className="asset-gmt-chat-state">正在处理预览请求，请稍候…</div>}
+          {!chatPreviewLoading && chatPreviewError && <div className="asset-gmt-chat-state asset-gmt-chat-state-error">{chatPreviewError}</div>}
+          {!chatPreviewLoading && !chatPreviewError && chatPreview && chatPreview.items.length === 0 && (
+            <div className="asset-gmt-chat-state">最近没有可显示的文本消息，或当前候选账号无法读取消息。</div>
+          )}
+          {!chatPreviewLoading && !chatPreviewError && chatPreview && chatPreview.items.length > 0 && (
+            <div className="asset-gmt-chat-message-list" aria-label="最近群聊消息列表">
+              {chatPreview.items.map((message, index) => (
+                <article key={`${String(message.id ?? "message")}-${index}`} className="asset-gmt-chat-message">
+                  <header>
+                    <strong title={message.sender_name || String(message.sender_id || "")}>{message.sender_name || message.sender_id || "未知成员"}</strong>
+                    <span>{formatChatPreviewTime(message.date)}</span>
+                  </header>
+                  <p>{message.text || (message.has_media ? "[媒体消息]" : "[空消息]")}</p>
+                  {(message.outgoing || message.has_media) && <footer>{message.outgoing ? "本账号发出" : ""}{message.outgoing && message.has_media ? " · " : ""}{message.has_media ? "包含媒体" : ""}</footer>}
+                </article>
+              ))}
+            </div>
+          )}
+        </DrawerBody>
+        <DrawerFooter className="asset-gmt-chat-drawer-footer">
+          <Button disabled={!chatTarget || chatPreviewLoading} onClick={() => chatTarget && void loadChatPreview(chatTarget)}>{chatPreviewLoading ? "刷新中..." : "刷新"}</Button>
+          <Button onClick={closeChatPreview}>关闭</Button>
+        </DrawerFooter>
+      </OverlayDrawer>
     </>
   );
 }

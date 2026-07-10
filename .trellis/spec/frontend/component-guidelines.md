@@ -180,6 +180,29 @@ function statusLabel(value: string | undefined, t: Translate): string {
 
 原因：Fluent Drawer 自带可访问性、焦点管理、遮罩和关闭语义；手写侧滑层容易遗漏键盘/焦点行为，也会造成每个任务弹窗维护一套不一致的抽屉样式。
 
+### Convention: 异步预览抽屉必须展示阶段状态并防旧响应覆盖
+
+任务弹窗内的预览抽屉如果会触发后端连接账号、读取 Telegram、刷新列表等长耗时请求，必须在抽屉内部展示阶段状态，而不是只显示一个泛化 loading。阶段文案应来自后端结构化 `stages` 或前端乐观阶段，并在请求完成后用后端确认结果替换。
+
+```tsx
+const requestId = previewRequestRef.current + 1;
+previewRequestRef.current = requestId;
+const isCurrentRequest = () => previewRequestRef.current === requestId;
+
+setPreviewStages([
+  { key: "connect", status: "active", message: "正在检查候选账号连接状态" },
+  { key: "read", status: "skipped", message: "等待账号连接后读取群聊" },
+]);
+
+const data = await response.json().catch(() => ({}));
+if (!isCurrentRequest()) return;
+setPreviewStages(Array.isArray(data.stages) ? data.stages : []);
+```
+
+关闭抽屉、切换目标或重新刷新时，必须让旧请求失效，避免较慢的旧响应覆盖当前抽屉状态。预览按钮、行点击和 checkbox 同处一行时，按钮和 checkbox 必须 `stopPropagation()`；行级键盘快捷键必须忽略来自按钮、输入框、复选框等 interactive descendants 的事件。
+
+原因：账号自动连接和 Telegram 读取通常不是流式响应，用户需要知道当前是在连接账号还是读取消息；同时抽屉目标切换很快时，旧响应覆盖新目标会显示错误群的消息。
+
 ### 任务弹窗表单必须使用分区网格
 
 复杂任务弹窗不要把 `<label>`、输入框、按钮直接顺序堆在一个流式容器里。凡是包含 8 个以上字段或跨多个业务概念的任务配置弹窗，必须使用分区卡片和响应式表单网格：标题/说明、字段标签、控件、帮助文本要有固定结构；桌面端优先 2 列或 3 列，窄屏收敛到 1 列。
@@ -249,6 +272,54 @@ const payloadConfig = {
 编辑旧任务时，如果旧配置中存在 `unlimited_per_group: true`，前端应把对应次数字段显示为 `0`，避免用户看到一个已隐藏的旧开关状态。
 
 原因：同一个含义同时由数值字段和复选框表达，会让布局变高、状态组合变复杂，还容易出现 `per_group_send_limit` 与 `unlimited_per_group` 不一致。使用 `0=不限` 是批量配置里更紧凑且可测试的约定。
+
+### Convention: 任务进度与尝试记录分开展示
+
+批量任务如果同时存在“目标进度”和“执行/尝试记录”，主进度条必须使用任务目标口径，不能直接用记录表行数作为分母。记录表只表示实际尝试历史，适合排查失败原因，不等于计划工作量。
+
+```tsx
+const goalTotal = config.end_condition === "success_total"
+  ? Math.max(1, config.total_success_target)
+  : Math.max(1, targetProgress.totalTargets);
+const goalDone = config.end_condition === "success_total"
+  ? targetProgress.success
+  : targetProgress.completedTargets;
+
+<strong>{Math.round((goalDone / goalTotal) * 100)}%</strong>
+<span>成功发送 {goalDone} / {goalTotal}</span>
+<small>目标群 {targetProgress.totalTargets} 个 · 尝试记录 {records.length} 条</small>
+```
+
+Good：资产群发任务配置 `total_success_target=10000`，只有 19 条发送尝试时，主进度显示 `成功发送 0 / 10000`，辅助信息显示 `尝试记录 19 条`。
+
+Bad：用 `records.length` 同时作为 Tab 计数、进度条分母和“总计”，导致 19 条失败/跳过记录显示为 `100%`。
+
+测试要求：修改任务记录页时，应覆盖至少一个“目标总量大于尝试记录数”的场景，断言 UI 或计算逻辑不会显示 `attempts / attempts` 作为主目标进度。
+
+### Convention: Telegram 记录复制优先使用浏览器可打开链接
+
+任务记录、资源表格或审计列表里提供“点击复制 Telegram 群/消息”的交互时，复制值应优先是浏览器可打开的 `https://t.me/...` 链接。不要复制内部 `tg://...` 作为首选值，也不要根据私密群、数字 chat id 或不可解析值伪造公开链接。
+
+```tsx
+function publicTelegramUsername(value: string | undefined) {
+  const link = String(value || "").trim();
+  const usernameMatch = link.match(/^@?([A-Za-z0-9_]{5,32})$/);
+  if (usernameMatch) return usernameMatch[1];
+  const urlMatch = link.match(/^(?:https?:\/\/)?(?:www\.)?(?:t\.me|telegram\.me)\/([A-Za-z0-9_]{5,32})(?:[/?#].*)?$/i);
+  return urlMatch ? urlMatch[1] : null;
+}
+
+const groupCopyText = publicTelegramUsername(record.group_link)
+  ? `https://t.me/${publicTelegramUsername(record.group_link)}`
+  : record.group_link || record.group_name || "";
+const messageCopyText = publicTelegramUsername(record.group_link) && record.tg_message_id
+  ? `https://t.me/${publicTelegramUsername(record.group_link)}/${encodeURIComponent(record.tg_message_id)}`
+  : record.tg_message_id || "";
+```
+
+失败/跳过记录的“消息/原因”列应复制原始完整错误文本（例如 `record.reason || record.error_message`），展示层可以本地化或截断，但复制值必须保留排查所需的原始内容。
+
+复制成功/失败反馈应使用轻量、自动消失的非阻塞提示；不要把 copy 成功写进持久表单错误区域，避免用户误以为任务配置有错误。
 
 ---
 

@@ -1,0 +1,132 @@
+# 批量群组信息预览接口
+
+> 记录批量群组信息任务中目标群聊天预览的 API、自动连接和只读边界。
+
+---
+
+## Scenario: 目标群聊天预览抽屉
+
+### 1. Scope / Trigger
+
+
+触发条件：批量群组信息任务前端需要在目标群列表中打开群聊天预览抽屉，并通过后端实时读取 Telegram 最近消息。
+
+该接口跨越前端抽屉、后端 API、账号连接和 Telethon 读取。它必须保持只读预览语义，避免把账号级读取失败误写成全局群资源状态。
+
+### 2. Signatures
+
+API 入口：
+
+```http
+POST /api/tasks/asset-group-message/group-chat-preview
+```
+
+请求体：
+
+```json
+{
+  "group_link": "https://t.me/example_group",
+  "candidate_account_ids": [101, 102],
+  "limit": 30
+}
+```
+
+响应体：
+
+```json
+{
+  "ok": true,
+  "items": [
+    {
+      "id": "12345",
+      "text": "最近群消息文本",
+      "sender": "Alice",
+      "date": "2026-07-10T12:34:56+00:00",
+      "outgoing": false,
+      "has_media": false
+    }
+  ],
+  "total": 1,
+  "message": "群聊预览已更新",
+  "account_id": 101,
+  "account_label": "101",
+  "group_name": "Example Group",
+  "stage": "success",
+  "stages": [
+    { "key": "connect", "status": "done", "message": "账号 101 已连接，准备读取群聊", "account_id": 101 },
+    { "key": "read", "status": "done", "message": "读取完成，共 1 条可显示消息", "account_id": 101 },
+    { "key": "success", "status": "done", "message": "群聊预览已更新", "account_id": 101 }
+  ]
+}
+```
+
+### 3. Contracts
+
+* `group_link` 必填，空值返回 `ok=false`，并且也必须返回 `stage` / `stages`，保证前端抽屉阶段 UI 契约一致。
+* `candidate_account_ids` 是预览账号候选池，后端按顺序尝试，最多扫描 50 个账号。
+* `limit` 必须有上限，当前最多读取 50 条消息。
+* 如果候选账号已有可用 Telegram client，直接读取，不应重复连接。
+* 如果候选账号未连接，必须复用已有 `connect_account(account_id)`，不要创建平行账号连接机制。
+* 自动连接成功后必须重新从 `TELEGRAM_CLIENTS` 获取 client，再读取群消息。
+* 响应必须包含结构化阶段：`stage` 和 `stages[]`。阶段状态只使用 `active`、`done`、`failed`、`skipped` 等 UI 可映射值。
+* 消息 payload 必须保持紧凑，不下载媒体；文本和 sender 名称必须截断到安全长度。
+* 预览是只读操作：不得写 `tg_resources.availability`，不得写 `conversation_messages`，不得触发 AI 摘要、发送消息或单群策略持久化。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 行为 |
+|---|---|
+| `group_link` 为空 | 返回 `ok=false`、`stage="failed"`、`stages=[read failed]` |
+| `candidate_account_ids` 为空或无有效正整数 | 返回 `ok=false`、`stage="failed"`、`stages=[connect failed]` |
+| 候选账号未在线但 `connect_account()` 成功 | 返回 connect done 后继续 read 阶段 |
+| 候选账号未在线且连接失败 | 记录该账号 connect failed，继续尝试下一个候选账号 |
+| 账号连接后 client 仍不可用 | 记录 read failed，继续尝试下一个候选账号 |
+| 账号能解析群但读取消息失败 | 记录 read failed，继续尝试下一个候选账号 |
+| 所有候选账号失败 | 返回最后的阶段列表和可读 `message` |
+| 群没有可显示文本消息 | 返回 `ok=true`、`items=[]`、`total=0`，由前端显示空状态 |
+
+### 5. Good/Base/Bad Cases
+* Good：账号 101 未在线，接口调用 `connect_account(101)` 成功后读取群消息，并返回 connect/read/success 阶段供抽屉展示。
+* Base：账号 101 已在线，接口返回 connect skipped/read done/success，不重复连接。
+* Bad：读取失败后调用 `mark_tg_resource_availability(group_link, "muted")`，把账号级读取失败污染为全局资源不可用。
+
+### 6. Tests Required
+* 已在线候选账号：断言不调用 `connect_account()`，返回 `ok=true` 和消息列表。
+* 未在线候选账号：断言调用 `connect_account(account_id)`，连接后使用该账号读取消息。
+* 无候选账号：断言响应包含 `ok=false`、可读 `message` 和 `stages`。
+* 空 `group_link`：断言响应包含失败 `stage` / `stages`，避免前端阶段 UI 缺字段。
+* 只读边界：代码 review 必须确认该接口不写资源可用性和会话表。
+
+### 7. Wrong vs Correct
+
+#### Wrong
+
+```python
+if account_id not in TELEGRAM_CLIENTS:
+    client = TelegramClient(...)
+    await client.connect()
+```
+
+#### Correct
+
+```python
+if not _client_connected(client):
+    connect_result = await connect_account(account_id)
+    client = TELEGRAM_CLIENTS.get(account_id)
+```
+
+#### Wrong
+
+```python
+except Exception:
+    await mark_tg_resource_availability(group_link, "muted")
+    return {"ok": False, "message": "群不可用"}
+```
+
+#### Correct
+
+```python
+except Exception as exc:
+    stages[-1] = _group_chat_preview_stage("read", "failed", f"账号 {account_id} 读取失败：{exc}", account_id)
+    continue
+```
