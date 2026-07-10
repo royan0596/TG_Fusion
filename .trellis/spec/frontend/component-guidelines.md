@@ -203,6 +203,101 @@ setPreviewStages(Array.isArray(data.stages) ? data.stages : []);
 
 原因：账号自动连接和 Telegram 读取通常不是流式响应，用户需要知道当前是在连接账号还是读取消息；同时抽屉目标切换很快时，旧响应覆盖新目标会显示错误群的消息。
 
+### Convention: 紧凑阶段状态必须保留 enrichment 失败优先级
+
+当抽屉把 `stages[]` 压缩成一行当前状态时，不能简单显示数组最后一项。主读取成功后，后端可能先返回 `metadata failed`，再追加通用 `success done`；此时紧凑状态必须优先显示 enrichment 失败，同时继续展示已经成功加载的消息等主内容。
+
+```tsx
+function compactPreviewStage(stages: PreviewStage[]) {
+  const reversed = [...stages].reverse();
+  const activeStage = reversed.find((stage) => stage.status === "active");
+  const enrichmentFailure = reversed.find(
+    (stage) => ["metadata", "tags"].includes(stage.key) && stage.status === "failed",
+  );
+
+  return activeStage
+    ?? enrichmentFailure
+    ?? reversed.find((stage) => stage.status === "failed")
+    ?? reversed.find((stage) => stage.status !== "skipped")
+    ?? null;
+}
+
+const currentStage = compactPreviewStage(preview.stages);
+const showMessages = preview.ok || preview.items.length > 0;
+```
+
+`metadata_warning` 或 failed metadata stage 属于局部降级，不得清空 `items`、切换为整页错误态或隐藏聊天列表。只有连接/读取等主流程失败且没有可显示内容时，才使用阻断式错误状态。
+
+原因：阶段数组表达的是多个子操作结果，不是“最后一项覆盖前面所有项”的日志；若通用 success 吞掉 enrichment warning，用户会误以为成员数、权限或标签已经刷新成功。
+
+### Convention: 服务端刷新不得覆盖 dirty 的 exact-set 草稿
+
+抽屉同时支持服务端刷新和 exact-set 标签编辑时，必须分开维护服务端确认态与用户草稿态。刷新响应可以随时更新确认态和只读展示，但只有草稿未修改时才能同步覆盖草稿；显式保存成功或切换资源时才重置 dirty 状态。
+
+```tsx
+const tagDraftDirtyRef = useRef(false);
+const [confirmedTags, setConfirmedTags] = useState<ResourceTag[]>([]);
+const [tagDraftIds, setTagDraftIds] = useState<string[]>([]);
+
+function applyConfirmedTags(tags: ResourceTag[]) {
+  setConfirmedTags(tags);
+  if (!tagDraftDirtyRef.current) {
+    setTagDraftIds(tags.map((tag) => String(tag.id)));
+  }
+}
+
+function changeTagDraft(nextIds: string[]) {
+  tagDraftDirtyRef.current = true;
+  setTagDraftIds(nextIds);
+}
+
+function applySavedTags(tags: ResourceTag[]) {
+  setConfirmedTags(tags);
+  setTagDraftIds(tags.map((tag) => String(tag.id)));
+  tagDraftDirtyRef.current = false;
+}
+```
+
+切换抽屉目标时应先按新的稳定资源身份重建确认态和草稿；旧目标的异步响应仍须通过 request ID/资源 ID 检查后才能调用 `applyConfirmedTags()`。测试或人工检查至少覆盖：编辑草稿后刷新消息不会丢失勾选，以及保存成功后草稿与服务端确认集合重新一致。
+
+原因：exact-set 草稿代表用户即将提交的完整集合。后台消息/元数据刷新属于独立操作，若把返回标签无条件写回同一 state，会静默丢失尚未保存的增删选择。
+
+### Convention: Fluent 富内容多选项必须提供稳定文本并锁定系统项
+
+Fluent `Dropdown`/多选控件的 `Option` 如果用色点、锁图标、标签 chip 等 JSX 作为 children，必须显式提供稳定的 `text` 和可访问名称。标签名称是用户数据，应原样作为搜索/选中摘要文本；锁定说明等应用文案通过 i18n 放入 `aria-label`。系统标签必须保持在 controlled `selectedOptions` 中，并设为不可操作，不能只隐藏删除按钮。
+
+```tsx
+const lockedIds = tags
+  .filter((tag) => tag.is_system)
+  .map((tag) => String(tag.id));
+
+<Dropdown
+  multiselect
+  selectedOptions={Array.from(new Set([...tagDraftIds, ...lockedIds]))}
+  onOptionSelect={(_, data) => {
+    const nextIds = Array.from(new Set([...data.selectedOptions, ...lockedIds]));
+    changeTagDraft(nextIds);
+  }}
+>
+  {tags.map((tag) => (
+    <Option
+      key={tag.id}
+      value={String(tag.id)}
+      text={tag.name}
+      aria-label={tag.is_system ? `${tag.name} · ${t("assetGroupMessageDrawer.systemTagLocked")}` : tag.name}
+      disabled={Boolean(tag.is_system)}
+    >
+      <span aria-hidden="true" style={{ backgroundColor: tag.color }} />
+      <span>{tag.name}</span>
+    </Option>
+  ))}
+</Dropdown>
+```
+
+提交 exact-set payload 前也必须把系统标签并回集合，后端继续作为最终保护边界。验证时应覆盖键盘/读屏可识别标签名、富内容选项仍能按名称匹配，以及用户修改普通标签后系统标签仍处于选中且不可移除状态。
+
+原因：只依赖富 JSX children 会让 Fluent 无法稳定生成按钮摘要、类型匹配文本或无障碍名称；只在视觉上加锁则可能在 controlled selection 更新时意外丢掉系统标签。
+
 ### Convention: 群聊预览头像真实图片可选，占位兜底必备
 
 群聊预览抽屉需要呈现消息界面时，头像必须先有前端从 `sender_name` / `sender_id` 派生的确定性占位：稳定色块 + initials/首字符。后端如果返回 `avatar_url`，前端可以在占位头像上方渲染真实头像图片；图片加载失败时必须隐藏图片，露出占位头像，不得显示 broken-image 图标或让布局跳动。

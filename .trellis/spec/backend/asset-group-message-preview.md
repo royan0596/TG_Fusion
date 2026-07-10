@@ -27,6 +27,7 @@ POST /api/tasks/asset-group-message/group-chat-preview
 {
   "group_link": "https://t.me/example_group",
   "candidate_account_ids": [101, 102],
+  "tg_resource_id": 123,
   "limit": 30
 }
 ```
@@ -52,6 +53,22 @@ POST /api/tasks/asset-group-message/group-chat-preview
   "account_id": 101,
   "account_label": "101",
   "group_name": "Example Group",
+  "group_metadata": {
+    "resource_id": 123,
+    "group_name": "Example Group",
+    "kind": "group",
+    "member_count": 100,
+    "availability": "can_send",
+    "can_send_messages": true,
+    "send_permission_status": "can_send",
+    "send_permission_scope": "none",
+    "slow_mode_seconds": 0
+  },
+  "resource_tags": [
+    { "id": 5, "name": "重点群", "color": "#0F6CBD", "is_system": false }
+  ],
+  "metadata_warning": "",
+  "metadata_warning_code": "",
   "stage": "success",
   "stages": [
     { "key": "connect", "status": "done", "message": "账号 101 已连接，准备读取群聊", "account_id": 101 },
@@ -73,7 +90,12 @@ POST /api/tasks/asset-group-message/group-chat-preview
 * 消息 payload 必须保持紧凑，不下载媒体；文本和 sender 名称必须截断到安全长度。
 * `avatar_url` 是可选字段，只能用于视觉辅助。后端可以 best-effort 下载真实 Telegram sender profile photo，但必须按 sender 去重、最多下载 20 个 sender 头像、优先小图、单头像最大 128 KiB，并给每个头像下载设置短 timeout。
 * 头像下载失败、sender 缺失、匿名管理员、频道/群身份等非个人 sender 必须静默省略 `avatar_url`，让前端回退占位头像；不得因为头像失败导致整次群聊预览失败。
-* 预览是只读操作：不得写 `tg_resources.availability`，不得写 `conversation_messages`，不得触发 AI 摘要、发送消息或单群策略持久化。
+* 消息读取本身保持只读：不得写 `conversation_messages`，不得触发 AI 摘要、发送消息或单群策略持久化。
+* 当请求带有效 `tg_resource_id` 且该资源身份与当前成功解析的 Telegram entity 匹配时，可以用**同一个成功读取消息的 client/entity** best-effort 刷新该行 `tg_resources` 的基础信息、成员数和全局权限状态，并返回 `group_metadata` / `resource_tags`。
+* `tg_resource_id` 来自客户端，写入或读取标签前必须验证资源的 `tg_chat_id`，无稳定 chat ID 时再验证标准化 link/username；不匹配时不得更新资源，也不得返回该资源的标签。
+* 元数据或标签 enrichment 失败不得把成功的消息读取改成失败；应返回 `ok=true`、保留 `items`，并用 `metadata_warning` / `metadata_warning_code` 和 failed metadata stage 告知前端。
+* 账号级禁言只更新返回给前端的账号维度权限说明，不得覆盖共享资源的 `availability` / `can_send_messages`；群默认禁言、频道只读和正常可发送状态才按群权限 spec 更新全局字段。
+* 没有 `tg_resource_id` 时仍返回实时基础信息用于展示，但必须返回 `RESOURCE_ID_MISSING` warning，且不得持久化或开放标签编辑。
 
 ### 4. Validation & Error Matrix
 
@@ -90,6 +112,9 @@ POST /api/tasks/asset-group-message/group-chat-preview
 | sender 头像不可访问或下载超时 | 当前 message 不带 `avatar_url`，预览仍成功 |
 | 最近消息来自超过 20 个不同个人 sender | 只尝试前 20 个 sender 头像，其它 message 不带 `avatar_url` |
 | 单个头像下载结果超过 128 KiB | 丢弃该头像，当前 message 不带 `avatar_url` |
+| `tg_resource_id` 与当前 entity 不匹配 | 消息仍成功，返回 `RESOURCE_ID_MISMATCH` warning，不写资源且不返回标签 |
+| 元数据读取/持久化超时或失败 | 消息仍成功，返回 metadata failed stage 和 warning |
+| 当前账号被禁言但群本身可用 | 保留资源原有全局 availability/can-send，返回 account scope 权限 |
 
 ### 5. Good/Base/Bad Cases
 * Good：账号 101 未在线，接口调用 `connect_account(101)` 成功后读取群消息，并返回 connect/read/success 阶段供抽屉展示。
@@ -103,7 +128,10 @@ POST /api/tasks/asset-group-message/group-chat-preview
 * 无候选账号：断言响应包含 `ok=false`、可读 `message` 和 `stages`。
 * 空 `group_link`：断言响应包含失败 `stage` / `stages`，避免前端阶段 UI 缺字段。
 * 头像：断言 sender 去重、最多下载 20 个头像、头像失败不影响 `ok=true` 和消息列表序列化。
-* 只读边界：代码 review 必须确认该接口不写资源可用性和会话表。
+* 元数据：断言使用成功读取消息的同一个 client/entity，持久化成员数、群级 availability、slow mode，并返回标签。
+* 账号级权限边界：断言 account scope mute 不覆盖资源的全局 availability/can-send。
+* 资源身份：断言错配 `tg_resource_id` 不更新资源、不泄露该资源标签，但消息仍成功。
+* 只读边界：代码 review 必须确认该接口不写会话表、不发送消息；唯一允许的写入是身份验证后的共享资源元数据 enrichment。
 
 ### 7. Wrong vs Correct
 

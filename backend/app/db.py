@@ -1759,6 +1759,68 @@ async def create_tg_resource_category(payload: dict) -> dict:
     return {"ok": True, "id": category_id}
 
 
+async def create_and_add_tg_resource_tag(resource_id: int, payload: dict) -> dict:
+    """Create an ordinary tag and bind it to one resource atomically."""
+    name = str(payload.get("name") or "").strip()
+    if not name:
+        return {"ok": False, "error_code": "TAG_NAME_REQUIRED", "message": "标签名称为必填项"}
+    if len(name) > 80:
+        return {"ok": False, "error_code": "TAG_NAME_TOO_LONG", "message": "标签名称不能超过 80 个字符"}
+    if name in TG_RESOURCE_SYSTEM_CATEGORY_RESERVED_NAMES:
+        return {"ok": False, "error_code": "TAG_NAME_RESERVED", "message": "该名称为系统保留标签"}
+    color = str(payload.get("color") or "#0F6CBD").strip() or "#0F6CBD"
+    if not re.fullmatch(r"#[0-9A-Fa-f]{6}", color):
+        return {"ok": False, "error_code": "TAG_COLOR_INVALID", "message": "标签颜色格式无效"}
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        resource_cursor = await db.execute("SELECT id FROM tg_resources WHERE id = ?", (resource_id,))
+        resource_row = await resource_cursor.fetchone()
+        await resource_cursor.close()
+        if not resource_row:
+            return {"ok": False, "error_code": "RESOURCE_NOT_FOUND", "message": "资源不存在"}
+        try:
+            cursor = await db.execute(
+                "INSERT INTO tg_resource_categories(name, color, sort_order, note, is_system) VALUES (?, ?, 0, '', 0)",
+                (name, color),
+            )
+            tag_id = int(cursor.lastrowid or 0)
+            await cursor.close()
+            await db.execute(
+                "INSERT INTO tg_resource_tag_links(resource_id, tag_id) VALUES (?, ?)",
+                (resource_id, tag_id),
+            )
+            await db.commit()
+        except aiosqlite.IntegrityError:
+            await db.rollback()
+            return {"ok": False, "error_code": "TAG_NAME_EXISTS", "message": "标签名称已存在"}
+
+        tag_cursor = await db.execute(
+            "SELECT id, name, color, sort_order, note, is_system, created_at, updated_at FROM tg_resource_categories WHERE id = ?",
+            (tag_id,),
+        )
+        tag_row = await tag_cursor.fetchone()
+        await tag_cursor.close()
+        tags_cursor = await db.execute(
+            """
+            SELECT c.id, c.name, c.color, c.is_system
+            FROM tg_resource_tag_links tl
+            JOIN tg_resource_categories c ON c.id = tl.tag_id
+            WHERE tl.resource_id = ?
+            ORDER BY c.is_system DESC, c.sort_order ASC, c.id ASC
+            """,
+            (resource_id,),
+        )
+        resource_tags = [dict(row) for row in await tags_cursor.fetchall()]
+        await tags_cursor.close()
+    return {
+        "ok": True,
+        "resource_id": resource_id,
+        "tag": dict(tag_row) if tag_row else {"id": tag_id, "name": name, "color": color, "is_system": 0},
+        "tag_ids": [int(tag["id"]) for tag in resource_tags],
+        "resource_tags": resource_tags,
+    }
+
+
 async def update_tg_resource_category(category_id: int, payload: dict) -> dict:
     name = str(payload.get("name") or "").strip()
     if not name:
@@ -1931,7 +1993,17 @@ async def remove_tg_resource_tags(resource_id: int, tag_ids: list[int]) -> dict:
 
 async def set_tg_resource_tags(resource_id: int, tag_ids: list[int]) -> dict:
     """设置资源的标签（替换所有，保护系统标签）"""
-    normalized_tags = sorted({int(tid) for tid in tag_ids if int(tid) > 0})
+    normalized_tag_set: set[int] = set()
+    for raw_tag_id in tag_ids or []:
+        try:
+            tag_id = int(raw_tag_id)
+        except (TypeError, ValueError):
+            return {"ok": False, "error_code": "TAG_ID_INVALID", "message": "标签 ID 格式无效"}
+        if tag_id > 0:
+            normalized_tag_set.add(tag_id)
+    normalized_tags = sorted(normalized_tag_set)
+    if len(normalized_tags) > 200:
+        return {"ok": False, "error_code": "TAG_LIMIT_EXCEEDED", "message": "单个资源最多设置 200 个标签"}
     
     async with aiosqlite.connect(DB_PATH) as db:
         # 验证资源存在
@@ -1939,20 +2011,22 @@ async def set_tg_resource_tags(resource_id: int, tag_ids: list[int]) -> dict:
         resource_row = await resource_cursor.fetchone()
         await resource_cursor.close()
         if not resource_row:
-            return {"ok": False, "message": "资源不存在"}
+            return {"ok": False, "error_code": "RESOURCE_NOT_FOUND", "message": "资源不存在"}
         
         # 验证所有标签存在
         if normalized_tags:
             placeholders = ",".join("?" for _ in normalized_tags)
             tag_cursor = await db.execute(
-                f"SELECT id FROM tg_resource_categories WHERE id IN ({placeholders})",
+                f"SELECT id, is_system FROM tg_resource_categories WHERE id IN ({placeholders})",
                 normalized_tags,
             )
-            valid_tag_ids = {row[0] for row in await tag_cursor.fetchall()}
+            tag_rows = await tag_cursor.fetchall()
+            valid_tag_ids = {int(row[0]) for row in tag_rows}
+            ordinary_tag_ids = {int(row[0]) for row in tag_rows if not bool(row[1])}
             await tag_cursor.close()
             
             if len(valid_tag_ids) != len(normalized_tags):
-                return {"ok": False, "message": "部分标签不存在"}
+                return {"ok": False, "error_code": "TAG_NOT_FOUND", "message": "部分标签不存在"}
         
         # 获取现有系统标签（必须保留）
         system_cursor = await db.execute(
@@ -1967,8 +2041,9 @@ async def set_tg_resource_tags(resource_id: int, tag_ids: list[int]) -> dict:
         system_tag_ids = {row[0] for row in await system_cursor.fetchall()}
         await system_cursor.close()
         
-        # 合并系统标签和新标签
-        final_tag_ids = system_tag_ids | set(normalized_tags)
+        # System tags can only be preserved from the resource's current links.
+        # A caller cannot attach another protected system tag by submitting its id.
+        final_tag_ids = system_tag_ids | (ordinary_tag_ids if normalized_tags else set())
         
         # 删除旧的非系统标签关联
         await db.execute(
@@ -12399,6 +12474,201 @@ async def claim_next_bulk_join_target(task_id: int, account_id: int) -> dict | N
         finally:
             await db.close()
     return None
+
+
+async def _telegram_group_snapshot_from_entity(client: object, entity: object, raw_link: str) -> dict:
+    """Read metadata with the same client/entity that successfully read chat messages."""
+    from telethon.tl.functions.channels import GetFullChannelRequest
+    from telethon.tl.functions.channels import GetParticipantRequest
+    from telethon.tl.functions.messages import GetFullChatRequest
+    from telethon.tl.types import Channel
+    from telethon.tl.types import Chat
+
+    is_channel = isinstance(entity, Channel) or any(
+        hasattr(entity, attribute) for attribute in ("broadcast", "megagroup", "gigagroup")
+    )
+    is_chat = isinstance(entity, Chat) or (not is_channel and bool(getattr(entity, "title", None)))
+    member_count = int(getattr(entity, "participants_count", 0) or 0)
+    full_chat = None
+    try:
+        if is_channel:
+            full = await client(GetFullChannelRequest(entity))
+            full_chat = getattr(full, "full_chat", None)
+            member_count = int(getattr(full_chat, "participants_count", None) or member_count or 0)
+        elif is_chat:
+            full = await client(GetFullChatRequest(getattr(entity, "id", entity)))
+            full_chat = getattr(full, "full_chat", None)
+            member_count = int(getattr(full_chat, "participants_count", None) or member_count or 0)
+    except Exception:
+        full_chat = None
+
+    participant = None
+    if is_channel:
+        try:
+            participant_result = await client(GetParticipantRequest(entity, "me"))
+            participant = getattr(participant_result, "participant", None)
+        except Exception:
+            try:
+                me = await client.get_me()
+                participant_result = await client(GetParticipantRequest(entity, me))
+                participant = getattr(participant_result, "participant", None)
+            except Exception:
+                participant = None
+
+    permission = _group_send_permission_from_entity(entity, full_chat, participant)
+    if bool(getattr(entity, "broadcast", False)) and not bool(getattr(entity, "megagroup", False) or getattr(entity, "gigagroup", False)):
+        kind = "channel"
+    elif bool(getattr(entity, "gigagroup", False)):
+        kind = "gigagroup"
+    elif bool(getattr(entity, "megagroup", False)) or is_chat:
+        kind = "group"
+    else:
+        kind = "other"
+    return {
+        "tg_group_id": str(getattr(entity, "id", "") or raw_link),
+        "group_name": str(getattr(entity, "title", "") or _infer_group_name_from_link(raw_link)),
+        "group_username": str(getattr(entity, "username", "") or _infer_group_username(raw_link)),
+        "kind": kind,
+        "member_count": member_count,
+        **permission,
+    }
+
+
+async def refresh_tg_resource_from_telegram_entity(
+    resource_id: int | None,
+    raw_link: str,
+    account_id: int,
+    client: object,
+    entity: object,
+) -> dict:
+    """Best-effort resource refresh for the successful group-chat preview account."""
+    snapshot = await _telegram_group_snapshot_from_entity(client, entity, raw_link)
+    kind = _normalize_tg_resource_kind(snapshot.get("kind"))
+    base_item = {
+        "resource_id": int(resource_id or 0) or None,
+        "group_link": str(raw_link or "").strip(),
+        "group_name": str(snapshot.get("group_name") or ""),
+        "kind": kind,
+        "member_count": int(snapshot.get("member_count") or 0),
+        "can_send_messages": False if kind == "channel" else snapshot.get("can_send_messages"),
+        "send_permission_status": str(snapshot.get("send_permission_status") or "unknown"),
+        "send_permission_scope": str(snapshot.get("send_permission_scope") or "unknown"),
+        "slow_mode_seconds": int(snapshot.get("slow_mode_seconds") or 0),
+        "send_permission_reason": str(snapshot.get("reason") or ""),
+    }
+    normalized_resource_id = int(resource_id or 0)
+    if normalized_resource_id <= 0:
+        return {
+            "ok": False,
+            "error_code": "RESOURCE_ID_MISSING",
+            "message": "未关联群资源，已读取聊天但无法保存群基础信息和标签",
+            "item": {**base_item, "availability": _availability_from_send_permission(snapshot)},
+        }
+
+    availability = _availability_from_send_permission(snapshot)
+    can_send_messages = snapshot.get("can_send_messages")
+    if str(snapshot.get("send_permission_scope") or "") == "account":
+        availability = None
+        can_send_messages = None
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        resource_cursor = await db.execute(
+            "SELECT link, display_link, tg_chat_id FROM tg_resources WHERE id = ?",
+            (normalized_resource_id,),
+        )
+        resource_row = await resource_cursor.fetchone()
+        await resource_cursor.close()
+        if not resource_row:
+            return {
+                "ok": False,
+                "error_code": "RESOURCE_NOT_FOUND",
+                "message": "关联的群资源不存在，已读取聊天但无法保存群基础信息和标签",
+                "item": {**base_item, "availability": _availability_from_send_permission(snapshot)},
+            }
+
+        stored_chat_id = str(resource_row["tg_chat_id"] or "").strip()
+        live_chat_id = str(snapshot.get("tg_group_id") or "").strip()
+
+        def canonical_chat_id(value: str) -> str:
+            normalized = value.strip()
+            return normalized[4:] if normalized.startswith("-100") else normalized.lstrip("+")
+
+        identity_matches = False
+        if stored_chat_id and live_chat_id:
+            identity_matches = canonical_chat_id(stored_chat_id) == canonical_chat_id(live_chat_id)
+        elif not stored_chat_id:
+            requested_link = _normalize_group_link(raw_link)
+            resource_links = {
+                _normalize_group_link(str(resource_row["link"] or "")),
+                _normalize_group_link(str(resource_row["display_link"] or "")),
+            }
+            live_username = _normalize_group_link(str(snapshot.get("group_username") or ""))
+            identity_matches = bool(requested_link and requested_link in resource_links) or bool(
+                live_username and live_username in resource_links
+            )
+        if not identity_matches:
+            return {
+                "ok": False,
+                "error_code": "RESOURCE_ID_MISMATCH",
+                "message": "关联的群资源与当前聊天不匹配，已阻止基础信息和标签访问",
+                "item": {**base_item, "availability": _availability_from_send_permission(snapshot)},
+            }
+
+        cursor = await db.execute(
+            """
+            UPDATE tg_resources
+            SET title = COALESCE(NULLIF(?, ''), title),
+                kind = COALESCE(NULLIF(?, ''), kind),
+                member_count = ?,
+                availability = COALESCE(?, availability),
+                can_send_messages = COALESCE(?, can_send_messages),
+                slow_mode_seconds = ?,
+                last_checked_at = CURRENT_TIMESTAMP,
+                last_checked_by_account_id = ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (
+                base_item["group_name"],
+                kind,
+                base_item["member_count"],
+                availability,
+                0 if kind == "channel" else (None if can_send_messages is None else (1 if can_send_messages else 0)),
+                base_item["slow_mode_seconds"],
+                account_id,
+                normalized_resource_id,
+            ),
+        )
+        updated = int(cursor.rowcount or 0)
+        await cursor.close()
+        if not updated:
+            return {
+                "ok": False,
+                "error_code": "RESOURCE_NOT_FOUND",
+                "message": "关联的群资源不存在，已读取聊天但无法保存群基础信息和标签",
+                "item": {**base_item, "availability": _availability_from_send_permission(snapshot)},
+            }
+        await db.commit()
+        row_cursor = await db.execute(
+            "SELECT title, kind, member_count, availability, can_send_messages, slow_mode_seconds, last_checked_at FROM tg_resources WHERE id = ?",
+            (normalized_resource_id,),
+        )
+        row = await row_cursor.fetchone()
+        await row_cursor.close()
+    confirmed = dict(row) if row else {}
+    return {
+        "ok": True,
+        "item": {
+            **base_item,
+            "group_name": str(confirmed.get("title") or base_item["group_name"]),
+            "kind": str(confirmed.get("kind") or kind),
+            "member_count": int(confirmed.get("member_count") or 0),
+            "availability": str(confirmed.get("availability") or "unknown"),
+            "can_send_messages": bool(confirmed.get("can_send_messages")),
+            "slow_mode_seconds": int(confirmed.get("slow_mode_seconds") or 0),
+            "last_checked_at": str(confirmed.get("last_checked_at") or ""),
+        },
+    }
 
 
 async def update_bulk_join_attempt_result(task_id: int, target_id: int, account_id: int, status: str, *, error_code: str = "", error_message: str = "", floodwait_until: str = "", group_entity: object | None = None) -> None:

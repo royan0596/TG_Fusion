@@ -51,6 +51,7 @@ from app.db import create_risk_template
 from app.db import create_task
 from app.db import create_tg_resource
 from app.db import create_tg_resource_category
+from app.db import create_and_add_tg_resource_tag
 from app.db import create_bulk_invite_task
 from app.db import update_bulk_invite_task
 from app.db import fetch_bulk_invite_config
@@ -111,6 +112,7 @@ from app.db import fetch_tasks
 from app.db import fetch_tg_resources
 from app.db import fetch_tg_resources_by_ids
 from app.db import fetch_tg_resource_categories
+from app.db import fetch_tg_resource_tags
 from app.db import fetch_tg_resource_usage
 from app.db import count_tg_resources
 from app.db import fetch_conversations
@@ -121,6 +123,7 @@ from app.i18n import localize_log_entry
 from app.i18n import normalize_language
 from app.db import refresh_task_group_snapshot
 from app.db import refresh_tg_resource
+from app.db import refresh_tg_resource_from_telegram_entity
 from app.db import collect_group_links_from_tg_resource_preview
 from app.db import import_session_files
 from app.db import import_legacy_api_profiles
@@ -151,6 +154,7 @@ from app.db import update_risk_template
 from app.db import update_task
 from app.db import update_tg_resource
 from app.db import update_tg_resource_category
+from app.db import set_tg_resource_tags
 from app.db import validate_account
 from app.db import set_account_online
 from app.db import set_account_message_notifications_enabled
@@ -1052,6 +1056,10 @@ class TgResourceBulkTagsPayload(BaseModel):
     tag_ids: list[int]
 
 
+class TgResourceTagsPayload(BaseModel):
+    tag_ids: list[int]
+
+
 class TgResourceAiClassifyPayload(BaseModel):
     resource_ids: list[int]
     overwrite: bool = False
@@ -1080,6 +1088,11 @@ class TgResourceCategoryPayload(BaseModel):
     color: str = "#0F6CBD"
     sort_order: int = 0
     note: str = ""
+
+
+class TgResourceQuickTagPayload(BaseModel):
+    name: str
+    color: str = "#0F6CBD"
 
 
 @router.get("/accounts")
@@ -1726,6 +1739,25 @@ async def edit_tg_resource(resource_id: int, payload: TgResourcePayload) -> dict
     return await update_tg_resource(resource_id, payload.model_dump())
 
 
+@router.put("/tg-resources/{resource_id}/tags")
+async def replace_tg_resource_tags(resource_id: int, payload: TgResourceTagsPayload) -> dict:
+    result = await set_tg_resource_tags(resource_id, payload.tag_ids)
+    if not result.get("ok"):
+        return result
+    tags = await fetch_tg_resource_tags(resource_id)
+    return {
+        **result,
+        "resource_id": resource_id,
+        "tag_ids": [int(tag["id"]) for tag in tags],
+        "resource_tags": tags,
+    }
+
+
+@router.post("/tg-resources/{resource_id}/tags/quick-create")
+async def quick_create_tg_resource_tag(resource_id: int, payload: TgResourceQuickTagPayload) -> dict:
+    return await create_and_add_tg_resource_tag(resource_id, payload.model_dump())
+
+
 @router.delete("/tg-resources/{resource_id}")
 async def remove_tg_resource(resource_id: int) -> dict:
     return await delete_tg_resource(resource_id)
@@ -1855,6 +1887,7 @@ class GroupChatPreviewPayload(BaseModel):
     group_link: str
     candidate_account_ids: list[int] | None = None
     limit: int = 30
+    tg_resource_id: int | None = None
 
 
 class GroupProfileClearPayload(BaseModel):
@@ -2092,6 +2125,49 @@ async def preview_asset_group_message_group_chat(payload: GroupChatPreviewPayloa
                 if item["text"] or item["has_media"]:
                     messages.append(item)
             stages[-1] = _group_chat_preview_stage("read", "done", f"读取完成，共 {len(messages)} 条可显示消息", account_id)
+            resource_id = int(payload.tg_resource_id or 0)
+            group_metadata: dict[str, Any] | None = None
+            resource_tags: list[dict[str, Any]] = []
+            metadata_warning = ""
+            metadata_warning_code = ""
+            metadata_persisted = False
+            try:
+                metadata_result = await asyncio.wait_for(
+                    refresh_tg_resource_from_telegram_entity(
+                        resource_id or None,
+                        group_link,
+                        account_id,
+                        client,
+                        entity,
+                    ),
+                    timeout=10.0,
+                )
+                metadata_item = metadata_result.get("item")
+                if isinstance(metadata_item, dict):
+                    group_metadata = metadata_item
+                if metadata_result.get("ok"):
+                    metadata_persisted = True
+                    stages.append(_group_chat_preview_stage("metadata", "done", "群基础信息已刷新", account_id))
+                else:
+                    metadata_warning_code = str(metadata_result.get("error_code") or "metadata_refresh_failed")
+                    metadata_warning = str(metadata_result.get("message") or "群基础信息刷新失败")
+                    stages.append(_group_chat_preview_stage("metadata", "failed", metadata_warning, account_id))
+            except Exception as exc:
+                metadata_warning_code = "metadata_refresh_failed"
+                metadata_warning = str(exc).strip() or type(exc).__name__
+                stages.append(_group_chat_preview_stage("metadata", "failed", f"群基础信息刷新失败：{metadata_warning}", account_id))
+
+            # Only expose tags after the resource identity has been confirmed by
+            # the same Telegram entity. The resource id is supplied by the client
+            # and must not be usable to read an unrelated resource's tags.
+            if resource_id > 0 and metadata_persisted:
+                try:
+                    resource_tags = await fetch_tg_resource_tags(resource_id)
+                except Exception as exc:
+                    if not metadata_warning:
+                        metadata_warning_code = "resource_tags_load_failed"
+                        metadata_warning = str(exc).strip() or type(exc).__name__
+                    stages.append(_group_chat_preview_stage("tags", "failed", f"资源标签读取失败：{str(exc)}", account_id))
             stages.append(_group_chat_preview_stage("success", "done", "群聊预览已更新", account_id))
             return {
                 "ok": True,
@@ -2099,7 +2175,11 @@ async def preview_asset_group_message_group_chat(payload: GroupChatPreviewPayloa
                 "total": len(messages),
                 "account_id": account_id,
                 "account_label": str(account_id),
-                "group_name": group_name,
+                "group_name": str((group_metadata or {}).get("group_name") or group_name),
+                "group_metadata": group_metadata,
+                "resource_tags": resource_tags,
+                "metadata_warning": metadata_warning,
+                "metadata_warning_code": metadata_warning_code,
                 "stage": "success",
                 "stages": stages,
                 "message": "" if messages else "最近没有可显示的消息",

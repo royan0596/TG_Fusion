@@ -25,10 +25,12 @@ import { Toolbar, ToolbarButton } from "@fluentui/react-toolbar";
 import { ArrowSyncRegular } from "@fluentui/react-icons";
 import { useI18n } from "./i18n";
 import { localizeGroupMessageRecordReason, type GroupMessageRecord } from "./group-message-task-dialog";
+import type { TgResourceCategory } from "./tg-resource-types";
 
 type AccountGroup = { id: number; name: string };
 type KnowledgeBase = { id: number; name: string; is_default?: boolean | number };
 type PreviewTarget = {
+  tg_resource_id?: number | null;
   group_link: string;
   display_link?: string;
   group_name?: string;
@@ -65,7 +67,25 @@ type ChatPreviewResult = {
   message?: string;
   stage?: string;
   stages?: ChatPreviewStage[];
+  group_metadata?: GroupMetadata | null;
+  resource_tags?: ResourceTag[];
+  metadata_warning?: string;
+  metadata_warning_code?: string;
 };
+type GroupMetadata = {
+  resource_id?: number | null;
+  group_name?: string;
+  kind?: string;
+  member_count?: number;
+  availability?: string;
+  can_send_messages?: boolean | null;
+  send_permission_status?: string;
+  send_permission_scope?: string;
+  slow_mode_seconds?: number;
+  send_permission_reason?: string;
+  last_checked_at?: string;
+};
+type ResourceTag = Pick<TgResourceCategory, "id" | "name" | "color" | "is_system">;
 type ChatPreviewStage = {
   key: string;
   status: "active" | "done" | "failed" | "skipped" | string;
@@ -205,9 +225,55 @@ function feedbackText(value: unknown, fallback: string): string {
   }
 }
 
+function resourceTagApiError(data: unknown, fallback: string, t: Translate): string {
+  if (data && typeof data === "object") {
+    const payload = data as Record<string, unknown>;
+    const errorKeyByCode: Record<string, string> = {
+      TAG_NAME_REQUIRED: "assetGroupMessageDrawer.tagNameRequired",
+      TAG_NAME_RESERVED: "assetGroupMessageDrawer.tagNameReserved",
+      TAG_NAME_EXISTS: "assetGroupMessageDrawer.tagNameExists",
+      TAG_NAME_TOO_LONG: "assetGroupMessageDrawer.tagNameTooLong",
+      TAG_COLOR_INVALID: "assetGroupMessageDrawer.tagColorInvalid",
+      TAG_ID_INVALID: "assetGroupMessageDrawer.tagIdInvalid",
+      TAG_LIMIT_EXCEEDED: "assetGroupMessageDrawer.tagLimitExceeded",
+      TAG_NOT_FOUND: "assetGroupMessageDrawer.tagMissing",
+      RESOURCE_NOT_FOUND: "assetGroupMessageDrawer.resourceMissing",
+    };
+    const key = errorKeyByCode[String(payload.error_code || "")];
+    if (key) return t(key);
+    return feedbackText(payload.message ?? payload.detail, fallback);
+  }
+  return feedbackText(data, fallback);
+}
+
 function statusClassName(value: string | undefined): string {
   const normalized = (value || "unknown").toLowerCase().replace(/[^a-z0-9_-]+/g, "-");
   return `asset-gmt-target-status-${normalized || "unknown"}`;
+}
+
+function resourceTagList(value: unknown): ResourceTag[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    if (!item || typeof item !== "object") return [];
+    const raw = item as Record<string, unknown>;
+    const id = Number(raw.id);
+    if (!Number.isFinite(id) || id <= 0) return [];
+    return [{
+      id,
+      name: String(raw.name || ""),
+      color: String(raw.color || "#0F6CBD"),
+      is_system: Boolean(raw.is_system),
+    }];
+  });
+}
+
+function samePreviewTarget(left: PreviewTarget | null, right: PreviewTarget): boolean {
+  if (!left) return false;
+  const leftResourceId = Number(left.tg_resource_id || 0);
+  const rightResourceId = Number(right.tg_resource_id || 0);
+  return leftResourceId > 0 && rightResourceId > 0
+    ? leftResourceId === rightResourceId
+    : left.group_link === right.group_link;
 }
 
 function translateTargetAvailability(value: string | undefined, t: Translate): string {
@@ -365,6 +431,15 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
   const [chatPreviewLoading, setChatPreviewLoading] = useState(false);
   const [chatPreviewError, setChatPreviewError] = useState("");
   const [chatPreviewStages, setChatPreviewStages] = useState<ChatPreviewStage[]>([]);
+  const [resourceTagOptions, setResourceTagOptions] = useState<TgResourceCategory[]>([]);
+  const [resourceTags, setResourceTags] = useState<ResourceTag[]>([]);
+  const [selectedResourceTagIds, setSelectedResourceTagIds] = useState<number[]>([]);
+  const [resourceTagsReady, setResourceTagsReady] = useState(false);
+  const [resourceTagsLoading, setResourceTagsLoading] = useState(false);
+  const [resourceTagsSaving, setResourceTagsSaving] = useState(false);
+  const [resourceTagFeedback, setResourceTagFeedback] = useState<{ tone: "success" | "error"; text: string } | null>(null);
+  const [quickTagName, setQuickTagName] = useState("");
+  const [quickTagCreating, setQuickTagCreating] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const targetSelectAllRef = useRef<HTMLInputElement | null>(null);
   const copyNoticeTimerRef = useRef<number | null>(null);
@@ -414,6 +489,15 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     setChatPreview(null);
     setChatPreviewError("");
     setChatPreviewStages([]);
+    setResourceTagOptions([]);
+    setResourceTags([]);
+    setSelectedResourceTagIds([]);
+    setResourceTagsReady(false);
+    setResourceTagsLoading(false);
+    setResourceTagsSaving(false);
+    setResourceTagFeedback(null);
+    setQuickTagName("");
+    setQuickTagCreating(false);
   }, [open, editingTask]);
 
   useEffect(() => () => {
@@ -658,22 +742,80 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     }
   }
 
+  function applyConfirmedGroupMetadata(target: PreviewTarget, metadata: GroupMetadata | null) {
+    if (!metadata) return;
+    const patch: Partial<PreviewTarget> = {
+      group_name: metadata.group_name || target.group_name,
+      member_count: Number(metadata.member_count) || 0,
+      availability: metadata.availability || target.availability,
+    };
+    setPreview((current) => current ? {
+      ...current,
+      items: current.items.map((item) => samePreviewTarget(item, target) ? { ...item, ...patch } : item),
+    } : current);
+    setChatTarget((current) => current && samePreviewTarget(current, target) ? { ...current, ...patch } : current);
+  }
+
+  async function loadResourceTagOptions(target: PreviewTarget, requestId: number) {
+    if (!Number(target.tg_resource_id || 0)) {
+      setResourceTagOptions([]);
+      setResourceTagsLoading(false);
+      return;
+    }
+    setResourceTagsLoading(true);
+    try {
+      const response = await fetch(`${apiBase}/api/tg-resource-categories`);
+      const data = await response.json().catch(() => ({}));
+      if (chatPreviewRequestRef.current !== requestId) return;
+      if (!response.ok) throw new Error(feedbackText(data?.message ?? data?.detail, t("assetGroupMessageDrawer.tagOptionsLoadFailed")));
+      setResourceTagOptions(Array.isArray(data.items) ? data.items : []);
+    } catch (exc) {
+      if (chatPreviewRequestRef.current !== requestId) return;
+      setResourceTagFeedback({
+        tone: "error",
+        text: feedbackText(exc instanceof Error ? exc.message : exc, t("assetGroupMessageDrawer.tagOptionsLoadFailed")),
+      });
+    } finally {
+      if (chatPreviewRequestRef.current === requestId) setResourceTagsLoading(false);
+    }
+  }
+
   async function loadChatPreview(target: PreviewTarget) {
     const requestId = chatPreviewRequestRef.current + 1;
     chatPreviewRequestRef.current = requestId;
     const isCurrentRequest = () => chatPreviewRequestRef.current === requestId;
+    const preserveTagDraft = resourceTagsReady && (
+      selectedResourceTagIds.length !== resourceTags.length
+      || selectedResourceTagIds.some((tagId) => !resourceTags.some((tag) => tag.id === tagId))
+    );
     const firstCandidateId = (target.candidate_account_ids || [])[0];
     setChatPreviewLoading(true);
     setChatPreviewError("");
+    setResourceTagFeedback(null);
+    setResourceTagsReady(false);
+    void loadResourceTagOptions(target, requestId);
     setChatPreviewStages([
       {
         key: "connect",
         status: "active",
         account_id: firstCandidateId ?? null,
-        message: firstCandidateId ? `正在检查账号 ${firstCandidateId} 连接状态，未在线将自动连接…` : "正在查找可用于预览的候选账号…",
+        message: firstCandidateId
+          ? t("assetGroupMessageDrawer.stageConnectingAccount", { account: firstCandidateId })
+          : t("assetGroupMessageDrawer.stageFindingAccount"),
       },
-      { key: "read", status: "skipped", message: "连接就绪后读取最近群聊消息" },
     ]);
+    const phaseTimers = [
+      window.setTimeout(() => {
+        if (isCurrentRequest()) {
+          setChatPreviewStages([{ key: "read", status: "active", account_id: firstCandidateId ?? null, message: t("assetGroupMessageDrawer.stageReading") }]);
+        }
+      }, 700),
+      window.setTimeout(() => {
+        if (isCurrentRequest()) {
+          setChatPreviewStages([{ key: "metadata", status: "active", account_id: firstCandidateId ?? null, message: t("assetGroupMessageDrawer.stageRefreshingMetadata") }]);
+        }
+      }, 1800),
+    ];
     try {
       const response = await fetch(`${apiBase}/api/tasks/asset-group-message/group-chat-preview`, {
         method: "POST",
@@ -682,6 +824,7 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
           group_link: target.group_link,
           candidate_account_ids: target.candidate_account_ids || [],
           limit: 30,
+          tg_resource_id: Number(target.tg_resource_id || 0) || null,
         }),
       });
       const data = await response.json().catch(() => ({}));
@@ -689,6 +832,8 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
       const stages = Array.isArray(data.stages) ? data.stages : [];
       if (stages.length > 0) setChatPreviewStages(stages);
       if (!response.ok || !data?.ok) throw new Error(feedbackText(data?.message, "加载群聊天预览失败"));
+      const metadata = data.group_metadata && typeof data.group_metadata === "object" ? data.group_metadata as GroupMetadata : null;
+      const confirmedTags = resourceTagList(data.resource_tags);
       setChatPreview({
         items: Array.isArray(data.items) ? data.items : [],
         total: Number(data.total) || 0,
@@ -698,8 +843,24 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
         message: typeof data.message === "string" ? data.message : "",
         stage: typeof data.stage === "string" ? data.stage : "success",
         stages,
+        group_metadata: metadata,
+        resource_tags: confirmedTags,
+        metadata_warning: typeof data.metadata_warning === "string" ? data.metadata_warning : "",
+        metadata_warning_code: typeof data.metadata_warning_code === "string" ? data.metadata_warning_code : "",
       });
-      setChatPreviewStages(stages.length > 0 ? stages : [{ key: "success", status: "done", message: "群聊预览已更新" }]);
+      // Live metadata is still valid for display when persistence is unavailable
+      // (for example, a target without a resource id). A mismatched resource id
+      // is the only branch that must not patch the resource-keyed target row.
+      if (metadata && data.metadata_warning_code !== "RESOURCE_ID_MISMATCH") {
+        applyConfirmedGroupMetadata(target, metadata);
+      }
+      setResourceTags(confirmedTags);
+      if (!preserveTagDraft) setSelectedResourceTagIds(confirmedTags.map((tag) => tag.id));
+      setResourceTagsReady(Boolean(Number(target.tg_resource_id || 0)) && !data.metadata_warning);
+      if (data.metadata_warning_code === "resource_tags_load_failed") {
+        setResourceTagFeedback({ tone: "error", text: t("assetGroupMessageDrawer.tagStateLoadFailed") });
+      }
+      setChatPreviewStages(stages.length > 0 ? stages : [{ key: "success", status: "done", message: t("assetGroupMessageDrawer.stageSuccess") }]);
     } catch (exc) {
       if (!isCurrentRequest()) return;
       setChatPreview(null);
@@ -711,12 +872,16 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
         return next.map((stage, index) => index === next.length - 1 ? { ...stage, status: "failed", message: failedMessage } : stage);
       });
     } finally {
+      phaseTimers.forEach((timerId) => window.clearTimeout(timerId));
       if (isCurrentRequest()) setChatPreviewLoading(false);
     }
   }
 
   function closeChatPreview() {
     chatPreviewRequestRef.current += 1;
+    setResourceTagsLoading(false);
+    setResourceTagsSaving(false);
+    setQuickTagCreating(false);
     setChatDrawerOpen(false);
   }
 
@@ -725,8 +890,93 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     setChatPreview(null);
     setChatPreviewError("");
     setChatPreviewStages([]);
+    setResourceTagOptions([]);
+    setResourceTags([]);
+    setSelectedResourceTagIds([]);
+    setResourceTagsReady(false);
+    setResourceTagFeedback(null);
+    setQuickTagName("");
+    setResourceTagsLoading(false);
+    setResourceTagsSaving(false);
+    setQuickTagCreating(false);
     setChatDrawerOpen(true);
     void loadChatPreview(target);
+  }
+
+  async function saveResourceTags() {
+    const resourceId = Number(chatTarget?.tg_resource_id || 0);
+    if (!resourceId) return;
+    const requestId = chatPreviewRequestRef.current;
+    const isCurrentResource = () => chatPreviewRequestRef.current === requestId && Number(chatTarget?.tg_resource_id || 0) === resourceId;
+    setResourceTagsSaving(true);
+    setResourceTagFeedback(null);
+    try {
+      const response = await fetch(`${apiBase}/api/tg-resources/${resourceId}/tags`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tag_ids: selectedResourceTagIds }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!isCurrentResource()) return;
+      if (!response.ok || !data?.ok) throw new Error(resourceTagApiError(data, t("assetGroupMessageDrawer.tagSaveFailed"), t));
+      const confirmedTags = resourceTagList(data.resource_tags);
+      setResourceTags(confirmedTags);
+      setSelectedResourceTagIds(confirmedTags.map((tag) => tag.id));
+      setResourceTagsReady(true);
+      setResourceTagFeedback({ tone: "success", text: t("assetGroupMessageDrawer.tagsSaved") });
+    } catch (exc) {
+      if (!isCurrentResource()) return;
+      setResourceTagFeedback({
+        tone: "error",
+        text: feedbackText(exc instanceof Error ? exc.message : exc, t("assetGroupMessageDrawer.tagSaveFailed")),
+      });
+    } finally {
+      if (isCurrentResource()) setResourceTagsSaving(false);
+    }
+  }
+
+  async function quickCreateResourceTag() {
+    const resourceId = Number(chatTarget?.tg_resource_id || 0);
+    const name = quickTagName.trim();
+    if (!resourceId || !name) return;
+    const requestId = chatPreviewRequestRef.current;
+    const isCurrentResource = () => chatPreviewRequestRef.current === requestId && Number(chatTarget?.tg_resource_id || 0) === resourceId;
+    setQuickTagCreating(true);
+    setResourceTagFeedback(null);
+    try {
+      const response = await fetch(`${apiBase}/api/tg-resources/${resourceId}/tags/quick-create`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!isCurrentResource()) return;
+      if (!response.ok || !data?.ok) throw new Error(resourceTagApiError(data, t("assetGroupMessageDrawer.quickCreateFailed"), t));
+      const confirmedTags = resourceTagList(data.resource_tags);
+      const createdTag = data.tag && typeof data.tag === "object" ? data.tag as TgResourceCategory : null;
+      if (createdTag) {
+        setResourceTagOptions((current) => current.some((item) => item.id === createdTag.id) ? current : [...current, createdTag]);
+      }
+      setResourceTags(confirmedTags);
+      // Quick-create persists only the newly created tag. Preserve any other
+      // unsaved exact-set edits instead of silently resetting the user's draft.
+      const nextSelectedTagIds = new Set(selectedResourceTagIds);
+      const createdTagId = Number(createdTag?.id || 0);
+      if (createdTagId > 0) nextSelectedTagIds.add(createdTagId);
+      confirmedTags.filter((tag) => Boolean(tag.is_system)).forEach((tag) => nextSelectedTagIds.add(tag.id));
+      setSelectedResourceTagIds(Array.from(nextSelectedTagIds));
+      setResourceTagsReady(true);
+      setQuickTagName("");
+      setResourceTagFeedback({ tone: "success", text: t("assetGroupMessageDrawer.quickCreateBound") });
+    } catch (exc) {
+      if (!isCurrentResource()) return;
+      setResourceTagFeedback({
+        tone: "error",
+        text: feedbackText(exc instanceof Error ? exc.message : exc, t("assetGroupMessageDrawer.quickCreateFailed")),
+      });
+    } finally {
+      if (isCurrentResource()) setQuickTagCreating(false);
+    }
   }
 
   async function previewTargets() {
@@ -764,6 +1014,57 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
       ? statusChanging ? "停止中..." : "停止"
       : statusChanging ? "启动中..." : "启动"
     : "保存并启动";
+  const chatMetadata = chatPreview?.group_metadata || null;
+  const lockedResourceTagIds = new Set(resourceTags.filter((tag) => Boolean(tag.is_system)).map((tag) => tag.id));
+  const resourceTagsDirty = selectedResourceTagIds.length !== resourceTags.length
+    || selectedResourceTagIds.some((tagId) => !resourceTags.some((tag) => tag.id === tagId));
+  const currentPreviewStage = useMemo(() => {
+    const activeStage = [...chatPreviewStages].reverse().find((stage) => stage.status === "active");
+    if (activeStage) return activeStage;
+    if (chatPreview?.metadata_warning && chatPreview.metadata_warning_code !== "RESOURCE_ID_MISSING") {
+      const failedEnrichmentStage = [...chatPreviewStages].reverse().find((stage) =>
+        stage.status === "failed" && (stage.key === "metadata" || stage.key === "tags")
+      );
+      if (failedEnrichmentStage) return failedEnrichmentStage;
+    }
+    return [...chatPreviewStages].reverse().find((stage) => stage.status !== "skipped")
+      || chatPreviewStages[chatPreviewStages.length - 1]
+      || null;
+  }, [chatPreview?.metadata_warning, chatPreview?.metadata_warning_code, chatPreviewStages]);
+  const currentPreviewStageMessage = currentPreviewStage
+    ? currentPreviewStage.key === "connect"
+      ? currentPreviewStage.status === "done"
+        ? t("assetGroupMessageDrawer.stageConnected")
+        : currentPreviewStage.status === "failed"
+          ? t("assetGroupMessageDrawer.stageConnectFailed")
+          : currentPreviewStage.message
+      : currentPreviewStage.key === "read"
+        ? currentPreviewStage.status === "done"
+          ? t("assetGroupMessageDrawer.stageReadDone", { count: chatPreview?.total || 0 })
+          : currentPreviewStage.status === "failed"
+            ? t("assetGroupMessageDrawer.stageReadFailed")
+            : t("assetGroupMessageDrawer.stageReading")
+        : currentPreviewStage.key === "metadata"
+          ? currentPreviewStage.status === "done" ? t("assetGroupMessageDrawer.metadataUpdated") : currentPreviewStage.status === "failed" ? t("assetGroupMessageDrawer.metadataWarningStatus") : t("assetGroupMessageDrawer.stageRefreshingMetadata")
+          : currentPreviewStage.key === "tags" && currentPreviewStage.status === "failed"
+            ? t("assetGroupMessageDrawer.tagStateLoadFailed")
+          : currentPreviewStage.key === "success"
+            ? t("assetGroupMessageDrawer.stageSuccess")
+            : currentPreviewStage.message
+    : "";
+  const currentPreviewStageStatus = currentPreviewStage?.status === "done"
+    ? t("assetGroupMessageDrawer.stageDone")
+    : currentPreviewStage?.status === "failed"
+      ? t("assetGroupMessageDrawer.stageFailed")
+      : currentPreviewStage?.status === "skipped"
+        ? t("assetGroupMessageDrawer.stageWaiting")
+        : t("assetGroupMessageDrawer.stageActive");
+  const resourceTagEditingDisabled = !Number(chatTarget?.tg_resource_id || 0) || !chatPreview || !resourceTagsReady;
+  const resourceTagDisabledText = !Number(chatTarget?.tg_resource_id || 0)
+    ? t("assetGroupMessageDrawer.tagEditingUnavailable")
+    : chatPreviewLoading
+      ? t("assetGroupMessageDrawer.tagStateWaiting")
+      : t("assetGroupMessageDrawer.tagStateUnavailable");
   return (
     <>
       <Dialog open={open} onOpenChange={(_, data) => { if (!data.open) onClose(); }}>
@@ -1262,23 +1563,114 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
             群聊预览
           </DrawerHeaderTitle>
           <div className="asset-gmt-chat-drawer-meta">
-            <strong title={chatTarget?.group_name || chatTarget?.display_link || chatTarget?.group_link}>{chatTarget?.group_name || chatTarget?.display_link || chatTarget?.group_link || "未选择群组"}</strong>
+            <strong title={chatMetadata?.group_name || chatTarget?.group_name || chatTarget?.display_link || chatTarget?.group_link}>{chatMetadata?.group_name || chatTarget?.group_name || chatTarget?.display_link || chatTarget?.group_link || "未选择群组"}</strong>
             <span title={chatTarget?.display_link || chatTarget?.group_link}>{chatTarget?.display_link || chatTarget?.group_link || "-"}</span>
-            <small>候选账号 {(chatTarget?.candidate_account_ids || []).length} 个{chatPreview?.account_id ? ` · 使用账号 ${chatPreview.account_label || chatPreview.account_id}` : ""}</small>
+            <div className="asset-gmt-chat-drawer-summary">
+              <span>{t("assetGroupMessageDrawer.members")} <b>{chatMetadata?.member_count ?? chatTarget?.member_count ?? 0}</b></span>
+              {chatTarget && (
+                <span className={`asset-gmt-target-status ${statusClassName(chatMetadata?.availability || chatTarget.availability)}`}>
+                  {translateTargetAvailability(chatMetadata?.availability || chatTarget.availability, t)}
+                </span>
+              )}
+              <span>{t("assetGroupMessageDrawer.candidateAccounts", { count: (chatTarget?.candidate_account_ids || []).length })}</span>
+              {chatPreview?.account_id && <span>{t("assetGroupMessageDrawer.selectedAccount", { account: chatPreview.account_label || chatPreview.account_id })}</span>}
+            </div>
           </div>
         </DrawerHeader>
         <DrawerBody className="asset-gmt-chat-drawer-body">
-          {chatPreviewStages.length > 0 && (
-            <div className="asset-gmt-chat-stage-list" aria-label="群聊预览加载阶段">
-              {chatPreviewStages.map((stage, index) => (
-                <div key={`${stage.key}-${stage.account_id ?? "account"}-${index}`} className={`asset-gmt-chat-stage asset-gmt-chat-stage-${stage.status || "active"}`}>
-                  <span>{stage.status === "done" ? "完成" : stage.status === "failed" ? "失败" : stage.status === "skipped" ? "等待" : "进行中"}</span>
-                  <p>{stage.message}</p>
-                </div>
-              ))}
+          {chatPreview?.metadata_warning && chatPreview.metadata_warning_code !== "resource_tags_load_failed" && (
+            <div className="asset-gmt-chat-resource-warning" role="status">
+              <strong>{chatPreview.metadata_warning_code === "RESOURCE_ID_MISSING" ? t("assetGroupMessageDrawer.noResourceTitle") : t("assetGroupMessageDrawer.metadataWarningTitle")}</strong>
+              <span>{chatPreview.metadata_warning_code === "RESOURCE_ID_MISSING" ? t("assetGroupMessageDrawer.noResourceHint") : t("assetGroupMessageDrawer.metadataWarningHint")}</span>
             </div>
           )}
-          {chatPreviewLoading && <div className="asset-gmt-chat-state">正在处理预览请求，请稍候…</div>}
+          {currentPreviewStage && (
+            <div className={`asset-gmt-chat-live-status asset-gmt-chat-live-status-${currentPreviewStage.status || "active"}`} role="status" aria-live="polite" aria-label={t("assetGroupMessageDrawer.previewStatus")}>
+              <span>{currentPreviewStageStatus}</span>
+              <p>{currentPreviewStageMessage}</p>
+            </div>
+          )}
+
+          <section className="asset-gmt-chat-tags-panel" aria-label={t("assetGroupMessageDrawer.tagsTitle")}>
+            <div className="asset-gmt-chat-tags-heading">
+              <strong>{t("assetGroupMessageDrawer.tagsTitle")}</strong>
+              <small>{t("assetGroupMessageDrawer.tagsHint")}</small>
+            </div>
+            {resourceTags.length > 0 ? (
+              <div className="asset-gmt-chat-tag-chips" role="list" aria-label={t("assetGroupMessageDrawer.currentTags")}>
+                {resourceTags.map((tag) => (
+                  <span
+                    key={tag.id}
+                    role="listitem"
+                    style={{ borderColor: tag.color, color: tag.color }}
+                    title={tag.is_system ? t("assetGroupMessageDrawer.systemTagLocked") : tag.name}
+                    aria-label={tag.is_system ? `${tag.name}. ${t("assetGroupMessageDrawer.systemTagLocked")}` : tag.name}
+                  >
+                    {tag.is_system ? <span className="asset-gmt-chat-tag-lock" aria-hidden="true">🔒</span> : null}
+                    <span className="asset-gmt-chat-tag-name">{tag.name}</span>
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <small className="asset-gmt-chat-tag-empty">{resourceTagsLoading ? t("assetGroupMessageDrawer.tagsLoading") : t("assetGroupMessageDrawer.noTags")}</small>
+            )}
+            {resourceTagEditingDisabled ? (
+              <div className="asset-gmt-chat-resource-disabled">
+                {resourceTagDisabledText}
+              </div>
+            ) : (
+              <>
+                <div className="asset-gmt-chat-tag-controls">
+                  <Dropdown
+                    multiselect
+                    className="asset-gmt-chat-tag-picker"
+                    aria-label={t("assetGroupMessageDrawer.selectTags")}
+                    placeholder={resourceTagsLoading ? t("assetGroupMessageDrawer.tagsLoading") : t("assetGroupMessageDrawer.selectTags")}
+                    value={t("assetGroupMessageDrawer.selectedTagCount", { count: selectedResourceTagIds.length })}
+                    selectedOptions={selectedResourceTagIds.map(String)}
+                    disabled={chatPreviewLoading || !chatPreview || !resourceTagsReady || resourceTagsLoading || resourceTagsSaving || quickTagCreating}
+                    onOptionSelect={(_, data) => {
+                      const selected = data.selectedOptions.map(Number).filter((tagId) => Number.isFinite(tagId) && tagId > 0);
+                      setSelectedResourceTagIds(Array.from(new Set([...selected, ...lockedResourceTagIds])));
+                    }}
+                  >
+                    {resourceTagOptions.map((tag) => (
+                      <Option key={tag.id} value={String(tag.id)} text={tag.name} disabled={Boolean(tag.is_system)}>
+                        {tag.is_system ? <><span aria-hidden="true">🔒 </span>{tag.name}</> : tag.name}
+                      </Option>
+                    ))}
+                  </Dropdown>
+                  <Button size="small" disabled={chatPreviewLoading || !chatPreview || !resourceTagsReady || !resourceTagsDirty || resourceTagsSaving || quickTagCreating} onClick={() => void saveResourceTags()}>
+                    {resourceTagsSaving ? t("assetGroupMessageDrawer.savingTags") : t("assetGroupMessageDrawer.saveTags")}
+                  </Button>
+                  <Input
+                    className="asset-gmt-chat-quick-tag-input"
+                    size="small"
+                    value={quickTagName}
+                    maxLength={80}
+                    aria-label={t("assetGroupMessageDrawer.newTagName")}
+                    placeholder={t("assetGroupMessageDrawer.newTagPlaceholder")}
+                    disabled={chatPreviewLoading || !chatPreview || !resourceTagsReady || quickTagCreating || resourceTagsSaving}
+                    onChange={(_, data) => setQuickTagName(data.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                        event.preventDefault();
+                        void quickCreateResourceTag();
+                      }
+                    }}
+                  />
+                  <Button size="small" disabled={chatPreviewLoading || !chatPreview || !resourceTagsReady || !quickTagName.trim() || quickTagCreating || resourceTagsSaving} onClick={() => void quickCreateResourceTag()}>
+                    {quickTagCreating ? t("assetGroupMessageDrawer.creatingTag") : t("assetGroupMessageDrawer.createAndAdd")}
+                  </Button>
+                </div>
+              </>
+            )}
+            {resourceTagFeedback && (
+              <div className={`asset-gmt-chat-tag-feedback asset-gmt-chat-tag-feedback-${resourceTagFeedback.tone}`} role="status">
+                {resourceTagFeedback.text}
+              </div>
+            )}
+          </section>
           {!chatPreviewLoading && chatPreviewError && <div className="asset-gmt-chat-state asset-gmt-chat-state-error">{chatPreviewError}</div>}
           {!chatPreviewLoading && !chatPreviewError && chatPreview && chatPreview.items.length === 0 && (
             <div className="asset-gmt-chat-state">最近没有可显示的文本消息，或当前候选账号无法读取消息。</div>
@@ -1315,7 +1707,12 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
           )}
         </DrawerBody>
         <DrawerFooter className="asset-gmt-chat-drawer-footer">
-          <Button disabled={!chatTarget || chatPreviewLoading} onClick={() => chatTarget && void loadChatPreview(chatTarget)}>{chatPreviewLoading ? "刷新中..." : "刷新"}</Button>
+          <Button
+            disabled={!chatTarget || chatPreviewLoading || resourceTagsSaving || quickTagCreating}
+            onClick={() => chatTarget && void loadChatPreview(chatTarget)}
+          >
+            {chatPreviewLoading ? t("assetGroupMessageDrawer.refreshing") : t("assetGroupMessageDrawer.refresh")}
+          </Button>
           <Button onClick={closeChatPreview}>关闭</Button>
         </DrawerFooter>
       </OverlayDrawer>
