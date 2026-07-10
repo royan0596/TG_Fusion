@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
   Checkbox,
@@ -287,6 +287,28 @@ function formatChatPreviewTime(value: string | undefined): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
   return date.toLocaleString("zh-CN", { hour12: false });
+}
+
+function chatAvatarSeed(message: ChatPreviewMessage): string {
+  const senderName = String(message.sender_name || "").trim();
+  const senderId = String(message.sender_id || "").trim();
+  return senderName || senderId || "unknown";
+}
+
+function chatAvatarInitials(message: ChatPreviewMessage): string {
+  const seed = chatAvatarSeed(message);
+  const normalized = seed.replace(/^@+/, "").trim();
+  const latinParts = normalized.match(/[A-Za-z0-9]+/g) || [];
+  if (latinParts.length >= 2) return `${latinParts[0]?.[0] || ""}${latinParts[1]?.[0] || ""}`.toUpperCase() || "?";
+  if (latinParts.length === 1) return latinParts[0].slice(0, 2).toUpperCase();
+  return Array.from(normalized).slice(0, 2).join("") || "?";
+}
+
+function chatAvatarStyle(message: ChatPreviewMessage): CSSProperties {
+  const palette = ["#2563eb", "#7c3aed", "#db2777", "#ea580c", "#0f766e", "#16a34a", "#4f46e5", "#0891b2"];
+  const seed = chatAvatarSeed(message);
+  const hash = Array.from(seed).reduce((sum, char) => sum + char.charCodeAt(0), 0);
+  return { backgroundColor: palette[hash % palette.length] || palette[0] };
 }
 
 function isInteractivePreviewTarget(value: EventTarget | null): boolean {
@@ -1262,16 +1284,24 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
           )}
           {!chatPreviewLoading && !chatPreviewError && chatPreview && chatPreview.items.length > 0 && (
             <div className="asset-gmt-chat-message-list" aria-label="最近群聊消息列表">
-              {chatPreview.items.map((message, index) => (
-                <article key={`${String(message.id ?? "message")}-${index}`} className="asset-gmt-chat-message">
-                  <header>
-                    <strong title={message.sender_name || String(message.sender_id || "")}>{message.sender_name || message.sender_id || "未知成员"}</strong>
-                    <span>{formatChatPreviewTime(message.date)}</span>
-                  </header>
-                  <p>{message.text || (message.has_media ? "[媒体消息]" : "[空消息]")}</p>
-                  {(message.outgoing || message.has_media) && <footer>{message.outgoing ? "本账号发出" : ""}{message.outgoing && message.has_media ? " · " : ""}{message.has_media ? "包含媒体" : ""}</footer>}
-                </article>
-              ))}
+              {chatPreview.items.map((message, index) => {
+                const senderLabel = String(message.sender_name || message.sender_id || "未知成员");
+                return (
+                  <article key={`${String(message.id ?? "message")}-${index}`} className={message.outgoing ? "asset-gmt-chat-message asset-gmt-chat-message-outgoing" : "asset-gmt-chat-message"}>
+                    <div className="asset-gmt-chat-avatar" style={chatAvatarStyle(message)} aria-hidden="true">
+                      {chatAvatarInitials(message)}
+                    </div>
+                    <div className="asset-gmt-chat-bubble">
+                      <header>
+                        <strong title={senderLabel}>{senderLabel}</strong>
+                        <span>{formatChatPreviewTime(message.date)}</span>
+                      </header>
+                      <p>{message.text || (message.has_media ? "[媒体消息]" : "[空消息]")}</p>
+                      {(message.outgoing || message.has_media) && <footer>{message.outgoing ? "本账号发出" : ""}{message.outgoing && message.has_media ? " · " : ""}{message.has_media ? "包含媒体" : ""}</footer>}
+                    </div>
+                  </article>
+                );
+              })}
             </div>
           )}
         </DrawerBody>

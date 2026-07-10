@@ -32,6 +32,7 @@ When configuring a batch group message task, users should be able to click a loa
 * Provide a refresh action in the drawer to re-fetch the selected group's recent messages.
 * Drawer shows group identity, link, selected/candidate account context, connection stage, message-reading stage, loading state, empty state, and error state.
 * Drawer shows recent group chat messages in a compact read-only list suitable for judging tone/topics/activity.
+* Message preview should visually read like a chat interface: deterministic sender avatars, sender/timestamp row, bubble-style message body, and visible outgoing/current-account differentiation when available.
 * MVP shows raw recent messages only; no AI summary, strategy suggestion, or persistent per-group strategy editing.
 * Preview must not change target selection unexpectedly when clicking a group row or preview button.
 

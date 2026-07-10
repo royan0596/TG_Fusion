@@ -203,6 +203,29 @@ setPreviewStages(Array.isArray(data.stages) ? data.stages : []);
 
 原因：账号自动连接和 Telegram 读取通常不是流式响应，用户需要知道当前是在连接账号还是读取消息；同时抽屉目标切换很快时，旧响应覆盖新目标会显示错误群的消息。
 
+### Convention: 群聊预览头像使用确定性前端占位
+
+群聊预览抽屉需要呈现消息界面时，头像应优先使用前端从 `sender_name` / `sender_id` 派生的确定性占位头像：稳定色块 + initials/首字符。不要为了预览头像去下载 Telegram profile photo，也不要复用消息媒体作为头像。
+
+```tsx
+function chatAvatarSeed(message: ChatPreviewMessage) {
+  return String(message.sender_name || message.sender_id || "unknown");
+}
+
+function chatAvatarInitials(message: ChatPreviewMessage) {
+  const seed = chatAvatarSeed(message).trim();
+  return seed.slice(0, 2).toUpperCase() || "?";
+}
+
+<span className="asset-gmt-chat-avatar" style={{ background: avatarColor(chatAvatarSeed(message)) }}>
+  {chatAvatarInitials(message)}
+</span>
+```
+
+消息列表应使用 chat-like row/bubble 布局：头像、发送者、时间、消息气泡分层展示；`outgoing` 可用于右对齐或高亮当前账号消息。头像是视觉辅助，不应成为 API 必填字段。
+
+原因：真实头像下载会额外触发 Telegram 资源请求、权限问题和媒体处理复杂度；群聊预览的 MVP 目标是快速判断群氛围，确定性占位能提供足够的视觉区分且无额外后端/网络成本。
+
 ### 任务弹窗表单必须使用分区网格
 
 复杂任务弹窗不要把 `<label>`、输入框、按钮直接顺序堆在一个流式容器里。凡是包含 8 个以上字段或跨多个业务概念的任务配置弹窗，必须使用分区卡片和响应式表单网格：标题/说明、字段标签、控件、帮助文本要有固定结构；桌面端优先 2 列或 3 列，窄屏收敛到 1 列。
