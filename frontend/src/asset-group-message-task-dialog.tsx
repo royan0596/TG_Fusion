@@ -444,6 +444,7 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
   const targetSelectAllRef = useRef<HTMLInputElement | null>(null);
   const copyNoticeTimerRef = useRef<number | null>(null);
   const chatPreviewRequestRef = useRef(0);
+  const resourceTagsSavingRef = useRef(false);
 
   useEffect(() => {
     if (!open) return;
@@ -495,6 +496,7 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     setResourceTagsReady(false);
     setResourceTagsLoading(false);
     setResourceTagsSaving(false);
+    resourceTagsSavingRef.current = false;
     setResourceTagFeedback(null);
     setQuickTagName("");
     setQuickTagCreating(false);
@@ -881,6 +883,7 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     chatPreviewRequestRef.current += 1;
     setResourceTagsLoading(false);
     setResourceTagsSaving(false);
+    resourceTagsSavingRef.current = false;
     setQuickTagCreating(false);
     setChatDrawerOpen(false);
   }
@@ -898,23 +901,26 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     setQuickTagName("");
     setResourceTagsLoading(false);
     setResourceTagsSaving(false);
+    resourceTagsSavingRef.current = false;
     setQuickTagCreating(false);
     setChatDrawerOpen(true);
     void loadChatPreview(target);
   }
 
-  async function saveResourceTags() {
+  async function saveResourceTags(tagIds: number[]) {
     const resourceId = Number(chatTarget?.tg_resource_id || 0);
-    if (!resourceId) return;
+    if (!resourceId || resourceTagsSavingRef.current) return;
     const requestId = chatPreviewRequestRef.current;
+    const confirmedTagIds = resourceTags.map((tag) => tag.id);
     const isCurrentResource = () => chatPreviewRequestRef.current === requestId && Number(chatTarget?.tg_resource_id || 0) === resourceId;
+    resourceTagsSavingRef.current = true;
     setResourceTagsSaving(true);
     setResourceTagFeedback(null);
     try {
       const response = await fetch(`${apiBase}/api/tg-resources/${resourceId}/tags`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ tag_ids: selectedResourceTagIds }),
+        body: JSON.stringify({ tag_ids: tagIds }),
       });
       const data = await response.json().catch(() => ({}));
       if (!isCurrentResource()) return;
@@ -926,12 +932,16 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
       setResourceTagFeedback({ tone: "success", text: t("assetGroupMessageDrawer.tagsSaved") });
     } catch (exc) {
       if (!isCurrentResource()) return;
+      setSelectedResourceTagIds(confirmedTagIds);
       setResourceTagFeedback({
         tone: "error",
         text: feedbackText(exc instanceof Error ? exc.message : exc, t("assetGroupMessageDrawer.tagSaveFailed")),
       });
     } finally {
-      if (isCurrentResource()) setResourceTagsSaving(false);
+      if (isCurrentResource()) {
+        resourceTagsSavingRef.current = false;
+        setResourceTagsSaving(false);
+      }
     }
   }
 
@@ -1016,8 +1026,6 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     : "保存并启动";
   const chatMetadata = chatPreview?.group_metadata || null;
   const lockedResourceTagIds = new Set(resourceTags.filter((tag) => Boolean(tag.is_system)).map((tag) => tag.id));
-  const resourceTagsDirty = selectedResourceTagIds.length !== resourceTags.length
-    || selectedResourceTagIds.some((tagId) => !resourceTags.some((tag) => tag.id === tagId));
   const currentPreviewStage = useMemo(() => {
     const activeStage = [...chatPreviewStages].reverse().find((stage) => stage.status === "active");
     if (activeStage) return activeStage;
@@ -1630,19 +1638,28 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
                     selectedOptions={selectedResourceTagIds.map(String)}
                     disabled={chatPreviewLoading || !chatPreview || !resourceTagsReady || resourceTagsLoading || resourceTagsSaving || quickTagCreating}
                     onOptionSelect={(_, data) => {
+                      if (resourceTagsSavingRef.current) return;
                       const selected = data.selectedOptions.map(Number).filter((tagId) => Number.isFinite(tagId) && tagId > 0);
-                      setSelectedResourceTagIds(Array.from(new Set([...selected, ...lockedResourceTagIds])));
+                      const nextSelectedTagIds = Array.from(new Set([...selected, ...lockedResourceTagIds]));
+                      const selectionChanged = nextSelectedTagIds.length !== selectedResourceTagIds.length
+                        || nextSelectedTagIds.some((tagId) => !selectedResourceTagIds.includes(tagId));
+                      if (!selectionChanged) return;
+                      setSelectedResourceTagIds(nextSelectedTagIds);
+                      void saveResourceTags(nextSelectedTagIds);
                     }}
                   >
                     {resourceTagOptions.map((tag) => (
-                      <Option key={tag.id} value={String(tag.id)} text={tag.name} disabled={Boolean(tag.is_system)}>
+                      <Option
+                        key={tag.id}
+                        value={String(tag.id)}
+                        text={tag.name}
+                        aria-label={tag.is_system ? `${tag.name}. ${t("assetGroupMessageDrawer.systemTagLocked")}` : tag.name}
+                        disabled={Boolean(tag.is_system)}
+                      >
                         {tag.is_system ? <><span aria-hidden="true">🔒 </span>{tag.name}</> : tag.name}
                       </Option>
                     ))}
                   </Dropdown>
-                  <Button size="small" disabled={chatPreviewLoading || !chatPreview || !resourceTagsReady || !resourceTagsDirty || resourceTagsSaving || quickTagCreating} onClick={() => void saveResourceTags()}>
-                    {resourceTagsSaving ? t("assetGroupMessageDrawer.savingTags") : t("assetGroupMessageDrawer.saveTags")}
-                  </Button>
                   <Input
                     className="asset-gmt-chat-quick-tag-input"
                     size="small"

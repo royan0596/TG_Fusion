@@ -40,6 +40,32 @@
 
 <!-- 如何应用样式（CSS modules、styled-components、Tailwind 等） -->
 
+### Convention: Fluent 表单控件放入网格时必须允许收缩
+
+Fluent `Dropdown`、`Input` 等控件放入 CSS Grid 时，弹性列应使用 `minmax(0, 1fr)`，控件根节点同时设置 `min-width: 0`。如果同一区域同时包含宽下拉框和输入/按钮组合，优先让下拉框独占一行，避免 Fluent 控件的固有最小尺寸侵入相邻网格列。
+
+```css
+.tag-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+
+.tag-picker,
+.tag-input {
+  width: 100%;
+  min-width: 0;
+}
+
+.tag-picker {
+  grid-column: 1 / -1;
+}
+```
+
+窄屏断点应把网格收敛为单列，并让操作按钮占满列宽。不要使用多个带正数下限的 `minmax(140px, 1fr)` 列强行排列 Fluent 控件；容器宽度不足时，即使视觉上分配了列，控件仍可能横向重叠。
+
+原因：Fluent 控件根节点可能保留内容驱动的最小尺寸，CSS Grid 默认也不会让 `1fr` 轨道缩到其 min-content 以下；两者叠加会造成下拉框覆盖后续输入框或按钮。
+
 ### 账号网格状态列
 
 账号列表使用 Fluent `DataGrid` 加自定义 CSS 网格列宽。状态列展示本地化后的 `status-chip`，不得套用通用省略号规则；如果状态文案较长，应优先给状态列和 chip 足够宽度，并让外层表格保持横向滚动。
