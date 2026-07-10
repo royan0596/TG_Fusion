@@ -1153,6 +1153,8 @@
 }
 
 .asset-gmt-chat-avatar {
+  position: relative;
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1167,6 +1169,16 @@
   font-weight: 800;
   letter-spacing: 0.01em;
   text-transform: uppercase;
+}
+
+.asset-gmt-chat-avatar img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: inherit;
+  background: inherit;
 }
 
 .asset-gmt-chat-bubble {

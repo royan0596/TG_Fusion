@@ -203,9 +203,9 @@ setPreviewStages(Array.isArray(data.stages) ? data.stages : []);
 
 原因：账号自动连接和 Telegram 读取通常不是流式响应，用户需要知道当前是在连接账号还是读取消息；同时抽屉目标切换很快时，旧响应覆盖新目标会显示错误群的消息。
 
-### Convention: 群聊预览头像使用确定性前端占位
+### Convention: 群聊预览头像真实图片可选，占位兜底必备
 
-群聊预览抽屉需要呈现消息界面时，头像应优先使用前端从 `sender_name` / `sender_id` 派生的确定性占位头像：稳定色块 + initials/首字符。不要为了预览头像去下载 Telegram profile photo，也不要复用消息媒体作为头像。
+群聊预览抽屉需要呈现消息界面时，头像必须先有前端从 `sender_name` / `sender_id` 派生的确定性占位：稳定色块 + initials/首字符。后端如果返回 `avatar_url`，前端可以在占位头像上方渲染真实头像图片；图片加载失败时必须隐藏图片，露出占位头像，不得显示 broken-image 图标或让布局跳动。
 
 ```tsx
 function chatAvatarSeed(message: ChatPreviewMessage) {
@@ -219,12 +219,22 @@ function chatAvatarInitials(message: ChatPreviewMessage) {
 
 <span className="asset-gmt-chat-avatar" style={{ background: avatarColor(chatAvatarSeed(message)) }}>
   {chatAvatarInitials(message)}
+  {message.avatar_url ? (
+    <img
+      alt=""
+      className="asset-gmt-chat-avatar-img"
+      src={message.avatar_url}
+      onError={(event) => {
+        event.currentTarget.style.display = "none";
+      }}
+    />
+  ) : null}
 </span>
 ```
 
-消息列表应使用 chat-like row/bubble 布局：头像、发送者、时间、消息气泡分层展示；`outgoing` 可用于右对齐或高亮当前账号消息。头像是视觉辅助，不应成为 API 必填字段。
+消息列表应使用 chat-like row/bubble 布局：头像、发送者、时间、消息气泡分层展示；`outgoing` 可用于右对齐或高亮当前账号消息。头像是视觉辅助，`avatar_url` 不应成为 API 必填字段，也不能影响消息文本渲染。
 
-原因：真实头像下载会额外触发 Telegram 资源请求、权限问题和媒体处理复杂度；群聊预览的 MVP 目标是快速判断群氛围，确定性占位能提供足够的视觉区分且无额外后端/网络成本。
+原因：真实 Telegram 头像存在权限、匿名 sender、下载失败和体积问题；确定性占位保证所有消息都能稳定显示，真实头像只作为渐进增强。
 
 ### 任务弹窗表单必须使用分区网格
 

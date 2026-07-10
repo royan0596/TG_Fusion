@@ -51,6 +51,7 @@ type ChatPreviewMessage = {
   text: string;
   sender_name?: string;
   sender_id?: string | number | null;
+  avatar_url?: string;
   date?: string;
   outgoing?: boolean;
   has_media?: boolean;
@@ -1290,6 +1291,14 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
                   <article key={`${String(message.id ?? "message")}-${index}`} className={message.outgoing ? "asset-gmt-chat-message asset-gmt-chat-message-outgoing" : "asset-gmt-chat-message"}>
                     <div className="asset-gmt-chat-avatar" style={chatAvatarStyle(message)} aria-hidden="true">
                       {chatAvatarInitials(message)}
+                      {message.avatar_url && (
+                        <img
+                          alt=""
+                          loading="lazy"
+                          src={message.avatar_url}
+                          onError={(event) => { event.currentTarget.style.display = "none"; }}
+                        />
+                      )}
                     </div>
                     <div className="asset-gmt-chat-bubble">
                       <header>

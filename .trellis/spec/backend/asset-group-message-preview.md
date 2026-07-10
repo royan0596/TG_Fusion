@@ -43,7 +43,8 @@ POST /api/tasks/asset-group-message/group-chat-preview
       "sender": "Alice",
       "date": "2026-07-10T12:34:56+00:00",
       "outgoing": false,
-      "has_media": false
+      "has_media": false,
+      "avatar_url": "data:image/jpeg;base64,..."
     }
   ],
   "total": 1,
@@ -70,6 +71,8 @@ POST /api/tasks/asset-group-message/group-chat-preview
 * 自动连接成功后必须重新从 `TELEGRAM_CLIENTS` 获取 client，再读取群消息。
 * 响应必须包含结构化阶段：`stage` 和 `stages[]`。阶段状态只使用 `active`、`done`、`failed`、`skipped` 等 UI 可映射值。
 * 消息 payload 必须保持紧凑，不下载媒体；文本和 sender 名称必须截断到安全长度。
+* `avatar_url` 是可选字段，只能用于视觉辅助。后端可以 best-effort 下载真实 Telegram sender profile photo，但必须按 sender 去重、最多下载 20 个 sender 头像、优先小图、单头像最大 128 KiB，并给每个头像下载设置短 timeout。
+* 头像下载失败、sender 缺失、匿名管理员、频道/群身份等非个人 sender 必须静默省略 `avatar_url`，让前端回退占位头像；不得因为头像失败导致整次群聊预览失败。
 * 预览是只读操作：不得写 `tg_resources.availability`，不得写 `conversation_messages`，不得触发 AI 摘要、发送消息或单群策略持久化。
 
 ### 4. Validation & Error Matrix
@@ -84,17 +87,22 @@ POST /api/tasks/asset-group-message/group-chat-preview
 | 账号能解析群但读取消息失败 | 记录 read failed，继续尝试下一个候选账号 |
 | 所有候选账号失败 | 返回最后的阶段列表和可读 `message` |
 | 群没有可显示文本消息 | 返回 `ok=true`、`items=[]`、`total=0`，由前端显示空状态 |
+| sender 头像不可访问或下载超时 | 当前 message 不带 `avatar_url`，预览仍成功 |
+| 最近消息来自超过 20 个不同个人 sender | 只尝试前 20 个 sender 头像，其它 message 不带 `avatar_url` |
+| 单个头像下载结果超过 128 KiB | 丢弃该头像，当前 message 不带 `avatar_url` |
 
 ### 5. Good/Base/Bad Cases
 * Good：账号 101 未在线，接口调用 `connect_account(101)` 成功后读取群消息，并返回 connect/read/success 阶段供抽屉展示。
-* Base：账号 101 已在线，接口返回 connect skipped/read done/success，不重复连接。
+* Base：账号 101 已在线，接口返回 connect skipped/read done/success，不重复连接；消息带有最多 20 个 sender 的 `avatar_url`，其它消息由前端占位头像兜底。
 * Bad：读取失败后调用 `mark_tg_resource_availability(group_link, "muted")`，把账号级读取失败污染为全局资源不可用。
+* Bad：逐条消息顺序下载头像，或把头像下载异常作为预览接口失败返回。
 
 ### 6. Tests Required
 * 已在线候选账号：断言不调用 `connect_account()`，返回 `ok=true` 和消息列表。
 * 未在线候选账号：断言调用 `connect_account(account_id)`，连接后使用该账号读取消息。
 * 无候选账号：断言响应包含 `ok=false`、可读 `message` 和 `stages`。
 * 空 `group_link`：断言响应包含失败 `stage` / `stages`，避免前端阶段 UI 缺字段。
+* 头像：断言 sender 去重、最多下载 20 个头像、头像失败不影响 `ok=true` 和消息列表序列化。
 * 只读边界：代码 review 必须确认该接口不写资源可用性和会话表。
 
 ### 7. Wrong vs Correct
@@ -129,4 +137,21 @@ except Exception:
 except Exception as exc:
     stages[-1] = _group_chat_preview_stage("read", "failed", f"账号 {account_id} 读取失败：{exc}", account_id)
     continue
+```
+
+#### Wrong
+
+```python
+for message in messages:
+    message["avatar_url"] = await client.download_profile_photo(message["sender"], file=bytes)
+```
+
+#### Correct
+
+```python
+sender_entities = _dedupe_person_senders(messages)[:20]
+avatar_results = await asyncio.gather(*[
+    _download_preview_avatar(client, sender, timeout_seconds=2.0)
+    for sender in sender_entities
+])
 ```

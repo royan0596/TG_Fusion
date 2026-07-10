@@ -1883,7 +1883,96 @@ def _compact_preview_text(value: Any, max_length: int = 4000) -> str:
     return f"{text[:max_length]}..."
 
 
-def _serialize_group_chat_message(message: Any) -> dict[str, Any]:
+def _group_chat_sender_avatar_key(message: Any) -> str:
+    sender_id = getattr(message, "sender_id", None)
+    if sender_id is not None:
+        return str(sender_id)
+    sender = getattr(message, "sender", None)
+    if not sender:
+        return ""
+    entity_id = getattr(sender, "id", None)
+    if entity_id is not None:
+        return str(entity_id)
+    username = str(getattr(sender, "username", "") or "").strip()
+    return username.lower()
+
+
+def _group_chat_sender_avatar_entity(message: Any) -> tuple[str, Any] | None:
+    key = _group_chat_sender_avatar_key(message)
+    if not key:
+        return None
+    sender = getattr(message, "sender", None)
+    if not sender:
+        return None
+
+    # Anonymous admin/channel messages can expose the chat/channel as sender.
+    # Those are not person senders and should keep the deterministic fallback.
+    has_person_name = any(str(getattr(sender, attr, "") or "").strip() for attr in ("first_name", "last_name", "username"))
+    if getattr(sender, "title", None) and not has_person_name:
+        return None
+    return key, sender
+
+
+async def _download_profile_photo_bytes(download_profile_photo: Any, sender: Any, timeout_seconds: float) -> bytes | None:
+    try:
+        try:
+            avatar_bytes = await asyncio.wait_for(download_profile_photo(sender, file=bytes, download_big=False), timeout=timeout_seconds)
+        except TypeError:
+            avatar_bytes = await asyncio.wait_for(download_profile_photo(sender, file=bytes), timeout=timeout_seconds)
+    except Exception:
+        return None
+    if isinstance(avatar_bytes, bytearray):
+        avatar_bytes = bytes(avatar_bytes)
+    if not isinstance(avatar_bytes, bytes) or not avatar_bytes:
+        return None
+    return avatar_bytes
+
+
+async def _download_group_chat_sender_avatars(
+    client: Any,
+    messages: list[Any],
+    max_senders: int = 20,
+    max_avatar_bytes: int = 128 * 1024,
+) -> dict[str, str]:
+    """Best-effort sender avatar fetch for group chat preview.
+
+    Downloads at most one profile photo per unique sender and never raises to the
+    preview endpoint. The preview remains read-only and falls back to frontend
+    deterministic avatars when photos are unavailable.
+    """
+    download_profile_photo = getattr(client, "download_profile_photo", None)
+    if not callable(download_profile_photo):
+        return {}
+
+    sender_entities: dict[str, Any] = {}
+    for message in messages:
+        sender_entry = _group_chat_sender_avatar_entity(message)
+        if not sender_entry:
+            continue
+        key, sender = sender_entry
+        if key in sender_entities:
+            continue
+        sender_entities[key] = sender
+        if len(sender_entities) >= max_senders:
+            break
+
+    async def fetch_one(key: str, sender: Any) -> tuple[str, str] | None:
+        avatar_bytes = await _download_profile_photo_bytes(download_profile_photo, sender, timeout_seconds=5)
+        if not avatar_bytes or len(avatar_bytes) > max_avatar_bytes:
+            return None
+        return key, f"data:image/jpeg;base64,{base64.b64encode(avatar_bytes).decode('ascii')}"
+
+    results = await asyncio.gather(*(fetch_one(key, sender) for key, sender in sender_entities.items()))
+    avatars: dict[str, str] = {}
+    for result in results:
+        if not result:
+            continue
+        key, avatar_url = result
+        avatars[key] = avatar_url
+    return avatars
+
+
+def _serialize_group_chat_message(message: Any, avatar_url: str | None = None) -> dict[str, Any]:
     sender = getattr(message, "sender", None)
     sender_id = getattr(message, "sender_id", None)
     date_value = getattr(message, "date", None)
@@ -1896,6 +1985,7 @@ def _serialize_group_chat_message(message: Any) -> dict[str, Any]:
         "text": _compact_preview_text(getattr(message, "text", None) or getattr(message, "message", None) or ""),
         "sender_id": str(sender_id) if sender_id is not None else None,
         "sender_name": _compact_preview_text(_compact_sender_name(sender), 120),
+        "avatar_url": avatar_url or "",
         "date": date_text,
         "outgoing": bool(getattr(message, "out", False)),
         "has_media": bool(getattr(message, "media", None)),
@@ -1990,9 +2080,15 @@ async def preview_asset_group_message_group_chat(payload: GroupChatPreviewPayloa
             stages.append(_group_chat_preview_stage("read", "active", f"账号 {account_id} 正在读取最近群聊消息", account_id))
             entity = await client.get_entity(group_link)
             group_name = str(getattr(entity, "title", "") or "")
-            messages: list[dict[str, Any]] = []
+            raw_messages: list[Any] = []
             async for message in client.iter_messages(entity, limit=limit):
-                item = _serialize_group_chat_message(message)
+                raw_item = _serialize_group_chat_message(message)
+                if raw_item["text"] or raw_item["has_media"]:
+                    raw_messages.append(message)
+            avatar_map = await _download_group_chat_sender_avatars(client, raw_messages)
+            messages: list[dict[str, Any]] = []
+            for message in raw_messages:
+                item = _serialize_group_chat_message(message, avatar_map.get(_group_chat_sender_avatar_key(message)))
                 if item["text"] or item["has_media"]:
                     messages.append(item)
             stages[-1] = _group_chat_preview_stage("read", "done", f"读取完成，共 {len(messages)} 条可显示消息", account_id)

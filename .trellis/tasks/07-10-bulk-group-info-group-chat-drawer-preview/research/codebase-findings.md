@@ -23,7 +23,7 @@
 * Do not update `tg_resources.availability` from this read-only preview. Account-level read failures should be reported to the drawer only, not persisted globally.
 * Keep message payload compact: id, text, sender/display name if cheaply available, date/time, outgoing/media flags where available. Avoid downloading media.
 * Frontend should stop event propagation from preview controls so checkbox selection remains independent.
-* Chat preview avatars can stay fully frontend-deterministic for the MVP: derive initials and a stable color from `sender_name` / `sender_id`, avoiding Telegram profile photo or media downloads.
+* Chat preview avatars now support best-effort real Telegram sender profile photos. The backend deduplicates by sender, caps downloads, applies short timeouts and size limits, and omits `avatar_url` for missing/unavailable/anonymous senders. The frontend keeps deterministic initials/color placeholders as the required fallback.
 * Keep MVP raw-message only. No AI summary, strategy generation, sending, or per-group strategy persistence.
 
 ## Verification Suggestions
