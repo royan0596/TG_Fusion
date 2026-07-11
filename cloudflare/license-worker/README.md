@@ -20,6 +20,7 @@ Cloudflare Workers + D1 授权服务，用于管理免费版 / PRO 版 / Team �
 - `POST /admin/licenses/renew`：续费。
 - `POST /admin/licenses/revoke`：作废授权码。
 - `POST /admin/licenses/remove-device`：解绑设备。
+- `POST /admin/ai-config/test`：使用当前未保存的表单配置测试 AI 上游连通性，不消耗客户配额。
 
 ## 部署步骤
 
@@ -38,6 +39,14 @@ npx wrangler secret put LICENSE_SIGNING_KEY
 
 npx wrangler deploy
 ```
+
+## Grok AI Gateway 配置
+
+在管理后台的“AI 模型配置”中选择 `Grok`，默认模型和 Provider Base URL 分别为 `grok-4` 与 `https://api.x.ai/v1`。Grok 通过已配置上游凭据的 Cloudflare AI Gateway 调用，不需要为 Worker 新增 xAI API Key Secret。
+
+AI Gateway URL 沿用项目的 `.../compat` 格式；Worker 会将其规范化为 `.../grok/chat/completions`。未配置 AI Gateway URL 时，Worker 会因缺少 Grok 直连凭据而拒绝调用。
+
+“测试 AI”可直接验证当前表单中尚未保存的配置。测试请求仅验证真实上游连通性，不需要客户授权码或设备，也不会消耗客户 AI 配额或保存测试配置。
 
 ## 第一版人工发码流程
 

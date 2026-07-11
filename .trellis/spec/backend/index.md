@@ -14,6 +14,7 @@
 | [批量群组信息预览接口](./asset-group-message-preview.md) | 目标群聊天预览、自动连接候选账号、阶段响应和只读边界 | 已记录 |
 | [批量加群运行时](./bulk-join-groups-runtime.md) | 每群目标覆盖、账号换号、断线和陈旧 running 状态契约 | 已记录 |
 | [数据库查询契约](./database-query-contracts.md) | SQLite/aiosqlite 跨表查询、同名列和详情接口字段回显契约 | 已记录 |
+| [授权 Worker AI 配置](./license-worker-ai-configuration.md) | AI Provider 配置、Gateway 凭据边界与管理员连通性测试契约 | 已记录 |
 
 ---
 

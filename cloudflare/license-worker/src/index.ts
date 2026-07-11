@@ -50,6 +50,14 @@ type DeviceRow = {
 
 type QuotaMap = Record<string, number | boolean>;
 
+type AiConfig = {
+  enabled: boolean;
+  provider: string;
+  model: string;
+  baseUrl: string;
+  gatewayUrl: string;
+};
+
 const ADMIN_QUOTA_FIELDS: Array<{ key: string; label: string; type?: "boolean" }> = [
   { key: "max_running_tasks", label: "同时运行任务" },
   { key: "max_tasks", label: "任务总数" },
@@ -194,7 +202,7 @@ function normalizeBillingPeriod(value: unknown): string {
 
 function normalizeProvider(value: unknown): string {
   const provider = clampStr(value, 32).toLowerCase();
-  if (["openai", "deepseek", "openrouter", "kimi", "qwen", "doubao", "zhipu", "gemini", "custom"].includes(provider)) return provider;
+  if (["openai", "deepseek", "openrouter", "kimi", "qwen", "doubao", "zhipu", "grok", "gemini", "custom"].includes(provider)) return provider;
   return "openai";
 }
 
@@ -207,6 +215,7 @@ function defaultModelForProvider(provider: string): string {
     qwen: "qwen-plus",
     doubao: "doubao-1-5-lite-32k-250115",
     zhipu: "glm-4-flash",
+    grok: "grok-4",
     gemini: "gemini-1.5-flash",
   };
   return models[provider] || models.openai;
@@ -221,6 +230,7 @@ function defaultBaseUrlForProvider(provider: string): string {
     qwen: "https://dashscope.aliyuncs.com/compatible-mode/v1",
     doubao: "https://ark.cn-beijing.volces.com/api/v3",
     zhipu: "https://open.bigmodel.cn/api/paas/v4",
+    grok: "https://api.x.ai/v1",
   };
   return urls[provider] || urls.openai;
 }
@@ -364,7 +374,19 @@ async function getConfigValue(env: Env, key: string): Promise<string> {
   }
 }
 
-async function getAiConfig(env: Env): Promise<{ enabled: boolean; provider: string; model: string; baseUrl: string; gatewayUrl: string }> {
+function normalizeAiConfigInput(payload: Record<string, unknown>): AiConfig {
+  const provider = normalizeProvider(payload.ai_provider || payload.provider);
+  const enabledValue = String(payload.ai_enabled ?? payload.enabled ?? "true").trim().toLowerCase();
+  return {
+    enabled: !["0", "false", "off", "no"].includes(enabledValue),
+    provider,
+    model: clampStr(payload.ai_model_name || payload.model, 128, defaultModelForProvider(provider)),
+    baseUrl: clampStr(payload.ai_base_url || payload.base_url, 300, defaultBaseUrlForProvider(provider)),
+    gatewayUrl: clampStr(payload.ai_gateway_url || payload.gateway_url, 500),
+  };
+}
+
+async function getAiConfig(env: Env): Promise<AiConfig> {
   const provider = normalizeProvider((await getConfigValue(env, "ai_provider")) || env.AI_PROVIDER || "openai");
   const model = clampStr((await getConfigValue(env, "ai_model_name")) || env.AI_MODEL_NAME || defaultModelForProvider(provider), 128, defaultModelForProvider(provider));
   const baseUrl = clampStr((await getConfigValue(env, "ai_base_url")) || env.AI_BASE_URL || defaultBaseUrlForProvider(provider), 300, defaultBaseUrlForProvider(provider));
@@ -386,6 +408,30 @@ function getProviderApiKey(env: Env, provider: string): string {
     custom: env.OPENAI_API_KEY,
   };
   return String(keys[provider] || "").trim();
+}
+
+function sanitizeAiTestError(error: unknown, env: Env): string {
+  let message = error instanceof Error ? error.message : "AI 请求失败";
+  const secrets = [
+    env.AI_GATEWAY_TOKEN,
+    env.OPENAI_API_KEY,
+    env.DEEPSEEK_API_KEY,
+    env.OPENROUTER_API_KEY,
+    env.KIMI_API_KEY,
+    env.QWEN_API_KEY,
+    env.DOUBAO_API_KEY,
+    env.ZHIPU_API_KEY,
+    env.GEMINI_API_KEY,
+  ].map((value) => String(value || "").trim()).filter(Boolean);
+  for (const secret of secrets) {
+    message = message.split(secret).join("[REDACTED]");
+    message = message.split(encodeURIComponent(secret)).join("[REDACTED]");
+  }
+  message = message
+    .replace(/\bBearer\s+[^\s,;"']+/gi, "Bearer [REDACTED]")
+    .replace(/([?&](?:key|api[_-]?key|token|access[_-]?token)=)[^&\s]+/gi, "$1[REDACTED]")
+    .replace(/((?:authorization|api[_-]?key|token)\s*[:=]\s*)[^\s,;}]+/gi, "$1[REDACTED]");
+  return clampStr(message, 300, "AI 请求失败");
 }
 
 function normalizeGatewayChatEndpoint(rawUrl: string, provider: string): string {
@@ -715,7 +761,7 @@ async function resolveLicenseForDevice(env: Env, licenseKeyInput: unknown, devic
   return { license, deviceId, quota: parseQuotaJson(license.quota_override_json, defaultQuota) };
 }
 
-async function callOpenAiCompatible(env: Env, config: { provider: string; model: string; baseUrl: string; gatewayUrl: string }, apiKey: string, messages: Array<Record<string, string>>, maxTokens: number): Promise<string> {
+async function callOpenAiCompatible(env: Env, config: { provider: string; model: string; baseUrl: string; gatewayUrl: string }, apiKey: string, messages: Array<Record<string, string>>, maxTokens: number, temperature = 0.8): Promise<string> {
   const endpoint = config.gatewayUrl ? normalizeGatewayChatEndpoint(config.gatewayUrl, config.provider) : `${config.baseUrl.replace(/\/$/, "")}/chat/completions`;
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   const gatewayToken = String(env.AI_GATEWAY_TOKEN || "").trim();
@@ -724,7 +770,7 @@ async function callOpenAiCompatible(env: Env, config: { provider: string; model:
   const response = await fetch(endpoint, {
     method: "POST",
     headers,
-    body: JSON.stringify({ model: config.model, messages, temperature: 0.8, max_tokens: maxTokens }),
+    body: JSON.stringify({ model: config.model, messages, temperature, max_tokens: maxTokens }),
   });
   const text = await response.text();
   let data: any = {};
@@ -738,7 +784,7 @@ async function callOpenAiCompatible(env: Env, config: { provider: string; model:
   return textResult;
 }
 
-async function callGemini(env: Env, config: { model: string; gatewayUrl: string }, apiKey: string, messages: Array<Record<string, string>>, maxTokens: number): Promise<string> {
+async function callGemini(env: Env, config: { model: string; gatewayUrl: string }, apiKey: string, messages: Array<Record<string, string>>, maxTokens: number, temperature = 0.8): Promise<string> {
   const prompt = messages.map((item) => item.content || "").join("\n\n").trim();
   const endpoint = config.gatewayUrl || `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(config.model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
   const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -749,7 +795,7 @@ async function callGemini(env: Env, config: { model: string; gatewayUrl: string 
     headers,
     body: JSON.stringify({
       contents: [{ role: "user", parts: [{ text: prompt }] }],
-      generationConfig: { temperature: 0.8, maxOutputTokens: maxTokens },
+      generationConfig: { temperature, maxOutputTokens: maxTokens },
     }),
   });
   const text = await response.text();
@@ -822,12 +868,13 @@ async function handleAdminAiConfig(request: Request, env: Env): Promise<Response
   if (request.method !== "POST" && request.method !== "PUT") return badRequest("method_not_allowed");
   const payload = await readJson(request);
   if (!payload || typeof payload !== "object") return badRequest("invalid_json");
+  const config = normalizeAiConfigInput(payload);
   const updates: Record<string, string> = {
-    ai_enabled: String(payload.ai_enabled ?? payload.enabled ?? "true"),
-    ai_provider: normalizeProvider(payload.ai_provider || payload.provider),
-    ai_model_name: clampStr(payload.ai_model_name || payload.model, 128),
-    ai_base_url: clampStr(payload.ai_base_url || payload.base_url, 300),
-    ai_gateway_url: clampStr(payload.ai_gateway_url || payload.gateway_url, 500),
+    ai_enabled: String(config.enabled),
+    ai_provider: config.provider,
+    ai_model_name: config.model,
+    ai_base_url: config.baseUrl,
+    ai_gateway_url: config.gatewayUrl,
   };
   const current = unixNow();
   for (const [key, value] of Object.entries(updates)) {
@@ -838,6 +885,39 @@ async function handleAdminAiConfig(request: Request, env: Env): Promise<Response
   }
   await writeAuditLog(env, env.ADMIN_USER || "admin", "update_ai_config", "", null, updates, clampStr(payload.note, 500));
   return jsonResponse({ ok: true, config: await getAiConfig(env) });
+}
+
+async function handleAdminAiConfigTest(request: Request, env: Env): Promise<Response> {
+  if (request.method !== "POST") return badRequest("method_not_allowed");
+  const payload = await readJson(request);
+  if (!payload || typeof payload !== "object") return badRequest("invalid_json");
+
+  const config = normalizeAiConfigInput(payload);
+  if (!config.enabled) return jsonResponse({ ok: false, message: "AI 服务已在当前配置中停用，请先启用后再测试" }, { status: 503 });
+
+  const apiKey = getProviderApiKey(env, config.provider);
+  if (!apiKey && !config.gatewayUrl) {
+    return jsonResponse({ ok: false, message: "AI 服务未配置 API Key 或 Cloudflare AI Gateway 地址" }, { status: 503 });
+  }
+
+  const startedAt = Date.now();
+  const messages = [{ role: "user", content: "请只回复：AI 连接测试成功" }];
+  try {
+    const text = config.provider === "gemini"
+      ? await callGemini(env, config, apiKey, messages, 16, 0)
+      : await callOpenAiCompatible(env, config, apiKey, messages, 16, 0);
+    if (!text) throw new Error("AI 服务返回空内容");
+    return jsonResponse({
+      ok: true,
+      provider: config.provider,
+      model: config.model,
+      latency_ms: Date.now() - startedAt,
+      text: clampStr(text, 200),
+    });
+  } catch (error) {
+    const message = sanitizeAiTestError(error, env);
+    return jsonResponse({ ok: false, message: `AI 连接测试失败：${message}` }, { status: 502 });
+  }
 }
 
 async function handleAdminCreate(request: Request, env: Env): Promise<Response> {
@@ -1078,6 +1158,7 @@ function renderAdminPage(appName: string, authorizationHeader: string): string {
       textarea { min-height: 72px; resize: vertical; }
       button { background: #2563eb; color: white; border: 0; border-radius: 8px; padding: 10px 14px; cursor: pointer; }
       button.secondary { background: #334155; }
+      button:disabled { cursor: not-allowed; opacity: .65; }
       .actions { display: flex; gap: 8px; flex-wrap: wrap; }
       .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px,1fr)); gap: 12px; }
       .quota-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px,1fr)); gap: 12px; margin-top: 12px; }
@@ -1088,6 +1169,9 @@ function renderAdminPage(appName: string, authorizationHeader: string): string {
       .ai-config-grid { display: grid; grid-template-columns: 130px minmax(150px, .8fr) minmax(220px, 1fr) minmax(320px, 1.4fr); gap: 12px; align-items: end; margin-top: 12px; }
       .ai-config-grid label { display: grid; gap: 6px; color: #94a3b8; font-size: 13px; }
       .ai-config-help { margin-top: 10px; color: #94a3b8; font-size: 13px; line-height: 1.6; }
+      .ai-test-result { margin: 10px 0 0; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+      .ai-test-result.success { color: #7ee8b6; }
+      .ai-test-result.error { color: #f5a3ad; }
       .muted { color: #94a3b8; }
       .badge { padding: 3px 8px; border-radius: 999px; font-size: 12px; }
       .status-active { background: #053321; color: #7ee8b6; }
@@ -1129,11 +1213,14 @@ function renderAdminPage(appName: string, authorizationHeader: string): string {
             <h2>AI 模型配置</h2>
             <p class="muted" style="margin:6px 0 0;">这里控制内置 AI 实际调用的 provider、模型和 Cloudflare AI Gateway 地址，不会向客户端返回 API Key。</p>
           </div>
-          <button id="saveAiConfigBtn">保存 AI 配置</button>
+          <div class="actions">
+            <button id="saveAiConfigBtn">保存 AI 配置</button>
+            <button class="secondary" id="testAiConfigBtn">测试 AI</button>
+          </div>
         </div>
         <div class="ai-config-grid">
           <label><span>启用 AI</span><select id="aiEnabled"><option value="true">启用</option><option value="false">停用</option></select></label>
-          <label><span>Provider</span><select id="aiProvider"><option value="openai">OpenAI</option><option value="deepseek">DeepSeek</option><option value="openrouter">OpenRouter</option><option value="kimi">Kimi</option><option value="qwen">通义千问</option><option value="doubao">豆包</option><option value="zhipu">智谱 AI</option><option value="gemini">Gemini</option><option value="custom">自定义</option></select></label>
+          <label><span>Provider</span><select id="aiProvider"><option value="openai">OpenAI</option><option value="deepseek">DeepSeek</option><option value="openrouter">OpenRouter</option><option value="kimi">Kimi</option><option value="qwen">通义千问</option><option value="doubao">豆包</option><option value="zhipu">智谱 AI</option><option value="grok">Grok</option><option value="gemini">Gemini</option><option value="custom">自定义</option></select></label>
           <label><span>模型 ID</span><input id="aiModelName" placeholder="例如 gpt-4.1-mini" /></label>
           <label><span>AI Gateway URL / Base URL</span><input id="aiGatewayUrl" placeholder="优先填 Cloudflare AI Gateway 完整 chat/completions 地址" /></label>
         </div>
@@ -1141,6 +1228,7 @@ function renderAdminPage(appName: string, authorizationHeader: string): string {
           <label><span>Provider Base URL（未使用 AI Gateway 时作为直连兜底）</span><input id="aiBaseUrl" placeholder="例如 https://api.openai.com/v1" /></label>
         </div>
         <p class="ai-config-help">API Key 请使用 Cloudflare Secrets 配置，例如 OPENAI_API_KEY、DEEPSEEK_API_KEY、GEMINI_API_KEY。AI Gateway 地址和 provider key 不会出现在客户端设置页。</p>
+        <p class="ai-test-result muted" id="aiTestResult" role="status" aria-live="polite"></p>
       </div>
 
       <div class="panel">
@@ -1189,6 +1277,9 @@ function renderAdminPage(appName: string, authorizationHeader: string): string {
       const aiModelName = document.getElementById('aiModelName');
       const aiGatewayUrl = document.getElementById('aiGatewayUrl');
       const aiBaseUrl = document.getElementById('aiBaseUrl');
+      const saveAiConfigBtn = document.getElementById('saveAiConfigBtn');
+      const testAiConfigBtn = document.getElementById('testAiConfigBtn');
+      const aiTestResult = document.getElementById('aiTestResult');
 
       async function request(path, init) {
         const headers = new Headers((init && init.headers) || {});
@@ -1295,19 +1386,50 @@ function renderAdminPage(appName: string, authorizationHeader: string): string {
       }
 
       async function saveAiConfig() {
-        const payload = {
-          ai_enabled: aiEnabled.value,
-          ai_provider: aiProvider.value,
-          ai_model_name: aiModelName.value,
-          ai_gateway_url: aiGatewayUrl.value,
-          ai_base_url: aiBaseUrl.value,
-          note: '后台调整 AI 模型配置',
-        };
+        const payload = currentAiConfigPayload();
+        payload.note = '后台调整 AI 模型配置';
         const data = await request('/admin/ai-config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
         state.aiConfig = data.config || {};
         alert('AI 配置已保存。客户端下次请求立即生效。');
         await loadAiConfig();
       }
+
+      function currentAiConfigPayload() {
+        return {
+          ai_enabled: aiEnabled.value,
+          ai_provider: aiProvider.value,
+          ai_model_name: aiModelName.value,
+          ai_gateway_url: aiGatewayUrl.value,
+          ai_base_url: aiBaseUrl.value,
+        };
+      }
+
+      async function testAiConfig() {
+        if (testAiConfigBtn.disabled) return;
+        testAiConfigBtn.disabled = true;
+        saveAiConfigBtn.disabled = true;
+        testAiConfigBtn.textContent = '测试中...';
+        aiTestResult.className = 'ai-test-result muted';
+        aiTestResult.textContent = '正在使用当前表单配置连接 AI，请稍候...';
+        try {
+          const data = await request('/admin/ai-config/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(currentAiConfigPayload()) });
+          aiTestResult.className = 'ai-test-result success';
+          aiTestResult.textContent = '连接成功 · Provider：' + data.provider + ' · 模型：' + data.model + ' · 延迟：' + data.latency_ms + ' ms · 返回：' + data.text;
+        } catch (error) {
+          aiTestResult.className = 'ai-test-result error';
+          aiTestResult.textContent = error instanceof Error ? error.message : 'AI 连接测试失败';
+        } finally {
+          testAiConfigBtn.disabled = false;
+          saveAiConfigBtn.disabled = false;
+          testAiConfigBtn.textContent = '测试 AI';
+        }
+      }
+
+      aiProvider.addEventListener('change', () => {
+        if (aiProvider.value !== 'grok') return;
+        aiModelName.value = 'grok-4';
+        aiBaseUrl.value = 'https://api.x.ai/v1';
+      });
 
       async function saveQuotas() {
         if (!state.quotas) return;
@@ -1384,7 +1506,8 @@ function renderAdminPage(appName: string, authorizationHeader: string): string {
 
       document.getElementById('refreshBtn').addEventListener('click', () => void Promise.all([loadData(), loadQuotas(), loadAiConfig()]));
       document.getElementById('saveQuotasBtn').addEventListener('click', () => void saveQuotas());
-      document.getElementById('saveAiConfigBtn').addEventListener('click', () => void saveAiConfig());
+      saveAiConfigBtn.addEventListener('click', () => void saveAiConfig());
+      testAiConfigBtn.addEventListener('click', () => void testAiConfig());
       document.getElementById('createBtn').addEventListener('click', () => void createLicense());
       searchInput.addEventListener('input', renderLicenses);
       document.addEventListener('click', (event) => {
@@ -1427,6 +1550,7 @@ export default {
       await ensureDefaultPlanQuotas(env);
       if (path === '/admin') return htmlResponse(renderAdminPage(env.APP_NAME || 'Telegram AI 自动获客系统', request.headers.get('Authorization') || ''));
       if (path === '/admin/data') return handleAdminData(env);
+      if (path === '/admin/ai-config/test') return handleAdminAiConfigTest(request, env);
       if (path === '/admin/ai-config') return handleAdminAiConfig(request, env);
       if (path === '/admin/plan-quotas') return handleAdminPlanQuotas(request, env);
       if (path === '/admin/license-detail') return handleAdminLicenseDetail(request, env);
