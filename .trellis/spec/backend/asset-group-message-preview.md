@@ -183,3 +183,111 @@ avatar_results = await asyncio.gather(*[
     for sender in sender_entities
 ])
 ```
+
+---
+
+## Scenario: AI 群标签建议与确认应用
+
+### 1. Scope / Trigger
+
+触发条件：群聊天预览抽屉已成功读取群名称、近期消息和资源标签，用户主动请求 AI 判断标签。
+
+AI 分析必须保持只读；标签词表创建和资源关联只能发生在用户从当前抽屉内联确认建议后。确认应用必须是单事务追加，不能覆盖已有普通标签或系统标签。
+
+### 2. Signatures
+
+分析接口：
+
+```http
+POST /api/tasks/asset-group-message/suggest-tags
+```
+
+```json
+{
+  "group_name": "Example Group",
+  "messages": ["message one", "message two"],
+  "vocabulary": [
+    { "id": 5, "name": "重点群", "is_system": false }
+  ],
+  "current_tag_ids": [8]
+}
+```
+
+确认应用接口：
+
+```http
+POST /api/tg-resources/{resource_id}/tags/apply-ai-suggestions
+```
+
+```json
+{
+  "existing_tag_ids": [5],
+  "new_tag_names": ["行业交流"]
+}
+```
+
+### 3. Contracts
+
+* 分析接口必须复用 `generate_ai_text(..., scenario="group_tag_suggestions")`，由系统设置统一选择内置或自定义 AI，不得复制 Provider 分流逻辑。
+* 分析上下文使用实时群名称和最多 30 条抽屉消息；消息及标签名称必须在 API / AI 边界限制长度。
+* 系统标签不得进入 AI 可选词表，也不得作为可应用建议返回。
+* AI 返回值必须解析为字符串标签名称数组，经过 trim、大小写无关去重、已分配标签过滤后最多返回 3 项。
+* 每项建议必须明确返回 `kind="existing"` 及有效 `tag_id`，或 `kind="new"` 且不带可应用 ID。
+* 分析接口不得写 `tg_resource_categories`、`tg_resource_tag_links` 或其它业务表。
+* 前端必须在现有群聊天预览抽屉的标签控件下方内联展示建议，不得打开嵌套 dialog、drawer 或额外 overlay。
+* 建议默认选中但允许逐项取消；只有显式确认调用应用接口，取消、重试、关闭抽屉和切换目标都不得写标签。
+* 关闭抽屉、切换目标或取消分析时必须失效未完成请求，旧响应不得重新填充当前目标的建议。
+* 应用接口必须在单个 SQLite transaction 内校验资源和已有标签 ID、复用或创建普通标签、追加资源标签链接，并返回服务端确认后的完整 `resource_tags`。
+* 应用操作只追加，不删除当前普通标签或系统标签；任何一步失败必须整体回滚，包括本次新建的词表项。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 行为 |
+|---|---|
+| AI Provider、配额或网络失败 | 分析返回可读错误；不写标签，抽屉内联显示失败和重试入口 |
+| AI JSON 无效、标签数组缺失或包含非字符串值 | 返回解析错误，不得当作合法空建议 |
+| AI 合法返回空数组或结果均已分配 | 返回 `ok=true` 和空建议，由内联区域显示无建议状态 |
+| AI 返回重复或超过 3 个名称 | 规范化去重并截取前 3 个 |
+| AI 返回系统标签名称 | 过滤，不作为现有或新标签建议 |
+| 应用请求包含不存在或系统标签 ID | 整个 transaction 回滚，返回标签校验错误 |
+| 新标签名称无效、保留或导致总标签数超过 200 | 整个 transaction 回滚，不保留新词表项或部分链接 |
+| 抽屉已关闭、取消或切换目标后分析才返回 | 忽略陈旧响应，不重新显示建议 |
+
+### 5. Good/Base/Bad Cases
+
+* Good：AI 返回一个现有普通标签和一个新名称，用户取消新名称后确认；事务只追加所选现有标签，保留全部当前标签。
+* Base：AI 合法返回空建议；抽屉内联显示空状态，不调用应用接口。
+* Bad：分析结果到达后立即创建全局标签，或用多个前端请求逐项应用，导致用户取消前写入或失败后留下部分结果。
+* Bad：在群聊抽屉上再打开确认弹窗，使用户脱离当前聊天和标签上下文。
+
+### 6. Tests Required
+
+* AI 解析：断言规范化、大小写无关去重、已分配过滤、系统标签过滤和最多 3 项。
+* AI 错误：断言非字符串数组项和无效 JSON 返回解析失败，合法空数组仍成功。
+* Provider 边界：mock `generate_ai_text`，断言使用 `group_tag_suggestions` scenario，分析路径无数据库写入。
+* 应用事务：断言已有和新标签都只追加，当前普通/系统标签保持不变。
+* 应用回滚：构造无效已有 ID、系统标签或无效新名称，断言词表和链接均无部分写入。
+* 前端构建：TypeScript 和 production build 必须通过；source review 或交互测试确认无嵌套 overlay，取消/关闭/切换目标会使陈旧分析响应失效。
+
+### 7. Wrong vs Correct
+
+#### Wrong
+
+```typescript
+for (const suggestion of selectedSuggestions) {
+  await fetch(`/api/tg-resources/${resourceId}/tags/quick-create`, {
+    method: "POST",
+    body: JSON.stringify({ name: suggestion.name }),
+  });
+}
+```
+
+#### Correct
+
+```typescript
+await fetch(`/api/tg-resources/${resourceId}/tags/apply-ai-suggestions`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ existing_tag_ids: existingIds, new_tag_names: newNames }),
+});
+```

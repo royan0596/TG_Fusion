@@ -28,6 +28,7 @@ from app.db import bulk_update_tg_resource_category
 from app.db import bulk_add_tg_resource_tags
 from app.db import bulk_remove_tg_resource_tags
 from app.db import apply_tg_resource_ai_classification_suggestions
+from app.db import apply_ai_suggested_tg_resource_tags
 from app.db import bulk_delete_accounts
 from app.db import bulk_assign_account_proxies
 from app.db import bulk_move_accounts_to_group
@@ -197,6 +198,7 @@ from app.ai_preview import AiQuotaError
 from app.ai_preview import classify_groups_by_name_batch
 from app.ai_preview import generate_first_reply_preview
 from app.ai_preview import generate_group_message_preview
+from app.ai_preview import suggest_group_tags
 from app.ai_preview import test_ai_settings
 from app.ai_preview import analyze_group_profile
 from app.group_verification_runtime import click_verification_callback
@@ -1015,6 +1017,18 @@ class GroupMessagePreviewPayload(BaseModel):
     language: str = "zh-CN"
 
 
+class GroupTagSuggestionPayload(BaseModel):
+    group_name: str = ""
+    messages: list[str] = []
+    vocabulary: list[dict] = []
+    current_tag_ids: list[int] = []
+
+
+class ApplyGroupTagSuggestionsPayload(BaseModel):
+    existing_tag_ids: list[int] = []
+    new_tag_names: list[str] = []
+
+
 class TaskGroupRefreshPayload(BaseModel):
     group_link: str
     account_ids: list[int] = []
@@ -1648,6 +1662,22 @@ async def preview_group_messages(payload: GroupMessagePreviewPayload) -> dict:
         return {"items": [], "total": 0, "message": str(exc).strip() or "AI 群发预览生成失败"}
 
 
+@router.post("/tasks/asset-group-message/suggest-tags")
+async def suggest_asset_group_message_tags(payload: GroupTagSuggestionPayload) -> dict:
+    try:
+        items = await suggest_group_tags(
+            group_name=payload.group_name,
+            messages=payload.messages,
+            vocabulary=payload.vocabulary,
+            current_tag_ids=payload.current_tag_ids,
+        )
+        return {"ok": True, "items": items, "total": len(items)}
+    except AiQuotaError as exc:
+        return {"ok": False, "items": [], "total": 0, "license_blocked": True, "message": str(exc), "ai_usage": exc.ai_usage}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "items": [], "total": 0, "message": str(exc).strip() or "AI 标签分析失败"}
+
+
 @router.post("/tasks/refresh-group-snapshot")
 async def refresh_group_snapshot(payload: TaskGroupRefreshPayload) -> dict:
     return await refresh_task_group_snapshot(payload.group_link, payload.account_ids)
@@ -1756,6 +1786,11 @@ async def replace_tg_resource_tags(resource_id: int, payload: TgResourceTagsPayl
 @router.post("/tg-resources/{resource_id}/tags/quick-create")
 async def quick_create_tg_resource_tag(resource_id: int, payload: TgResourceQuickTagPayload) -> dict:
     return await create_and_add_tg_resource_tag(resource_id, payload.model_dump())
+
+
+@router.post("/tg-resources/{resource_id}/tags/apply-ai-suggestions")
+async def apply_tg_resource_ai_tag_suggestions(resource_id: int, payload: ApplyGroupTagSuggestionsPayload) -> dict:
+    return await apply_ai_suggested_tg_resource_tags(resource_id, payload.existing_tag_ids, payload.new_tag_names)
 
 
 @router.delete("/tg-resources/{resource_id}")

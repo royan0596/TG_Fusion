@@ -86,6 +86,11 @@ type GroupMetadata = {
   last_checked_at?: string;
 };
 type ResourceTag = Pick<TgResourceCategory, "id" | "name" | "color" | "is_system">;
+type AiTagSuggestion = {
+  name: string;
+  kind: "existing" | "new";
+  tag_id?: number | null;
+};
 type ChatPreviewStage = {
   key: string;
   status: "active" | "done" | "failed" | "skipped" | string;
@@ -267,6 +272,25 @@ function resourceTagList(value: unknown): ResourceTag[] {
   });
 }
 
+function aiTagSuggestionList(value: unknown): AiTagSuggestion[] | null {
+  if (!Array.isArray(value)) return null;
+  return value.slice(0, 3).map((item) => {
+    if (!item || typeof item !== "object") throw new TypeError("invalid suggestion");
+    const raw = item as Record<string, unknown>;
+    const name = typeof raw.name === "string" ? raw.name.trim() : "";
+    const kind = raw.kind === "existing" ? "existing" : raw.kind === "new" ? "new" : null;
+    const tagId = Number(raw.tag_id || 0);
+    if (!name || !kind || (kind === "existing" && (!Number.isInteger(tagId) || tagId <= 0))) {
+      throw new TypeError("invalid suggestion");
+    }
+    return { name, kind, tag_id: kind === "existing" ? tagId : null };
+  });
+}
+
+function aiTagSuggestionKey(suggestion: AiTagSuggestion): string {
+  return suggestion.kind === "existing" ? `existing:${suggestion.tag_id}` : `new:${suggestion.name.toLocaleLowerCase()}`;
+}
+
 function samePreviewTarget(left: PreviewTarget | null, right: PreviewTarget): boolean {
   if (!left) return false;
   const leftResourceId = Number(left.tg_resource_id || 0);
@@ -432,6 +456,7 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
   const [chatPreviewError, setChatPreviewError] = useState("");
   const [chatPreviewStages, setChatPreviewStages] = useState<ChatPreviewStage[]>([]);
   const [resourceTagOptions, setResourceTagOptions] = useState<TgResourceCategory[]>([]);
+  const [resourceTagOptionsReady, setResourceTagOptionsReady] = useState(false);
   const [resourceTags, setResourceTags] = useState<ResourceTag[]>([]);
   const [selectedResourceTagIds, setSelectedResourceTagIds] = useState<number[]>([]);
   const [resourceTagsReady, setResourceTagsReady] = useState(false);
@@ -440,10 +465,17 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
   const [resourceTagFeedback, setResourceTagFeedback] = useState<{ tone: "success" | "error"; text: string } | null>(null);
   const [quickTagName, setQuickTagName] = useState("");
   const [quickTagCreating, setQuickTagCreating] = useState(false);
+  const [aiTagPanelOpen, setAiTagPanelOpen] = useState(false);
+  const [aiTagSuggestions, setAiTagSuggestions] = useState<AiTagSuggestion[]>([]);
+  const [selectedAiTagKeys, setSelectedAiTagKeys] = useState<Set<string>>(new Set());
+  const [aiTagAnalyzing, setAiTagAnalyzing] = useState(false);
+  const [aiTagApplying, setAiTagApplying] = useState(false);
+  const [aiTagError, setAiTagError] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
   const targetSelectAllRef = useRef<HTMLInputElement | null>(null);
   const copyNoticeTimerRef = useRef<number | null>(null);
   const chatPreviewRequestRef = useRef(0);
+  const aiTagRequestRef = useRef(0);
   const resourceTagsSavingRef = useRef(false);
 
   useEffect(() => {
@@ -485,12 +517,14 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     setFeedback("");
     setCopyNotice(null);
     chatPreviewRequestRef.current += 1;
+    aiTagRequestRef.current += 1;
     setChatDrawerOpen(false);
     setChatTarget(null);
     setChatPreview(null);
     setChatPreviewError("");
     setChatPreviewStages([]);
     setResourceTagOptions([]);
+    setResourceTagOptionsReady(false);
     setResourceTags([]);
     setSelectedResourceTagIds([]);
     setResourceTagsReady(false);
@@ -500,6 +534,12 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     setResourceTagFeedback(null);
     setQuickTagName("");
     setQuickTagCreating(false);
+    setAiTagPanelOpen(false);
+    setAiTagSuggestions([]);
+    setSelectedAiTagKeys(new Set());
+    setAiTagAnalyzing(false);
+    setAiTagApplying(false);
+    setAiTagError("");
   }, [open, editingTask]);
 
   useEffect(() => () => {
@@ -761,16 +801,19 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
   async function loadResourceTagOptions(target: PreviewTarget, requestId: number) {
     if (!Number(target.tg_resource_id || 0)) {
       setResourceTagOptions([]);
+      setResourceTagOptionsReady(false);
       setResourceTagsLoading(false);
       return;
     }
     setResourceTagsLoading(true);
+    setResourceTagOptionsReady(false);
     try {
       const response = await fetch(`${apiBase}/api/tg-resource-categories`);
       const data = await response.json().catch(() => ({}));
       if (chatPreviewRequestRef.current !== requestId) return;
       if (!response.ok) throw new Error(feedbackText(data?.message ?? data?.detail, t("assetGroupMessageDrawer.tagOptionsLoadFailed")));
       setResourceTagOptions(Array.isArray(data.items) ? data.items : []);
+      setResourceTagOptionsReady(true);
     } catch (exc) {
       if (chatPreviewRequestRef.current !== requestId) return;
       setResourceTagFeedback({
@@ -881,19 +924,28 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
 
   function closeChatPreview() {
     chatPreviewRequestRef.current += 1;
+    aiTagRequestRef.current += 1;
     setResourceTagsLoading(false);
     setResourceTagsSaving(false);
     resourceTagsSavingRef.current = false;
     setQuickTagCreating(false);
+    setAiTagPanelOpen(false);
+    setAiTagSuggestions([]);
+    setSelectedAiTagKeys(new Set());
+    setAiTagError("");
+    setAiTagAnalyzing(false);
+    setAiTagApplying(false);
     setChatDrawerOpen(false);
   }
 
   function openChatPreview(target: PreviewTarget) {
+    aiTagRequestRef.current += 1;
     setChatTarget(target);
     setChatPreview(null);
     setChatPreviewError("");
     setChatPreviewStages([]);
     setResourceTagOptions([]);
+    setResourceTagOptionsReady(false);
     setResourceTags([]);
     setSelectedResourceTagIds([]);
     setResourceTagsReady(false);
@@ -903,6 +955,12 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     setResourceTagsSaving(false);
     resourceTagsSavingRef.current = false;
     setQuickTagCreating(false);
+    setAiTagPanelOpen(false);
+    setAiTagSuggestions([]);
+    setSelectedAiTagKeys(new Set());
+    setAiTagError("");
+    setAiTagAnalyzing(false);
+    setAiTagApplying(false);
     setChatDrawerOpen(true);
     void loadChatPreview(target);
   }
@@ -986,6 +1044,98 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
       });
     } finally {
       if (isCurrentResource()) setQuickTagCreating(false);
+    }
+  }
+
+  async function analyzeAiTags() {
+    if (!chatPreview || !chatTarget || !resourceTagsReady || !resourceTagOptionsReady || aiTagAnalyzing || aiTagApplying) return;
+    const chatRequestId = chatPreviewRequestRef.current;
+    const requestId = ++aiTagRequestRef.current;
+    const resourceId = Number(chatTarget.tg_resource_id || 0);
+    const isCurrentResource = () => chatPreviewRequestRef.current === chatRequestId
+      && aiTagRequestRef.current === requestId
+      && Number(chatTarget?.tg_resource_id || 0) === resourceId;
+    setAiTagPanelOpen(true);
+    setAiTagAnalyzing(true);
+    setAiTagError("");
+    setAiTagSuggestions([]);
+    setSelectedAiTagKeys(new Set());
+    try {
+      const response = await fetch(`${apiBase}/api/tasks/asset-group-message/suggest-tags`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          group_name: chatPreview.group_name || chatTarget.group_name || chatTarget.display_link || chatTarget.group_link,
+          messages: chatPreview.items.map((message) => message.text).filter(Boolean).slice(0, 30),
+          vocabulary: resourceTagOptions.map((tag) => ({ id: tag.id, name: tag.name, is_system: Boolean(tag.is_system) })),
+          current_tag_ids: resourceTags.map((tag) => tag.id),
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!isCurrentResource()) return;
+      if (!response.ok || !data?.ok) throw new Error(feedbackText(data?.message ?? data?.detail, t("assetGroupMessageDrawer.aiTagAnalyzeFailed")));
+      let suggestions: AiTagSuggestion[] | null = null;
+      try {
+        suggestions = aiTagSuggestionList(data.items);
+      } catch {
+        suggestions = null;
+      }
+      if (!suggestions) throw new Error(t("assetGroupMessageDrawer.aiTagInvalidResponse"));
+      setAiTagSuggestions(suggestions);
+      setSelectedAiTagKeys(new Set(suggestions.map(aiTagSuggestionKey)));
+    } catch (exc) {
+      if (isCurrentResource()) setAiTagError(feedbackText(exc instanceof Error ? exc.message : exc, t("assetGroupMessageDrawer.aiTagAnalyzeFailed")));
+    } finally {
+      if (isCurrentResource()) setAiTagAnalyzing(false);
+    }
+  }
+
+  async function applyAiTags() {
+    const resourceId = Number(chatTarget?.tg_resource_id || 0);
+    const selected = aiTagSuggestions.filter((suggestion) => selectedAiTagKeys.has(aiTagSuggestionKey(suggestion)));
+    if (!resourceId || selected.length === 0 || aiTagApplying || resourceTagsSavingRef.current) return;
+    const requestId = chatPreviewRequestRef.current;
+    const isCurrentResource = () => chatPreviewRequestRef.current === requestId && Number(chatTarget?.tg_resource_id || 0) === resourceId;
+    setAiTagApplying(true);
+    setResourceTagsSaving(true);
+    resourceTagsSavingRef.current = true;
+    setAiTagError("");
+    setResourceTagFeedback(null);
+    try {
+      const existingIds = selected.flatMap((suggestion) => suggestion.kind === "existing" && suggestion.tag_id ? [suggestion.tag_id] : []);
+      const response = await fetch(`${apiBase}/api/tg-resources/${resourceId}/tags/apply-ai-suggestions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          existing_tag_ids: existingIds,
+          new_tag_names: selected.filter((item) => item.kind === "new").map((item) => item.name),
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!isCurrentResource()) return;
+      if (!response.ok || !data?.ok) throw new Error(resourceTagApiError(data, t("assetGroupMessageDrawer.aiTagApplyFailed"), t));
+      const confirmedTags = resourceTagList(data.resource_tags);
+      const createdTags = Array.isArray(data.created_tags) ? data.created_tags as TgResourceCategory[] : [];
+      setResourceTagOptions((current) => createdTags.reduce(
+        (next, tag) => next.some((item) => item.id === tag.id) ? next : [...next, tag],
+        current,
+      ));
+      setResourceTags(confirmedTags);
+      setSelectedResourceTagIds(confirmedTags.map((tag) => tag.id));
+      setResourceTagsReady(true);
+      setResourceTagFeedback({ tone: "success", text: t("assetGroupMessageDrawer.aiTagsApplied") });
+      setAiTagPanelOpen(false);
+      setAiTagSuggestions([]);
+      setSelectedAiTagKeys(new Set());
+    } catch (exc) {
+      if (!isCurrentResource()) return;
+      setAiTagError(feedbackText(exc instanceof Error ? exc.message : exc, t("assetGroupMessageDrawer.aiTagApplyFailed")));
+    } finally {
+      if (isCurrentResource()) {
+        resourceTagsSavingRef.current = false;
+        setResourceTagsSaving(false);
+        setAiTagApplying(false);
+      }
     }
   }
 
@@ -1562,12 +1712,12 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
       )}
       <OverlayDrawer
         open={chatDrawerOpen}
-        onOpenChange={(_, data) => !data.open && closeChatPreview()}
+        onOpenChange={(_, data) => !data.open && !aiTagApplying && closeChatPreview()}
         position="end"
         size="medium"
       >
         <DrawerHeader className="asset-gmt-chat-drawer-head">
-          <DrawerHeaderTitle action={<Button appearance="subtle" onClick={closeChatPreview}>关闭</Button>}>
+          <DrawerHeaderTitle action={<Button appearance="subtle" disabled={aiTagApplying} onClick={closeChatPreview}>关闭</Button>}>
             群聊预览
           </DrawerHeaderTitle>
           <div className="asset-gmt-chat-drawer-meta">
@@ -1603,6 +1753,14 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
             <div className="asset-gmt-chat-tags-heading">
               <strong>{t("assetGroupMessageDrawer.tagsTitle")}</strong>
               <small>{t("assetGroupMessageDrawer.tagsHint")}</small>
+              <Button
+                size="small"
+                appearance="subtle"
+                disabled={resourceTagEditingDisabled || !resourceTagOptionsReady || resourceTagsLoading || resourceTagsSaving || quickTagCreating || aiTagAnalyzing || aiTagApplying}
+                onClick={() => void analyzeAiTags()}
+              >
+                {aiTagAnalyzing ? t("assetGroupMessageDrawer.aiTagAnalyzing") : t("assetGroupMessageDrawer.aiSuggestTags")}
+              </Button>
             </div>
             {resourceTags.length > 0 ? (
               <div className="asset-gmt-chat-tag-chips" role="list" aria-label={t("assetGroupMessageDrawer.currentTags")}>
@@ -1636,7 +1794,7 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
                     placeholder={resourceTagsLoading ? t("assetGroupMessageDrawer.tagsLoading") : t("assetGroupMessageDrawer.selectTags")}
                     value={t("assetGroupMessageDrawer.selectedTagCount", { count: selectedResourceTagIds.length })}
                     selectedOptions={selectedResourceTagIds.map(String)}
-                    disabled={chatPreviewLoading || !chatPreview || !resourceTagsReady || resourceTagsLoading || resourceTagsSaving || quickTagCreating}
+                    disabled={chatPreviewLoading || !chatPreview || !resourceTagsReady || resourceTagsLoading || resourceTagsSaving || quickTagCreating || aiTagApplying}
                     onOptionSelect={(_, data) => {
                       if (resourceTagsSavingRef.current) return;
                       const selected = data.selectedOptions.map(Number).filter((tagId) => Number.isFinite(tagId) && tagId > 0);
@@ -1667,7 +1825,7 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
                     maxLength={80}
                     aria-label={t("assetGroupMessageDrawer.newTagName")}
                     placeholder={t("assetGroupMessageDrawer.newTagPlaceholder")}
-                    disabled={chatPreviewLoading || !chatPreview || !resourceTagsReady || quickTagCreating || resourceTagsSaving}
+                    disabled={chatPreviewLoading || !chatPreview || !resourceTagsReady || quickTagCreating || resourceTagsSaving || aiTagApplying}
                     onChange={(_, data) => setQuickTagName(data.value)}
                     onKeyDown={(event) => {
                       if (event.key === "Enter" && !event.nativeEvent.isComposing) {
@@ -1676,11 +1834,74 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
                       }
                     }}
                   />
-                  <Button size="small" disabled={chatPreviewLoading || !chatPreview || !resourceTagsReady || !quickTagName.trim() || quickTagCreating || resourceTagsSaving} onClick={() => void quickCreateResourceTag()}>
+                  <Button size="small" disabled={chatPreviewLoading || !chatPreview || !resourceTagsReady || !quickTagName.trim() || quickTagCreating || resourceTagsSaving || aiTagApplying} onClick={() => void quickCreateResourceTag()}>
                     {quickTagCreating ? t("assetGroupMessageDrawer.creatingTag") : t("assetGroupMessageDrawer.createAndAdd")}
                   </Button>
                 </div>
               </>
+            )}
+            {aiTagPanelOpen && (
+              <section
+                className="asset-gmt-ai-tag-panel"
+                aria-labelledby="asset-gmt-ai-tag-panel-title"
+              >
+                <div className="asset-gmt-ai-tag-panel-heading">
+                  <strong id="asset-gmt-ai-tag-panel-title">{t("assetGroupMessageDrawer.aiTagPanelTitle")}</strong>
+                  <p className="asset-gmt-ai-tag-hint">{t("assetGroupMessageDrawer.aiTagPanelHint")}</p>
+                </div>
+                {aiTagError && <div className="form-error" role="alert">{aiTagError}</div>}
+                {aiTagAnalyzing ? (
+                  <p className="asset-gmt-ai-tag-status" role="status">{t("assetGroupMessageDrawer.aiTagAnalyzing")}</p>
+                ) : aiTagSuggestions.length > 0 ? (
+                  <div className="asset-gmt-ai-tag-list">
+                    {aiTagSuggestions.map((suggestion) => {
+                      const key = aiTagSuggestionKey(suggestion);
+                      return (
+                        <label key={key} className="asset-gmt-ai-tag-option">
+                          <Checkbox
+                            aria-label={`${suggestion.name} · ${suggestion.kind === "existing" ? t("assetGroupMessageDrawer.aiTagExisting") : t("assetGroupMessageDrawer.aiTagNew")}`}
+                            checked={selectedAiTagKeys.has(key)}
+                            disabled={aiTagApplying}
+                            onChange={(_, data) => setSelectedAiTagKeys((current) => {
+                              const next = new Set(current);
+                              if (data.checked) next.add(key); else next.delete(key);
+                              return next;
+                            })}
+                          />
+                          <span>{suggestion.name}</span>
+                          <small className={`asset-gmt-ai-tag-kind asset-gmt-ai-tag-kind-${suggestion.kind}`}>
+                            {suggestion.kind === "existing" ? t("assetGroupMessageDrawer.aiTagExisting") : t("assetGroupMessageDrawer.aiTagNew")}
+                          </small>
+                        </label>
+                      );
+                    })}
+                  </div>
+                ) : !aiTagError ? (
+                  <div className="asset-gmt-ai-tag-empty" role="status">{t("assetGroupMessageDrawer.aiTagEmpty")}</div>
+                ) : null}
+                <div className="asset-gmt-ai-tag-actions">
+                  <Button size="small" disabled={aiTagAnalyzing || aiTagApplying} onClick={() => void analyzeAiTags()}>
+                    {aiTagAnalyzing ? t("assetGroupMessageDrawer.aiTagAnalyzing") : t("assetGroupMessageDrawer.aiTagRetry")}
+                  </Button>
+                  <Button size="small" appearance="primary" disabled={aiTagAnalyzing || aiTagApplying || selectedAiTagKeys.size === 0} onClick={() => void applyAiTags()}>
+                    {aiTagApplying ? t("assetGroupMessageDrawer.aiTagApplying") : t("assetGroupMessageDrawer.aiTagConfirm")}
+                  </Button>
+                  <Button
+                    size="small"
+                    disabled={aiTagApplying}
+                    onClick={() => {
+                      aiTagRequestRef.current += 1;
+                      setAiTagPanelOpen(false);
+                      setAiTagSuggestions([]);
+                      setSelectedAiTagKeys(new Set());
+                      setAiTagAnalyzing(false);
+                      setAiTagError("");
+                    }}
+                  >
+                    {t("assetGroupMessageDrawer.aiTagCancel")}
+                  </Button>
+                </div>
+              </section>
             )}
             {resourceTagFeedback && (
               <div className={`asset-gmt-chat-tag-feedback asset-gmt-chat-tag-feedback-${resourceTagFeedback.tone}`} role="status">
@@ -1725,12 +1946,12 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
         </DrawerBody>
         <DrawerFooter className="asset-gmt-chat-drawer-footer">
           <Button
-            disabled={!chatTarget || chatPreviewLoading || resourceTagsSaving || quickTagCreating}
+            disabled={!chatTarget || chatPreviewLoading || resourceTagsSaving || quickTagCreating || aiTagAnalyzing || aiTagApplying}
             onClick={() => chatTarget && void loadChatPreview(chatTarget)}
           >
             {chatPreviewLoading ? t("assetGroupMessageDrawer.refreshing") : t("assetGroupMessageDrawer.refresh")}
           </Button>
-          <Button onClick={closeChatPreview}>关闭</Button>
+          <Button disabled={aiTagApplying} onClick={closeChatPreview}>关闭</Button>
         </DrawerFooter>
       </OverlayDrawer>
     </>

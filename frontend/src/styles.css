@@ -1121,6 +1121,91 @@
   white-space: nowrap;
 }
 
+.asset-gmt-chat-tags-heading .fui-Button {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
+.asset-gmt-ai-tag-hint {
+  margin: 2px 0 0;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.asset-gmt-ai-tag-panel {
+  display: grid;
+  gap: 10px;
+  padding: 10px;
+  border: 1px solid #bfdbfe;
+  border-radius: 8px;
+  background: #f8fbff;
+}
+
+.asset-gmt-ai-tag-panel-heading strong {
+  color: #111827;
+  font-size: 13px;
+}
+
+.asset-gmt-ai-tag-status {
+  margin: 0;
+  color: #475569;
+  font-size: 13px;
+}
+
+.asset-gmt-ai-tag-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.asset-gmt-ai-tag-list {
+  display: grid;
+  gap: 8px;
+}
+
+.asset-gmt-ai-tag-option {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.asset-gmt-ai-tag-option > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.asset-gmt-ai-tag-kind {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.asset-gmt-ai-tag-kind-existing {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.asset-gmt-ai-tag-kind-new {
+  background: #fff7ed;
+  color: #c2410c;
+}
+
+.asset-gmt-ai-tag-empty {
+  padding: 14px;
+  border: 1px dashed #cbd5e1;
+  border-radius: 8px;
+  color: #64748b;
+  font-size: 13px;
+}
+
 .asset-gmt-chat-resource-warning,
 .asset-gmt-chat-resource-disabled,
 .asset-gmt-chat-tag-feedback {
@@ -2133,6 +2218,11 @@
     text-overflow: clip;
     white-space: normal;
   }
+
+  .asset-gmt-chat-tags-heading .fui-Button {
+    width: 100%;
+    margin-left: 0;
+  }
 }
 
 @media (max-width: 420px) {
@@ -2141,6 +2231,24 @@
   }
 
   .asset-gmt-chat-tag-controls .fui-Button {
+    width: 100%;
+  }
+
+  .asset-gmt-ai-tag-option {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .asset-gmt-ai-tag-kind {
+    grid-column: 2;
+    justify-self: start;
+  }
+
+  .asset-gmt-ai-tag-actions {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .asset-gmt-ai-tag-actions .fui-Button {
     width: 100%;
   }
 }

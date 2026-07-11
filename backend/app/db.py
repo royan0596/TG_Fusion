@@ -1821,6 +1821,129 @@ async def create_and_add_tg_resource_tag(resource_id: int, payload: dict) -> dic
     }
 
 
+async def apply_ai_suggested_tg_resource_tags(
+    resource_id: int,
+    existing_tag_ids: list[int],
+    new_tag_names: list[str],
+) -> dict:
+    """Atomically append confirmed AI suggestions without replacing current tags."""
+    try:
+        normalized_existing_ids = sorted({int(tag_id) for tag_id in existing_tag_ids if int(tag_id) > 0})
+    except (TypeError, ValueError):
+        return {"ok": False, "error_code": "TAG_ID_INVALID", "message": "标签 ID 格式无效"}
+
+    normalized_new_names: list[str] = []
+    seen_names: set[str] = set()
+    for raw_name in new_tag_names:
+        name = " ".join(str(raw_name or "").split()).strip(" ,，、;；")
+        name_key = name.casefold()
+        if not name:
+            return {"ok": False, "error_code": "TAG_NAME_REQUIRED", "message": "标签名称为必填项"}
+        if len(name) > 80 or any(ord(character) < 32 for character in name):
+            return {"ok": False, "error_code": "TAG_NAME_INVALID", "message": "标签名称格式无效"}
+        if name in TG_RESOURCE_SYSTEM_CATEGORY_RESERVED_NAMES:
+            return {"ok": False, "error_code": "TAG_NAME_RESERVED", "message": "该名称为系统保留标签"}
+        if name_key not in seen_names:
+            normalized_new_names.append(name)
+            seen_names.add(name_key)
+
+    if not normalized_existing_ids and not normalized_new_names:
+        return {"ok": False, "error_code": "TAG_SELECTION_REQUIRED", "message": "未选择标签"}
+    if len(normalized_existing_ids) + len(normalized_new_names) > 3:
+        return {"ok": False, "error_code": "TAG_SUGGESTION_LIMIT_EXCEEDED", "message": "每次最多应用 3 个标签建议"}
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        try:
+            await db.execute("BEGIN IMMEDIATE")
+            resource_cursor = await db.execute("SELECT id FROM tg_resources WHERE id = ?", (resource_id,))
+            resource_row = await resource_cursor.fetchone()
+            await resource_cursor.close()
+            if not resource_row:
+                await db.rollback()
+                return {"ok": False, "error_code": "RESOURCE_NOT_FOUND", "message": "资源不存在"}
+
+            tag_ids = set(normalized_existing_ids)
+            if normalized_existing_ids:
+                placeholders = ",".join("?" for _ in normalized_existing_ids)
+                tag_cursor = await db.execute(
+                    f"SELECT id, is_system FROM tg_resource_categories WHERE id IN ({placeholders})",
+                    normalized_existing_ids,
+                )
+                tag_rows = await tag_cursor.fetchall()
+                await tag_cursor.close()
+                if len(tag_rows) != len(normalized_existing_ids):
+                    await db.rollback()
+                    return {"ok": False, "error_code": "TAG_NOT_FOUND", "message": "部分标签不存在"}
+                if any(bool(row["is_system"]) for row in tag_rows):
+                    await db.rollback()
+                    return {"ok": False, "error_code": "SYSTEM_TAG_FORBIDDEN", "message": "系统标签不能手动添加"}
+
+            created_tags: list[dict] = []
+            for name in normalized_new_names:
+                existing_cursor = await db.execute(
+                    "SELECT id, name, color, is_system FROM tg_resource_categories WHERE name = ? COLLATE NOCASE",
+                    (name,),
+                )
+                existing_row = await existing_cursor.fetchone()
+                await existing_cursor.close()
+                if existing_row:
+                    if bool(existing_row["is_system"]):
+                        await db.rollback()
+                        return {"ok": False, "error_code": "SYSTEM_TAG_FORBIDDEN", "message": "系统标签不能手动添加"}
+                    tag_ids.add(int(existing_row["id"]))
+                    continue
+                cursor = await db.execute(
+                    "INSERT INTO tg_resource_categories(name, color, sort_order, note, is_system) VALUES (?, '#0F6CBD', 0, '', 0)",
+                    (name,),
+                )
+                tag_id = int(cursor.lastrowid or 0)
+                await cursor.close()
+                tag_ids.add(tag_id)
+                created_tags.append({"id": tag_id, "name": name, "color": "#0F6CBD", "is_system": False})
+
+            current_links_cursor = await db.execute(
+                "SELECT tag_id FROM tg_resource_tag_links WHERE resource_id = ?",
+                (resource_id,),
+            )
+            current_tag_ids = {int(row[0]) for row in await current_links_cursor.fetchall()}
+            await current_links_cursor.close()
+            if len(current_tag_ids | tag_ids) > 200:
+                await db.rollback()
+                return {"ok": False, "error_code": "TAG_LIMIT_EXCEEDED", "message": "单个资源最多设置 200 个标签"}
+
+            for tag_id in tag_ids:
+                await db.execute(
+                    "INSERT OR IGNORE INTO tg_resource_tag_links(resource_id, tag_id) VALUES (?, ?)",
+                    (resource_id, tag_id),
+                )
+
+            tags_cursor = await db.execute(
+                """
+                SELECT c.id, c.name, c.color, c.is_system
+                FROM tg_resource_tag_links tl
+                JOIN tg_resource_categories c ON c.id = tl.tag_id
+                WHERE tl.resource_id = ?
+                ORDER BY c.is_system DESC, c.sort_order ASC, c.id ASC
+                """,
+                (resource_id,),
+            )
+            resource_tags = [dict(row) for row in await tags_cursor.fetchall()]
+            await tags_cursor.close()
+            await db.commit()
+        except Exception:
+            await db.rollback()
+            raise
+
+    return {
+        "ok": True,
+        "resource_id": resource_id,
+        "created_tags": created_tags,
+        "tag_ids": [int(tag["id"]) for tag in resource_tags],
+        "resource_tags": resource_tags,
+    }
+
+
 async def update_tg_resource_category(category_id: int, payload: dict) -> dict:
     name = str(payload.get("name") or "").strip()
     if not name:

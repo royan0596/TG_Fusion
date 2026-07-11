@@ -52,6 +52,7 @@
 !/backend/tests/
 /backend/tests/*
 !/backend/tests/test_ai_preview.py
+!/backend/tests/test_ai_tag_apply.py
 !/backend/tests/test_group_verification_runtime.py
 !/backend/tests/test_session_path_resolution.py
 
