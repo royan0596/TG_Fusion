@@ -198,6 +198,7 @@ from app.ai_preview import AiQuotaError
 from app.ai_preview import classify_groups_by_name_batch
 from app.ai_preview import generate_first_reply_preview
 from app.ai_preview import generate_group_message_preview
+from app.ai_preview import generate_group_message_text
 from app.ai_preview import suggest_group_tags
 from app.ai_preview import test_ai_settings
 from app.ai_preview import analyze_group_profile
@@ -1024,6 +1025,14 @@ class GroupTagSuggestionPayload(BaseModel):
     current_tag_ids: list[int] = []
 
 
+class GroupChatAdPreviewPayload(BaseModel):
+    prompt: str = ""
+    group_name: str = ""
+    group_link: str = ""
+    messages: list[str] = []
+    language: str = "zh-CN"
+
+
 class ApplyGroupTagSuggestionsPayload(BaseModel):
     existing_tag_ids: list[int] = []
     new_tag_names: list[str] = []
@@ -1678,6 +1687,42 @@ async def suggest_asset_group_message_tags(payload: GroupTagSuggestionPayload) -
         return {"ok": False, "items": [], "total": 0, "message": str(exc).strip() or "AI 标签分析失败"}
 
 
+@router.post("/tasks/asset-group-message/preview-ad")
+async def preview_asset_group_message_ad(payload: GroupChatAdPreviewPayload) -> dict:
+    prompt = payload.prompt.strip()[:4000]
+    if not prompt:
+        return {"ok": False, "profile": None, "message": "请先填写广告内容提示词"}
+    messages: list[str] = []
+    for raw_message in payload.messages:
+        message = raw_message.strip()
+        if not message:
+            continue
+        messages.append(message[:500])
+        if len(messages) == 30:
+            break
+    if not messages:
+        return {"ok": False, "profile": None, "message": "当前群没有可用的文本聊天消息，请刷新或选择有聊天记录的群"}
+    group_name = payload.group_name.strip()[:200]
+    group_link = payload.group_link.strip()[:500]
+    try:
+        profile = await analyze_group_profile(messages, group_name)
+        generated_message = await generate_group_message_text(
+            prompt=prompt,
+            task_name="群聊抽屉广告预览",
+            group_name=group_name,
+            group_link=group_link,
+            group_profile=profile,
+            language=payload.language,
+        )
+        if not generated_message.strip():
+            raise RuntimeError("AI 未返回可用的广告文案")
+        return {"ok": True, "profile": profile, "message": generated_message}
+    except AiQuotaError as exc:
+        return {"ok": False, "profile": None, "message": str(exc), "license_blocked": True, "ai_usage": exc.ai_usage}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "profile": None, "message": str(exc).strip() or "AI 广告内容预览生成失败"}
+
+
 @router.post("/tasks/refresh-group-snapshot")
 async def refresh_group_snapshot(payload: TaskGroupRefreshPayload) -> dict:
     return await refresh_task_group_snapshot(payload.group_link, payload.account_ids)
@@ -2256,14 +2301,15 @@ async def analyze_tg_resource_profile(payload: GroupProfileAnalyzePayload) -> di
         entity = await client.get_entity(group_link)
         group_name = getattr(entity, "title", "") or ""
         
-        # 获取最近50条消息
+        # The shared profile analyzer accepts any non-empty text sample.
         messages = []
-        async for message in client.iter_messages(entity, limit=50):
-            if message.text and len(message.text.strip()) > 10:
-                messages.append(message.text.strip())
+        async for message in client.iter_messages(entity, limit=30):
+            text = str(message.text or "").strip()
+            if text:
+                messages.append(text[:500])
         
-        if len(messages) < 10:
-            return {"ok": False, "message": "群聊天记录不足（至少需要10条有效消息）"}
+        if not messages:
+            return {"ok": False, "message": "群聊天记录为空，无法生成群画像"}
         
         # 分析群画像
         profile = await analyze_group_profile(messages, group_name)

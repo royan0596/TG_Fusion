@@ -291,3 +291,114 @@ await fetch(`/api/tg-resources/${resourceId}/tags/apply-ai-suggestions`, {
   body: JSON.stringify({ existing_tag_ids: existingIds, new_tag_names: newNames }),
 });
 ```
+
+---
+
+## Scenario: 群画像广告内容预览
+
+### 1. Scope / Trigger
+
+触发条件：群聊天预览抽屉已经读取当前群名称和近期聊天文本，用户输入独立提示词并主动请求生成群画像及广告文案。
+
+该能力只读，不持久化画像、提示词或文案，也不发送 Telegram 消息。抽屉提示词不得读取或修改任务级 `group_message_config.ai_prompt`。
+
+### 2. Signatures
+
+```http
+POST /api/tasks/asset-group-message/preview-ad
+```
+
+```json
+{
+  "prompt": "介绍我们的跨境物流服务",
+  "group_name": "跨境卖家交流群",
+  "group_link": "https://t.me/example_group",
+  "messages": ["最近有人讨论欧洲专线时效"],
+  "language": "zh-CN"
+}
+```
+
+成功响应：
+
+```json
+{
+  "ok": true,
+  "profile": {
+    "style": "跨境电商",
+    "tone": "商务正式",
+    "topics": ["欧洲物流", "履约时效"],
+    "ad_tolerance": "中",
+    "activity_level": "低",
+    "summary": "关注跨境物流履约的卖家交流群"
+  },
+  "message": "最近大家在聊欧洲专线时效，如果你也在比较物流方案，可以交流一下。"
+}
+```
+
+### 3. Contracts
+
+* `prompt` 去除首尾空白后必须非空；它是抽屉当前编辑会话的临时输入，不进入任务配置。
+* `messages` 只保留去除首尾空白后非空的文本，最多 30 条，每条最多 500 字符。
+* 任意一条非空文本都足以生成画像；不得设置消息条数下限或最短字符数。群名称与所有现有可用文本共同参与判断。
+* 完全没有文本消息时拒绝生成，不允许仅依据群名称猜测画像或文案。
+* 画像分析必须复用 `analyze_group_profile`，文案必须复用 `generate_group_message_text` 和群消息 prompt 约束。
+* 画像必须完整包含 `style`、`tone`、非空 `topics`、`ad_tolerance`、`activity_level` 和 `summary`，字段类型不合法或缺失时整次请求失败。
+* 单次响应只返回一条最终文案。画像或文案任一步失败时不得返回半成品。
+* 该接口不得读写持久化群画像，不得写任务配置、业务表或发送消息。
+* 前端切换群、刷新聊天、关闭抽屉或重置任务时必须使在途请求失效；旧请求的成功、失败和 `finally` 均不得覆盖新状态。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 行为 |
+|---|---|
+| `prompt` 为空或仅空白 | 返回 `ok=false` 和可读提示，不调用 AI |
+| `messages` 为空、仅空白或仅媒体占位 | 返回 `ok=false` 和“没有可用聊天文本”，不调用 AI |
+| 只有一条短文本 | 正常结合群名称分析画像并生成一条文案 |
+| 超过 30 条文本 | 只使用前 30 条非空文本 |
+| 单条文本超过 500 字符 | 截断为 500 字符后参与分析 |
+| 画像 JSON 缺字段或字段类型错误 | 返回失败，不调用文案生成 |
+| 文案生成失败 | 返回失败，不暴露已生成的画像 |
+| AI 配额不足 | 保留 `license_blocked` 和 `ai_usage` 契约，前端显示可读错误 |
+| 请求完成前切换群或关闭抽屉 | 前端忽略旧响应，不显示到当前群 |
+
+### 5. Good/Base/Bad Cases
+
+* Good：群内只有一条“欧洲专线最近多久到”的短消息，接口结合群名称生成完整画像和一条克制的物流广告文案。
+* Base：群内有 30 条以上文本，接口使用受限快照生成，不写数据库。
+* Bad：用“至少 10 条、每条超过 10 个字符”作为生成门槛，导致少消息群无法使用已有上下文。
+* Bad：聊天为空时仅根据群名称生成画像，或画像成功后文案失败仍返回 `profile`。
+
+### 6. Tests Required
+
+* 单条短文本：断言调用画像分析和文案生成，并返回完整画像与一条文案。
+* 空文本：数组为空、全空白和无文本消息均断言不调用 AI。
+* 输入边界：断言最多传递 30 条消息，每条最多 500 字符。
+* 画像解析：断言缺字段、空 topics、对象或数组型标量字段均失败。
+* 原子响应：断言画像失败时不生成文案，文案失败时不返回部分画像。
+* 配额错误：断言 `license_blocked` 和 `ai_usage` 不丢失。
+* 前端构建：TypeScript 和 production build 通过；代码检查确认切群、刷新和关闭会失效旧请求。
+
+### 7. Wrong vs Correct
+
+#### Wrong
+
+```python
+messages = [text for text in payload.messages if len(text.strip()) > 10]
+if len(messages) < 10:
+    return {"ok": False, "message": "聊天样本不足"}
+```
+
+#### Correct
+
+```python
+messages = []
+for item in payload.messages:
+    text = str(item or "").strip()
+    if text:
+        messages.append(text[:500])
+    if len(messages) >= 30:
+        break
+
+if not messages:
+    return {"ok": False, "message": "当前群没有可用聊天文本"}
+```

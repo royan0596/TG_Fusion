@@ -186,5 +186,227 @@ class GroupTagSuggestionApiTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["message"], "invalid AI JSON")
 
 
+class GroupProfileAnalysisTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.original_generate_ai_text = ai_preview.generate_ai_text
+
+    async def asyncTearDown(self):
+        ai_preview.generate_ai_text = self.original_generate_ai_text
+
+    async def test_empty_messages_return_complete_empty_profile_without_ai(self):
+        async def fail_generate(*args, **kwargs):
+            self.fail("AI must not be called without valid messages")
+
+        ai_preview.generate_ai_text = fail_generate
+        result = await ai_preview.analyze_group_profile(["", "   "], "Group")
+        self.assertEqual(result, {
+            "style": "",
+            "tone": "",
+            "topics": [],
+            "ad_tolerance": "",
+            "activity_level": "",
+            "summary": "",
+        })
+
+    async def test_valid_messages_use_profile_scenario_and_return_complete_profile(self):
+        captured = {}
+
+        async def fake_generate(prompt, *, scenario="general", max_tokens=500):
+            captured.update(prompt=prompt, scenario=scenario, max_tokens=max_tokens)
+            return '{"style":"技术讨论","tone":"专业严肃","topics":["AI","开发"],"ad_tolerance":"低","activity_level":"高","summary":"开发者交流技术实践"}'
+
+        ai_preview.generate_ai_text = fake_generate
+        result = await ai_preview.analyze_group_profile(["Hi"], "Builders")
+        self.assertEqual(captured["scenario"], "group_profile_analysis")
+        self.assertIn("Builders", captured["prompt"])
+        self.assertIn("Hi", captured["prompt"])
+        self.assertEqual(result["style"], "技术讨论")
+        self.assertEqual(result["topics"], ["AI", "开发"])
+        self.assertEqual(result["summary"], "开发者交流技术实践")
+
+    async def test_profile_prompt_uses_at_most_thirty_messages_and_five_hundred_characters_each(self):
+        captured = {}
+
+        async def fake_generate(prompt, *, scenario="general", max_tokens=500):
+            captured["prompt"] = prompt
+            return '{"style":"技术讨论","tone":"专业严肃","topics":["AI"],"ad_tolerance":"低","activity_level":"高","summary":"开发者社区"}'
+
+        ai_preview.generate_ai_text = fake_generate
+        await ai_preview.analyze_group_profile(
+            [f"sample-{index}-" + ("x" * 600) for index in range(35)],
+            "Builders",
+        )
+        self.assertIn("共 30 条", captured["prompt"])
+        self.assertIn("sample-29-", captured["prompt"])
+        self.assertNotIn("sample-30-", captured["prompt"])
+        self.assertNotIn("x" * 501, captured["prompt"])
+
+    async def test_invalid_profile_shape_raises_instead_of_fabricating_profile(self):
+        async def fake_generate(prompt, *, scenario="general", max_tokens=500):
+            return "not json"
+
+        ai_preview.generate_ai_text = fake_generate
+        with self.assertRaisesRegex(ValueError, "群画像返回格式无效"):
+            await ai_preview.analyze_group_profile(["A non-empty profile sample"], "Group")
+
+    async def test_non_string_profile_fields_are_rejected(self):
+        async def fake_generate(prompt, *, scenario="general", max_tokens=500):
+            return '{"style":{"value":"技术讨论"},"tone":"专业严肃","topics":["AI"],"ad_tolerance":"低","activity_level":"高","summary":"开发者社区"}'
+
+        ai_preview.generate_ai_text = fake_generate
+        with self.assertRaisesRegex(ValueError, "群画像返回格式无效"):
+            await ai_preview.analyze_group_profile(["Hi"], "Group")
+
+    async def test_incomplete_profile_raises_instead_of_returning_partial_shape(self):
+        async def fake_generate(prompt, *, scenario="general", max_tokens=500):
+            return '{"style":"技术讨论","tone":"","topics":[],"ad_tolerance":"低","activity_level":"高","summary":"开发者社区"}'
+
+        ai_preview.generate_ai_text = fake_generate
+        with self.assertRaisesRegex(ValueError, "群画像返回格式无效"):
+            await ai_preview.analyze_group_profile(["A non-empty profile sample"], "Group")
+
+
+class GroupChatAdPreviewApiTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.original_analyze_group_profile = api.analyze_group_profile
+        self.original_generate_group_message_text = api.generate_group_message_text
+
+    async def asyncTearDown(self):
+        api.analyze_group_profile = self.original_analyze_group_profile
+        api.generate_group_message_text = self.original_generate_group_message_text
+
+    async def test_rejects_empty_prompt_and_whitespace_only_messages_without_ai(self):
+        async def fail_call(*args, **kwargs):
+            self.fail("AI must not be called for invalid input")
+
+        api.analyze_group_profile = fail_call
+        api.generate_group_message_text = fail_call
+        empty_prompt = await api.preview_asset_group_message_ad(api.GroupChatAdPreviewPayload(
+            messages=["Hi"],
+        ))
+        no_text = await api.preview_asset_group_message_ad(api.GroupChatAdPreviewPayload(
+            prompt="Write a natural introduction",
+            messages=["", "   ", "\n\t"],
+        ))
+        empty_snapshot = await api.preview_asset_group_message_ad(api.GroupChatAdPreviewPayload(
+            prompt="Write a natural introduction",
+            messages=[],
+        ))
+        self.assertFalse(empty_prompt["ok"])
+        self.assertIn("提示词", empty_prompt["message"])
+        self.assertFalse(no_text["ok"])
+        self.assertIn("没有可用", no_text["message"])
+        self.assertFalse(empty_snapshot["ok"])
+        self.assertIn("没有可用", empty_snapshot["message"])
+
+    async def test_accepts_one_non_empty_message(self):
+        async def fake_profile(messages, group_name):
+            self.assertEqual(messages, ["Hi"])
+            return {
+                "style": "技术讨论",
+                "tone": "专业严肃",
+                "topics": ["AI"],
+                "ad_tolerance": "低",
+                "activity_level": "高",
+                "summary": "开发者社区",
+            }
+
+        async def fake_generate(**kwargs):
+            return "single message"
+
+        api.analyze_group_profile = fake_profile
+        api.generate_group_message_text = fake_generate
+        result = await api.preview_asset_group_message_ad(api.GroupChatAdPreviewPayload(
+            prompt="Generate copy",
+            messages=["  Hi  "],
+        ))
+        self.assertTrue(result["ok"])
+
+    async def test_generates_exactly_one_message_from_bounded_snapshot_and_profile(self):
+        captured = {}
+        profile = {
+            "style": "技术讨论",
+            "tone": "专业严肃",
+            "topics": ["AI"],
+            "ad_tolerance": "低",
+            "activity_level": "高",
+            "summary": "开发者社区",
+        }
+
+        async def fake_analyze(messages, group_name):
+            captured["analysis_messages"] = messages
+            captured["analysis_group_name"] = group_name
+            return profile
+
+        async def fake_generate(**kwargs):
+            captured["generation"] = kwargs
+            return "一条可直接发送的广告文案"
+
+        api.analyze_group_profile = fake_analyze
+        api.generate_group_message_text = fake_generate
+        result = await api.preview_asset_group_message_ad(api.GroupChatAdPreviewPayload(
+            prompt="  Natural product introduction  ",
+            group_name="Live group",
+            group_link="https://t.me/live",
+            messages=[f"Long chat sample number {index} " + ("x" * 600) for index in range(35)],
+            language="en-US",
+        ))
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["profile"], profile)
+        self.assertEqual(result["message"], "一条可直接发送的广告文案")
+        self.assertEqual(len(captured["analysis_messages"]), 30)
+        self.assertTrue(all(len(message) <= 500 for message in captured["analysis_messages"]))
+        self.assertEqual(captured["analysis_group_name"], "Live group")
+        self.assertEqual(captured["generation"]["prompt"], "Natural product introduction")
+        self.assertEqual(captured["generation"]["group_profile"], profile)
+        self.assertEqual(captured["generation"]["group_link"], "https://t.me/live")
+        self.assertEqual(captured["generation"]["language"], "en-US")
+
+    async def test_profile_failure_returns_no_partial_result(self):
+        async def fail_profile(messages, group_name):
+            raise RuntimeError("provider unavailable")
+
+        async def fail_generate(**kwargs):
+            self.fail("copy generation must not run after profile failure")
+
+        api.analyze_group_profile = fail_profile
+        api.generate_group_message_text = fail_generate
+        result = await api.preview_asset_group_message_ad(api.GroupChatAdPreviewPayload(
+            prompt="Generate copy",
+            messages=["Hi"],
+        ))
+        self.assertFalse(result["ok"])
+        self.assertIsNone(result["profile"])
+        self.assertEqual(result["message"], "provider unavailable")
+
+    async def test_generation_quota_error_returns_no_partial_profile(self):
+        profile = {
+            "style": "技术讨论",
+            "tone": "专业严肃",
+            "topics": ["AI"],
+            "ad_tolerance": "低",
+            "activity_level": "高",
+            "summary": "开发者社区",
+        }
+
+        async def fake_profile(messages, group_name):
+            return profile
+
+        async def fail_generate(**kwargs):
+            raise ai_preview.AiQuotaError("quota exhausted", {"remaining": 0})
+
+        api.analyze_group_profile = fake_profile
+        api.generate_group_message_text = fail_generate
+        result = await api.preview_asset_group_message_ad(api.GroupChatAdPreviewPayload(
+            prompt="Generate copy",
+            messages=["Hi"],
+        ))
+        self.assertFalse(result["ok"])
+        self.assertIsNone(result["profile"])
+        self.assertTrue(result["license_blocked"])
+        self.assertEqual(result["message"], "quota exhausted")
+        self.assertEqual(result["ai_usage"], {"remaining": 0})
+
+
 if __name__ == "__main__":
     unittest.main()

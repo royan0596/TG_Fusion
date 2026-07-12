@@ -91,6 +91,14 @@ type AiTagSuggestion = {
   kind: "existing" | "new";
   tag_id?: number | null;
 };
+type GroupAdProfile = {
+  style: string;
+  tone: string;
+  topics: string[];
+  ad_tolerance: string;
+  activity_level: string;
+  summary: string;
+};
 type ChatPreviewStage = {
   key: string;
   status: "active" | "done" | "failed" | "skipped" | string;
@@ -471,11 +479,17 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
   const [aiTagAnalyzing, setAiTagAnalyzing] = useState(false);
   const [aiTagApplying, setAiTagApplying] = useState(false);
   const [aiTagError, setAiTagError] = useState("");
+  const [drawerAdPrompt, setDrawerAdPrompt] = useState("");
+  const [drawerAdProfile, setDrawerAdProfile] = useState<GroupAdProfile | null>(null);
+  const [drawerAdMessage, setDrawerAdMessage] = useState("");
+  const [drawerAdLoading, setDrawerAdLoading] = useState(false);
+  const [drawerAdError, setDrawerAdError] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
   const targetSelectAllRef = useRef<HTMLInputElement | null>(null);
   const copyNoticeTimerRef = useRef<number | null>(null);
   const chatPreviewRequestRef = useRef(0);
   const aiTagRequestRef = useRef(0);
+  const drawerAdRequestRef = useRef(0);
   const resourceTagsSavingRef = useRef(false);
 
   useEffect(() => {
@@ -518,6 +532,7 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     setCopyNotice(null);
     chatPreviewRequestRef.current += 1;
     aiTagRequestRef.current += 1;
+    drawerAdRequestRef.current += 1;
     setChatDrawerOpen(false);
     setChatTarget(null);
     setChatPreview(null);
@@ -540,6 +555,11 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     setAiTagAnalyzing(false);
     setAiTagApplying(false);
     setAiTagError("");
+    setDrawerAdPrompt("");
+    setDrawerAdProfile(null);
+    setDrawerAdMessage("");
+    setDrawerAdLoading(false);
+    setDrawerAdError("");
   }, [open, editingTask]);
 
   useEffect(() => () => {
@@ -828,6 +848,11 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
   async function loadChatPreview(target: PreviewTarget) {
     const requestId = chatPreviewRequestRef.current + 1;
     chatPreviewRequestRef.current = requestId;
+    drawerAdRequestRef.current += 1;
+    setDrawerAdProfile(null);
+    setDrawerAdMessage("");
+    setDrawerAdError("");
+    setDrawerAdLoading(false);
     const isCurrentRequest = () => chatPreviewRequestRef.current === requestId;
     const preserveTagDraft = resourceTagsReady && (
       selectedResourceTagIds.length !== resourceTags.length
@@ -925,6 +950,7 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
   function closeChatPreview() {
     chatPreviewRequestRef.current += 1;
     aiTagRequestRef.current += 1;
+    drawerAdRequestRef.current += 1;
     setResourceTagsLoading(false);
     setResourceTagsSaving(false);
     resourceTagsSavingRef.current = false;
@@ -935,11 +961,16 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     setAiTagError("");
     setAiTagAnalyzing(false);
     setAiTagApplying(false);
+    setDrawerAdProfile(null);
+    setDrawerAdMessage("");
+    setDrawerAdError("");
+    setDrawerAdLoading(false);
     setChatDrawerOpen(false);
   }
 
   function openChatPreview(target: PreviewTarget) {
     aiTagRequestRef.current += 1;
+    drawerAdRequestRef.current += 1;
     setChatTarget(target);
     setChatPreview(null);
     setChatPreviewError("");
@@ -961,6 +992,10 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     setAiTagError("");
     setAiTagAnalyzing(false);
     setAiTagApplying(false);
+    setDrawerAdProfile(null);
+    setDrawerAdMessage("");
+    setDrawerAdError("");
+    setDrawerAdLoading(false);
     setChatDrawerOpen(true);
     void loadChatPreview(target);
   }
@@ -1139,6 +1174,79 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     }
   }
 
+  async function generateDrawerAdPreview() {
+    if (!chatPreview || !chatTarget || drawerAdLoading) return;
+    const prompt = drawerAdPrompt.trim();
+    const messages = chatPreview.items
+      .map((message) => message.text.trim())
+      .filter(Boolean)
+      .slice(0, 30);
+    if (!prompt) {
+      setDrawerAdError(t("assetGroupMessageDrawer.adPromptRequired"));
+      return;
+    }
+    if (messages.length === 0) {
+      setDrawerAdError(t("assetGroupMessageDrawer.adSamplesInsufficient"));
+      return;
+    }
+    const chatRequestId = chatPreviewRequestRef.current;
+    const requestId = ++drawerAdRequestRef.current;
+    const targetLink = chatTarget.group_link;
+    const isCurrentTarget = () => chatPreviewRequestRef.current === chatRequestId
+      && drawerAdRequestRef.current === requestId
+      && chatTarget?.group_link === targetLink;
+    setDrawerAdLoading(true);
+    setDrawerAdError("");
+    setDrawerAdProfile(null);
+    setDrawerAdMessage("");
+    try {
+      const response = await fetch(`${apiBase}/api/tasks/asset-group-message/preview-ad`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt,
+          group_name: chatPreview.group_name || chatTarget.group_name || chatTarget.display_link || chatTarget.group_link,
+          group_link: chatTarget.group_link,
+          messages,
+          language,
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!isCurrentTarget()) return;
+      if (!response.ok || !data?.ok) {
+        throw new Error(feedbackText(data?.message ?? data?.detail, t("assetGroupMessageDrawer.adGenerateFailed")));
+      }
+      const rawProfile = data.profile && typeof data.profile === "object"
+        ? data.profile as Record<string, unknown>
+        : null;
+      const topics = Array.isArray(rawProfile?.topics)
+        ? rawProfile.topics.filter((topic): topic is string => typeof topic === "string" && Boolean(topic.trim()))
+        : null;
+      const message = typeof data.message === "string" ? data.message.trim() : "";
+      const style = typeof rawProfile?.style === "string" ? rawProfile.style.trim() : "";
+      const tone = typeof rawProfile?.tone === "string" ? rawProfile.tone.trim() : "";
+      const tolerance = typeof rawProfile?.ad_tolerance === "string" ? rawProfile.ad_tolerance.trim() : "";
+      const activity = typeof rawProfile?.activity_level === "string" ? rawProfile.activity_level.trim() : "";
+      const summary = typeof rawProfile?.summary === "string" ? rawProfile.summary.trim() : "";
+      if (!rawProfile || !topics?.length || !style || !tone || !tolerance || !activity || !summary || !message) {
+        throw new Error(t("assetGroupMessageDrawer.adInvalidResponse"));
+      }
+      setDrawerAdProfile({
+        style,
+        tone,
+        topics,
+        ad_tolerance: tolerance,
+        activity_level: activity,
+        summary,
+      });
+      setDrawerAdMessage(message);
+    } catch (exc) {
+      if (isCurrentTarget()) setDrawerAdError(feedbackText(exc instanceof Error ? exc.message : exc, t("assetGroupMessageDrawer.adGenerateFailed")));
+    } finally {
+      if (isCurrentTarget()) setDrawerAdLoading(false);
+    }
+  }
+
   async function previewTargets() {
     setPreviewLoading(true);
     setFeedback("");
@@ -1175,6 +1283,7 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
       : statusChanging ? "启动中..." : "启动"
     : "保存并启动";
   const chatMetadata = chatPreview?.group_metadata || null;
+  const drawerAdSampleCount = chatPreview?.items.filter((message) => Boolean(message.text.trim())).slice(0, 30).length || 0;
   const lockedResourceTagIds = new Set(resourceTags.filter((tag) => Boolean(tag.is_system)).map((tag) => tag.id));
   const currentPreviewStage = useMemo(() => {
     const activeStage = [...chatPreviewStages].reverse().find((stage) => stage.status === "active");
@@ -1906,6 +2015,56 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
             {resourceTagFeedback && (
               <div className={`asset-gmt-chat-tag-feedback asset-gmt-chat-tag-feedback-${resourceTagFeedback.tone}`} role="status">
                 {resourceTagFeedback.text}
+              </div>
+            )}
+          </section>
+          <section className="asset-gmt-ad-preview-panel" aria-labelledby="asset-gmt-ad-preview-title">
+            <div className="asset-gmt-ad-preview-heading">
+              <div>
+                <strong id="asset-gmt-ad-preview-title">{t("assetGroupMessageDrawer.adPreviewTitle")}</strong>
+                <p>{t("assetGroupMessageDrawer.adPreviewHint")}</p>
+              </div>
+              <small>{t("assetGroupMessageDrawer.adSampleCount", { count: drawerAdSampleCount })}</small>
+            </div>
+            <Textarea
+              value={drawerAdPrompt}
+              maxLength={4000}
+              resize="vertical"
+              aria-label={t("assetGroupMessageDrawer.adPromptLabel")}
+              placeholder={t("assetGroupMessageDrawer.adPromptPlaceholder")}
+              disabled={drawerAdLoading}
+              onChange={(_, data) => setDrawerAdPrompt(data.value)}
+            />
+            {drawerAdSampleCount === 0 && chatPreview && (
+              <div className="asset-gmt-ad-preview-notice" role="status">{t("assetGroupMessageDrawer.adSamplesInsufficient")}</div>
+            )}
+            {drawerAdError && <div className="form-error" role="alert">{drawerAdError}</div>}
+            <div className="asset-gmt-ad-preview-actions">
+              <Button
+                appearance="primary"
+                disabled={drawerAdLoading || chatPreviewLoading || !chatPreview || drawerAdSampleCount === 0}
+                onClick={() => void generateDrawerAdPreview()}
+              >
+                {drawerAdLoading ? t("assetGroupMessageDrawer.adGenerating") : t("assetGroupMessageDrawer.adGenerate")}
+              </Button>
+            </div>
+            {drawerAdLoading && <p className="asset-gmt-ad-preview-status" role="status">{t("assetGroupMessageDrawer.adGeneratingHint")}</p>}
+            {drawerAdProfile && drawerAdMessage && (
+              <div className="asset-gmt-ad-preview-result">
+                <div className="asset-gmt-ad-profile-card">
+                  <strong>{t("assetGroupMessageDrawer.adProfileTitle")}</strong>
+                  <p>{drawerAdProfile.summary}</p>
+                  <dl>
+                    <div><dt>{t("assetGroupMessageDrawer.adTopics")}</dt><dd>{drawerAdProfile.topics.join(" · ") || "-"}</dd></div>
+                    <div><dt>{t("assetGroupMessageDrawer.adTone")}</dt><dd>{drawerAdProfile.tone || "-"}</dd></div>
+                    <div><dt>{t("assetGroupMessageDrawer.adTolerance")}</dt><dd>{drawerAdProfile.ad_tolerance || "-"}</dd></div>
+                    <div><dt>{t("assetGroupMessageDrawer.adActivity")}</dt><dd>{drawerAdProfile.activity_level || "-"}</dd></div>
+                  </dl>
+                </div>
+                <div className="asset-gmt-ad-message-card">
+                  <strong>{t("assetGroupMessageDrawer.adMessageTitle")}</strong>
+                  <p>{drawerAdMessage}</p>
+                </div>
               </div>
             )}
           </section>

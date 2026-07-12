@@ -465,8 +465,10 @@ async def analyze_group_profile(messages: list[str], group_name: str) -> dict:
         "summary": "这是一个专注于加密货币技术讨论的群..."
     }
     """
-    # 取最近50条有效消息
-    sample_messages = [msg for msg in messages if len(msg.strip()) > 10][:50]
+    # Keep the AI boundary compact even when this helper is called outside the API.
+    # A single non-empty message is a valid sample; do not reintroduce a minimum
+    # length or count in callers of this shared analyzer.
+    sample_messages = [msg.strip()[:500] for msg in messages if isinstance(msg, str) and msg.strip()][:30]
 
     if not sample_messages:
         return {
@@ -477,6 +479,54 @@ async def analyze_group_profile(messages: list[str], group_name: str) -> dict:
             "activity_level": "",
             "summary": ""
         }
+
+    prompt = f"""你是 Telegram 群组分析专家。请分析以下群聊天记录，识别群的风格画像。
+
+群名称：{str(group_name or '').strip()[:200]}
+
+最近聊天记录（共 {len(sample_messages)} 条）：
+{chr(10).join(f"{i+1}. {msg}" for i, msg in enumerate(sample_messages))}
+
+请以 JSON 格式输出分析结果，包含以下字段：
+{{
+  "style": "群风格类型（技术讨论/灰产广告/跨境电商/资源对接/闲聊社交/项目推广/投资理财/其他）",
+  "tone": "群聊语气（专业严肃/轻松活泼/商务正式/随意自然）",
+  "topics": ["主要话题1", "主要话题2", "主要话题3"],
+  "ad_tolerance": "广告容忍度（高/中/低）",
+  "activity_level": "活跃度（高/中/低）",
+  "summary": "50字以内的群画像总结"
+}}
+
+只输出 JSON，不要其他解释。"""
+
+    response = await generate_ai_text(prompt, scenario="group_profile_analysis", max_tokens=500)
+    profile = _parse_ai_json_object(response)
+    topics = profile.get("topics")
+    text_fields = ("style", "tone", "ad_tolerance", "activity_level", "summary")
+    if (
+        not isinstance(topics, list)
+        or any(not isinstance(topic, str) for topic in topics)
+        or any(not isinstance(profile.get(field), str) for field in text_fields)
+    ):
+        raise ValueError("AI 群画像返回格式无效")
+    normalized = {
+        "style": profile["style"].strip()[:80],
+        "tone": profile["tone"].strip()[:80],
+        "topics": [topic.strip()[:80] for topic in topics if topic.strip()][:5],
+        "ad_tolerance": profile["ad_tolerance"].strip()[:40],
+        "activity_level": profile["activity_level"].strip()[:40],
+        "summary": profile["summary"].strip()[:300],
+    }
+    if (
+        not normalized["style"]
+        or not normalized["tone"]
+        or not normalized["topics"]
+        or not normalized["ad_tolerance"]
+        or not normalized["activity_level"]
+        or not normalized["summary"]
+    ):
+        raise ValueError("AI 群画像返回格式无效")
+    return normalized
 
 
 TG_GROUP_AI_CATEGORIES = ["正常群组", "色情", "博彩", "诈骗", "灰产工具", "资源交易", "跨境电商", "虚拟货币", "可疑"]
@@ -599,62 +649,6 @@ async def classify_groups_by_name_batch(groups: list[dict]) -> list[dict]:
                 "reason": str(item.get("reason") or "AI未返回对应结果").strip()[:80],
             })
     return results
-
-    prompt = f"""你是 Telegram 群组分析专家。请分析以下群聊天记录，识别群的风格画像。
-
-群名称：{group_name}
-
-最近聊天记录（共 {len(sample_messages)} 条）：
-{chr(10).join(f"{i+1}. {msg[:200]}" for i, msg in enumerate(sample_messages[:30]))}
-
-请以 JSON 格式输出分析结果，包含以下字段：
-{{
-  "style": "群风格类型（技术讨论/灰产广告/跨境电商/资源对接/闲聊社交/项目推广/投资理财/其他）",
-  "tone": "群聊语气（专业严肃/轻松活泼/商务正式/随意自然）",
-  "topics": ["主要话题1", "主要话题2", "主要话题3"],
-  "ad_tolerance": "广告容忍度（高/中/低）",
-  "activity_level": "活跃度（高/中/低）",
-  "summary": "50字以内的群画像总结"
-}}
-
-只输出 JSON，不要其他解释。"""
-
-    try:
-        response = await generate_ai_text(prompt, scenario="group_profile_analysis", max_tokens=500)
-        # 尝试解析 JSON
-        import re
-        json_match = re.search(r'\{.*\}', response, re.DOTALL)
-        if json_match:
-            profile = json.loads(json_match.group())
-            # 确保返回的字段都存在
-            return {
-                "style": str(profile.get("style", "")).strip(),
-                "tone": str(profile.get("tone", "")).strip(),
-                "topics": profile.get("topics", []) if isinstance(profile.get("topics"), list) else [],
-                "ad_tolerance": str(profile.get("ad_tolerance", "")).strip(),
-                "activity_level": str(profile.get("activity_level", "")).strip(),
-                "summary": str(profile.get("summary", "")).strip()
-            }
-        else:
-            # 解析失败，返回空值
-            return {
-                "style": "",
-                "tone": "",
-                "topics": [],
-                "ad_tolerance": "",
-                "activity_level": "",
-                "summary": response[:100] if response else ""
-            }
-    except Exception:
-        return {
-            "style": "",
-            "tone": "",
-            "topics": [],
-            "ad_tolerance": "",
-            "activity_level": "",
-            "summary": ""
-        }
-
 
 def _preview_language_name(language: str) -> str:
     return "English" if str(language or "").lower().startswith("en") else "Chinese"

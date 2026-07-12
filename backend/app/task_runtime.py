@@ -972,14 +972,15 @@ async def _generate_first_reply(task: dict, keyword: str, original_text: str, gr
                         entity = await client.get_entity(group_link)
                         group_name = getattr(entity, "title", "") or ""
                         
-                        # 获取最近50条消息
+                        # Any non-empty text is useful profile context. Keep the
+                        # same 30-message/500-character boundary as the preview.
                         messages = []
-                        async for message in client.iter_messages(entity, limit=50):
-                            if message.text and len(message.text.strip()) > 10:
-                                messages.append(message.text.strip())
+                        async for message in client.iter_messages(entity, limit=30):
+                            text = str(message.text or "").strip()
+                            if text:
+                                messages.append(text[:500])
                         
-                        # 如果有足够的消息，进行分析
-                        if len(messages) >= 10:
+                        if messages:
                             group_profile = await analyze_group_profile(messages, group_name)
                             # 保存到数据库
                             if group_profile and group_profile.get("style"):
@@ -3014,14 +3015,15 @@ class GroupMessageTaskWorker:
                             entity = await client.get_entity(group_link)
                             group_name = str(group.get("group_name") or "")
                             
-                            # 获取最近50条消息
+                            # Any non-empty text is useful profile context. Keep the
+                            # same 30-message/500-character boundary as the preview.
                             messages = []
-                            async for message in client.iter_messages(entity, limit=50):
-                                if message.text and len(message.text.strip()) > 10:
-                                    messages.append(message.text.strip())
+                            async for message in client.iter_messages(entity, limit=30):
+                                text = str(message.text or "").strip()
+                                if text:
+                                    messages.append(text[:500])
                             
-                            # 如果有足够的消息，进行分析
-                            if len(messages) >= 10:
+                            if messages:
                                 group_profile = await analyze_group_profile(messages, group_name)
                                 # 保存到数据库
                                 if group_profile and group_profile.get("style"):

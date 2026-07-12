@@ -1206,6 +1206,99 @@
   font-size: 13px;
 }
 
+.asset-gmt-ad-preview-panel {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 12px;
+  border: 1px solid #c7d2fe;
+  border-radius: 10px;
+  background: linear-gradient(145deg, #ffffff, #f5f7ff);
+}
+
+.asset-gmt-ad-preview-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.asset-gmt-ad-preview-heading strong {
+  color: #111827;
+  font-size: 14px;
+}
+
+.asset-gmt-ad-preview-heading p,
+.asset-gmt-ad-preview-status {
+  margin: 3px 0 0;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.asset-gmt-ad-preview-heading small {
+  flex: 0 0 auto;
+  color: #4338ca;
+  font-weight: 700;
+}
+
+.asset-gmt-ad-preview-notice {
+  padding: 8px 9px;
+  border-radius: 7px;
+  background: #fff7ed;
+  color: #9a3412;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.asset-gmt-ad-preview-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.asset-gmt-ad-preview-result {
+  display: grid;
+  gap: 10px;
+}
+
+.asset-gmt-ad-profile-card,
+.asset-gmt-ad-message-card {
+  padding: 11px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.asset-gmt-ad-profile-card > p,
+.asset-gmt-ad-message-card > p {
+  margin: 7px 0 0;
+  color: #334155;
+  line-height: 1.65;
+  white-space: pre-wrap;
+}
+
+.asset-gmt-ad-profile-card dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px 12px;
+  margin: 10px 0 0;
+}
+
+.asset-gmt-ad-profile-card dl > div {
+  min-width: 0;
+}
+
+.asset-gmt-ad-profile-card dt {
+  color: #64748b;
+  font-size: 11px;
+}
+
+.asset-gmt-ad-profile-card dd {
+  margin: 2px 0 0;
+  color: #1e293b;
+  overflow-wrap: anywhere;
+}
+
 .asset-gmt-chat-resource-warning,
 .asset-gmt-chat-resource-disabled,
 .asset-gmt-chat-tag-feedback {
@@ -2222,6 +2315,18 @@
   .asset-gmt-chat-tags-heading .fui-Button {
     width: 100%;
     margin-left: 0;
+  }
+
+  .asset-gmt-ad-preview-heading {
+    flex-direction: column;
+  }
+
+  .asset-gmt-ad-profile-card dl {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .asset-gmt-ad-preview-actions .fui-Button {
+    width: 100%;
   }
 }
 
