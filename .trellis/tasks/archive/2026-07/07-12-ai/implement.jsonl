@@ -1,0 +1,4 @@
+{"file":".trellis/spec/backend/asset-group-message-preview.md","reason":"群聊预览抽屉、AI 上下文边界、异步失效和测试契约"}
+{"file":".trellis/spec/frontend/quality-guidelines.md","reason":"API 错误反馈必须在 UI 边界规范化"}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"定义前端聊天快照到后端画像和文案响应的跨层契约"}
+{"file":".trellis/spec/guides/code-reuse-thinking-guide.md","reason":"复用现有 AI Provider、群画像和群消息 prompt，不创建平行逻辑"}

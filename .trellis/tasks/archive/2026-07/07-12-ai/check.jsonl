@@ -1,0 +1,4 @@
+{"file":".trellis/spec/backend/asset-group-message-preview.md","reason":"检查群聊抽屉只读边界、AI 消息限制、过期响应和测试覆盖"}
+{"file":".trellis/spec/frontend/quality-guidelines.md","reason":"检查跨层错误反馈不会显示对象文本"}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"检查请求、响应、空值和错误路径契约一致"}
+{"file":".trellis/spec/guides/code-reuse-thinking-guide.md","reason":"检查实现是否复用现有画像和群消息生成路径"}
