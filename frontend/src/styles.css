@@ -920,7 +920,7 @@
 .asset-gmt-target-header,
 .asset-gmt-target-item {
   display: grid;
-  grid-template-columns: 42px 38px minmax(130px, 1.25fr) minmax(160px, 1.45fr) 58px 72px 82px minmax(96px, 0.75fr) 54px;
+  grid-template-columns: 42px 38px minmax(130px, 1.15fr) minmax(160px, 1.35fr) 58px 72px 82px minmax(150px, 1fr);
   align-items: center;
   gap: 7px;
   min-width: 850px;
@@ -968,7 +968,7 @@
 .asset-gmt-target-index,
 .asset-gmt-target-name,
 .asset-gmt-target-link,
-.asset-gmt-target-chat-id {
+.asset-gmt-target-tags {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -977,7 +977,7 @@
 
 .asset-gmt-target-index,
 .asset-gmt-target-link,
-.asset-gmt-target-chat-id {
+.asset-gmt-target-tags {
   color: #6b7280;
 }
 

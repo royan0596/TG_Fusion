@@ -11952,7 +11952,7 @@ async def _collect_asset_group_message_targets(db: aiosqlite.Connection, account
         params.extend(tag_ids)
     cursor = await db.execute(
         f"""
-        SELECT g.account_id, g.tg_resource_id, g.tg_chat_id, g.title AS asset_title, g.link AS asset_link,
+        SELECT g.account_id, r.id AS resolved_resource_id, g.tg_chat_id, g.title AS asset_title, g.link AS asset_link,
                g.member_count AS asset_member_count, g.synced_at,
                r.link AS resource_link, r.display_link, r.title AS resource_title, r.member_count AS resource_member_count,
                r.availability, r.can_send_messages
@@ -11972,10 +11972,11 @@ async def _collect_asset_group_message_targets(db: aiosqlite.Connection, account
         if not link:
             link = f"tg://chat/{row['tg_chat_id']}"
         normalized_link = _normalize_group_link(link) or link
+        resolved_resource_id = int(row["resolved_resource_id"] or 0) or None
         item = grouped.setdefault(
             normalized_link,
             {
-                "tg_resource_id": int(row["tg_resource_id"] or 0) or None,
+                "tg_resource_id": resolved_resource_id,
                 "group_link": normalized_link,
                 "display_link": str(row["display_link"] or link),
                 "group_name": str(row["resource_title"] or row["asset_title"] or normalized_link),
@@ -11983,11 +11984,43 @@ async def _collect_asset_group_message_targets(db: aiosqlite.Connection, account
                 "member_count": int(row["resource_member_count"] or row["asset_member_count"] or 0),
                 "availability": str(row["availability"] or "unknown"),
                 "candidate_account_ids": [],
+                "resource_tags": [],
             },
         )
         account_id = int(row["account_id"] or 0)
         if account_id > 0 and account_id not in item["candidate_account_ids"]:
             item["candidate_account_ids"].append(account_id)
+
+    tags_by_resource_id: dict[int, list[dict]] = {}
+    resource_ids = sorted({int(item["tg_resource_id"]) for item in grouped.values() if item["tg_resource_id"]})
+    for offset in range(0, len(resource_ids), 500):
+        resource_id_chunk = resource_ids[offset:offset + 500]
+        tag_placeholders = ",".join("?" for _ in resource_id_chunk)
+        cursor = await db.execute(
+            f"""
+            SELECT tl.resource_id, c.id, c.name, c.color, c.is_system
+            FROM tg_resource_tag_links tl
+            JOIN tg_resource_categories c ON c.id = tl.tag_id
+            WHERE tl.resource_id IN ({tag_placeholders})
+            ORDER BY tl.resource_id ASC, c.is_system DESC, c.sort_order ASC, c.id ASC
+            """,
+            resource_id_chunk,
+        )
+        tag_rows = await cursor.fetchall()
+        await cursor.close()
+        for row in tag_rows:
+            resource_id = int(row["resource_id"])
+            tags_by_resource_id.setdefault(resource_id, []).append(
+                {
+                    "id": int(row["id"]),
+                    "name": str(row["name"]),
+                    "color": str(row["color"]),
+                    "is_system": bool(row["is_system"]),
+                }
+            )
+    for item in grouped.values():
+        resource_id = item["tg_resource_id"]
+        item["resource_tags"] = list(tags_by_resource_id.get(resource_id, [])) if resource_id else []
     return [item for item in grouped.values() if item["candidate_account_ids"]]
 
 

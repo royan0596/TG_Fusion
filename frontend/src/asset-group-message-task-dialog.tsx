@@ -34,9 +34,9 @@ type PreviewTarget = {
   group_link: string;
   display_link?: string;
   group_name?: string;
-  tg_chat_id?: string | number | null;
   member_count?: number;
   availability?: string;
+  resource_tags?: ResourceTag[];
   candidate_account_ids?: number[];
   send_count?: number;
   failed_count?: number;
@@ -388,10 +388,6 @@ function publicTelegramMessageUrl(groupLink: string | undefined, messageId: stri
   const username = publicTelegramUsername(groupLink);
   if (!username) return null;
   return `https://t.me/${username}/${encodeURIComponent(id)}`;
-}
-
-function hasChatId(value: PreviewTarget["tg_chat_id"]): boolean {
-  return value !== undefined && value !== null && String(value).trim() !== "";
 }
 
 function formatChatPreviewTime(value: string | undefined): string {
@@ -1414,8 +1410,7 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
                     <span>成员</span>
                     <span>候选账号</span>
                     <span>状态</span>
-                    <span>聊天 ID</span>
-                    <span>预览</span>
+                    <span>群标签</span>
                   </div>
                   {paginatedTargets.map((item, index) => (
                     <div
@@ -1452,8 +1447,9 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
                       <span>{item.member_count || 0}</span>
                       <span>{(item.candidate_account_ids || []).length}</span>
                       <span className={`asset-gmt-target-status ${statusClassName(item.availability)}`}>{translateTargetAvailability(item.availability, t)}</span>
-                      <span className="asset-gmt-target-chat-id" title={hasChatId(item.tg_chat_id) ? String(item.tg_chat_id) : ""}>{hasChatId(item.tg_chat_id) ? String(item.tg_chat_id) : "-"}</span>
-                      <Button size="small" onClick={(event) => { event.stopPropagation(); openChatPreview(item); }}>查看</Button>
+                      <span className="asset-gmt-target-tags" title={(item.resource_tags || []).map((tag) => tag.name).join("/")}>
+                        {(item.resource_tags || []).map((tag) => tag.name).join("/") || "-"}
+                      </span>
                     </div>
                   ))}
                 </div>

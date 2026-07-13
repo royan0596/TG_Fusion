@@ -4,6 +4,87 @@
 
 ---
 
+## Scenario: 目标群列表标签预览
+
+### 1. Scope / Trigger
+
+触发条件：批量群组信息任务根据账号组和筛选条件加载目标群列表，需要在列表中展示每个已解析群资源的当前标签。
+
+该能力是只读预览，不修改标签、目标筛选或任务执行快照。标签数据必须绑定最终分组目标保留的 `tg_resource_id`，不能因多个账号行或相同标准化链接混入其它资源标签。
+
+### 2. Signatures
+
+```http
+POST /api/tasks/asset-group-message/preview-targets
+```
+
+目标项新增字段：
+
+```json
+{
+  "tg_resource_id": 123,
+  "group_link": "https://t.me/example_group",
+  "resource_tags": [
+    { "id": 5, "name": "重点群", "color": "#0F6CBD", "is_system": false }
+  ]
+}
+```
+
+### 3. Contracts
+
+* `resource_tags` 始终为数组；资源无标签或目标未解析到 `tg_resources` 时返回 `[]`。
+* 每个标签只包含 `id`、`name`、`color`、`is_system`，与现有 `ResourceTag` 前端类型兼容。
+* 标签按系统标签优先、`sort_order`、标签 ID 稳定排序，同一标签不得重复。
+* 目标先按标准化群链接聚合候选账号，再使用该目标最终保留的 `tg_resource_id` 单独加载标签。不得直接把标签 JOIN 行跨资源累加到链接分组结果。
+* 前端列表使用标签原始名称并以 `/` 拼接；空数组显示 `-`。标签名称属于用户数据，不走 i18n。
+* 列表不展示聊天 ID 和独立查看按钮，但必须保留整行点击及 Enter/Space 打开群聊预览；checkbox 交互不得冒泡打开预览。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 行为 |
+|---|---|
+| 一个资源关联多个标签 | 按稳定顺序完整返回并以 `/` 展示 |
+| 多个账号行指向同一目标 | 候选账号与标签分别去重，目标只返回一次 |
+| 资源没有标签 | 返回 `resource_tags=[]`，前端显示 `-` |
+| 目标没有有效 `tg_resource_id` | 返回 `resource_tags=[]`，不得按链接猜测其它资源标签 |
+| 两个资源标准化为同一链接 | 只返回分组目标最终保留资源 ID 的标签，不混入另一资源标签 |
+
+### 5. Good/Base/Bad Cases
+
+* Good：两个账号都加入同一资源，列表返回一个目标、两个候选账号及一份去重且稳定排序的标签。
+* Base：目标没有资源关联或没有标签，列表标签列显示 `-`，其它目标信息正常显示。
+* Bad：在主目标 SQL 中 JOIN 标签后按标准化链接聚合所有行，使另一 `tg_resource_id` 的标签泄漏到当前目标。
+
+### 6. Tests Required
+
+* 多标签：断言系统标签优先，其后按 `sort_order` 和 ID 排序，字段形状严格兼容 `ResourceTag`。
+* 多账号分组：断言目标、候选账号和标签均不重复。
+* 资源身份：构造相同标准化链接的不同资源，断言标签不会跨资源泄漏。
+* 空标签与未解析资源：断言都返回 `resource_tags=[]`。
+* 筛选回归：断言既有 tag filter 仍按资源标签筛选目标。
+* 前端：production build 通过；源码或交互检查确认八列对齐、`/` 拼接、空值 `-`、整行鼠标与键盘预览仍可用。
+
+### 7. Wrong vs Correct
+
+#### Wrong
+
+```python
+# 标签 JOIN 行与账号行一起按链接累计，可能混入同链接的另一资源。
+item["resource_tags"].append(tag_from_current_row)
+```
+
+#### Correct
+
+```python
+# 先完成目标分组，再按最终资源身份批量加载和映射标签。
+resource_ids = {item["tg_resource_id"] for item in grouped.values() if item["tg_resource_id"]}
+tags_by_resource = await load_tags_for_resources(db, resource_ids)
+for item in grouped.values():
+    item["resource_tags"] = tags_by_resource.get(item["tg_resource_id"], [])
+```
+
+---
+
 ## Scenario: 目标群聊天预览抽屉
 
 ### 1. Scope / Trigger
