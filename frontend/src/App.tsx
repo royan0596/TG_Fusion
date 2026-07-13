@@ -5513,7 +5513,6 @@ export function App() {
             setAssetGroupMessageActiveTab("config");
           }
         }}
-        onPreviewAi={previewGroupMessageAi}
         onSave={saveAssetGroupMessageTask}
         onSetStatus={setAssetGroupMessageTaskStatusFromDialog}
         onTabChange={setAssetGroupMessageActiveTab}

@@ -1025,11 +1025,25 @@ class GroupTagSuggestionPayload(BaseModel):
     current_tag_ids: list[int] = []
 
 
-class GroupChatAdPreviewPayload(BaseModel):
+class GroupChatProfileAnalysisPayload(BaseModel):
+    group_name: str = ""
+    messages: list[str] = []
+
+
+class GroupChatAdProfilePayload(BaseModel):
+    style: str
+    tone: str
+    topics: list[str]
+    ad_tolerance: str
+    activity_level: str
+    summary: str
+
+
+class GroupChatAdGenerationPayload(BaseModel):
     prompt: str = ""
     group_name: str = ""
     group_link: str = ""
-    messages: list[str] = []
+    profile: GroupChatAdProfilePayload
     language: str = "zh-CN"
 
 
@@ -1687,40 +1701,73 @@ async def suggest_asset_group_message_tags(payload: GroupTagSuggestionPayload) -
         return {"ok": False, "items": [], "total": 0, "message": str(exc).strip() or "AI 标签分析失败"}
 
 
-@router.post("/tasks/asset-group-message/preview-ad")
-async def preview_asset_group_message_ad(payload: GroupChatAdPreviewPayload) -> dict:
-    prompt = payload.prompt.strip()[:4000]
-    if not prompt:
-        return {"ok": False, "profile": None, "message": "请先填写广告内容提示词"}
+def _bounded_group_chat_messages(raw_messages: list[str]) -> list[str]:
     messages: list[str] = []
-    for raw_message in payload.messages:
+    for raw_message in raw_messages:
         message = raw_message.strip()
         if not message:
             continue
         messages.append(message[:500])
         if len(messages) == 30:
             break
+    return messages
+
+
+def _validated_group_ad_profile(payload: GroupChatAdProfilePayload) -> dict:
+    profile = {
+        "style": payload.style.strip()[:200],
+        "tone": payload.tone.strip()[:200],
+        "topics": [topic.strip()[:200] for topic in payload.topics if topic.strip()][:20],
+        "ad_tolerance": payload.ad_tolerance.strip()[:200],
+        "activity_level": payload.activity_level.strip()[:200],
+        "summary": payload.summary.strip()[:1000],
+    }
+    if not all(profile[key] for key in ("style", "tone", "topics", "ad_tolerance", "activity_level", "summary")):
+        raise ValueError("群组画像格式无效，请重新分析")
+    return profile
+
+
+@router.post("/tasks/asset-group-message/analyze-profile")
+async def analyze_asset_group_message_profile(payload: GroupChatProfileAnalysisPayload) -> dict:
+    messages = _bounded_group_chat_messages(payload.messages)
     if not messages:
         return {"ok": False, "profile": None, "message": "当前群没有可用的文本聊天消息，请刷新或选择有聊天记录的群"}
     group_name = payload.group_name.strip()[:200]
-    group_link = payload.group_link.strip()[:500]
     try:
-        profile = await analyze_group_profile(messages, group_name)
+        analyzed_profile = await analyze_group_profile(messages, group_name)
+        profile = _validated_group_ad_profile(GroupChatAdProfilePayload(**analyzed_profile))
+        return {"ok": True, "profile": profile}
+    except AiQuotaError as exc:
+        return {"ok": False, "profile": None, "message": str(exc), "license_blocked": True, "ai_usage": exc.ai_usage}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "profile": None, "message": str(exc).strip() or "AI 群组画像分析失败"}
+
+
+@router.post("/tasks/asset-group-message/generate-ad")
+async def generate_asset_group_message_ad(payload: GroupChatAdGenerationPayload) -> dict:
+    prompt = payload.prompt.strip()[:4000]
+    if not prompt:
+        return {"ok": False, "message": "请先填写广告内容提示词"}
+    group_name = payload.group_name.strip()[:200]
+    group_link = payload.group_link.strip()[:500]
+    language = payload.language.strip()[:32] or "zh-CN"
+    try:
+        profile = _validated_group_ad_profile(payload.profile)
         generated_message = await generate_group_message_text(
             prompt=prompt,
             task_name="群聊抽屉广告预览",
             group_name=group_name,
             group_link=group_link,
             group_profile=profile,
-            language=payload.language,
+            language=language,
         )
         if not generated_message.strip():
             raise RuntimeError("AI 未返回可用的广告文案")
-        return {"ok": True, "profile": profile, "message": generated_message}
+        return {"ok": True, "message": generated_message}
     except AiQuotaError as exc:
-        return {"ok": False, "profile": None, "message": str(exc), "license_blocked": True, "ai_usage": exc.ai_usage}
+        return {"ok": False, "message": str(exc), "license_blocked": True, "ai_usage": exc.ai_usage}
     except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "profile": None, "message": str(exc).strip() or "AI 广告内容预览生成失败"}
+        return {"ok": False, "message": str(exc).strip() or "AI 广告文案生成失败"}
 
 
 @router.post("/tasks/refresh-group-snapshot")

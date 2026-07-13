@@ -99,6 +99,20 @@ type GroupAdProfile = {
   activity_level: string;
   summary: string;
 };
+function parseGroupAdProfile(value: unknown): GroupAdProfile | null {
+  const profile = value && typeof value === "object" ? value as Record<string, unknown> : null;
+  const topics = Array.isArray(profile?.topics)
+    ? profile.topics.filter((topic): topic is string => typeof topic === "string" && Boolean(topic.trim()))
+    : [];
+  const style = typeof profile?.style === "string" ? profile.style.trim() : "";
+  const tone = typeof profile?.tone === "string" ? profile.tone.trim() : "";
+  const adTolerance = typeof profile?.ad_tolerance === "string" ? profile.ad_tolerance.trim() : "";
+  const activityLevel = typeof profile?.activity_level === "string" ? profile.activity_level.trim() : "";
+  const summary = typeof profile?.summary === "string" ? profile.summary.trim() : "";
+  return topics.length && style && tone && adTolerance && activityLevel && summary
+    ? { style, tone, topics, ad_tolerance: adTolerance, activity_level: activityLevel, summary }
+    : null;
+}
 type ChatPreviewStage = {
   key: string;
   status: "active" | "done" | "failed" | "skipped" | string;
@@ -167,7 +181,6 @@ type Props = {
   onClose: () => void;
   onSave: (payload: AssetGroupMessageTaskPayload, nextStatus: "draft" | "running") => Promise<{ ok: boolean; id?: number }>;
   onSetStatus?: (taskId: number, status: "running" | "stopped") => Promise<void>;
-  onPreviewAi?: (prompt: string, sampleGroups: Array<{ group_name: string; group_link: string }>) => Promise<string[]>;
   onTabChange?: (tab: AssetDialogTab) => void;
   onRefreshRecords?: () => Promise<void>;
 };
@@ -435,7 +448,7 @@ function Field({ label, hint, full, children }: { label: string; hint?: string; 
 
 
 
-export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, knowledgeBases, editingTask, records = [], saving, starting, statusChanging, activeTab: externalActiveTab, onClose, onSave, onSetStatus, onPreviewAi, onTabChange, onRefreshRecords }: Props) {
+export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, knowledgeBases, editingTask, records = [], saving, starting, statusChanging, activeTab: externalActiveTab, onClose, onSave, onSetStatus, onTabChange, onRefreshRecords }: Props) {
   const { language, t } = useI18n();
   const [draft, setDraft] = useState<AssetGroupMessageTaskPayload>(DEFAULT_PAYLOAD);
   const [templatesText, setTemplatesText] = useState(DEFAULT_PAYLOAD.group_message_config.templates.join("\n"));
@@ -445,11 +458,6 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
   const [selectedTargetLinks, setSelectedTargetLinks] = useState<Set<string>>(new Set());
   const [targetPage, setTargetPage] = useState(1);
   const [selectedAttachment, setSelectedAttachment] = useState<Attachment | null>(null);
-  const [aiPreviewOpen, setAiPreviewOpen] = useState(false);
-  const [aiPreviewResults, setAiPreviewResults] = useState<string[]>([]);
-  const [aiPreviewLoading, setAiPreviewLoading] = useState(false);
-  const [aiPreviewError, setAiPreviewError] = useState("");
-  const [aiPreviewPrompt, setAiPreviewPrompt] = useState("");
   const [internalActiveTab, setInternalActiveTab] = useState<AssetDialogTab>("config");
   const activeTab = externalActiveTab ?? internalActiveTab;
   const [recordFilter, setRecordFilter] = useState<AssetRecordFilter>("all");
@@ -482,6 +490,8 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
   const [drawerAdPrompt, setDrawerAdPrompt] = useState("");
   const [drawerAdProfile, setDrawerAdProfile] = useState<GroupAdProfile | null>(null);
   const [drawerAdMessage, setDrawerAdMessage] = useState("");
+  const [drawerProfileLoading, setDrawerProfileLoading] = useState(false);
+  const [drawerProfileError, setDrawerProfileError] = useState("");
   const [drawerAdLoading, setDrawerAdLoading] = useState(false);
   const [drawerAdError, setDrawerAdError] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -493,7 +503,17 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
   const resourceTagsSavingRef = useRef(false);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      chatPreviewRequestRef.current += 1;
+      aiTagRequestRef.current += 1;
+      drawerAdRequestRef.current += 1;
+      setChatPreviewLoading(false);
+      setAiTagAnalyzing(false);
+      setAiTagApplying(false);
+      setDrawerProfileLoading(false);
+      setDrawerAdLoading(false);
+      return;
+    }
     const assetConfig = { ...DEFAULT_PAYLOAD.asset_group_message_config, ...(editingTask?.asset_group_message_config || {}) };
     const accountGroupIds = idList(editingTask?.account_group_ids || assetConfig.account_group_ids);
     assetConfig.account_group_ids = accountGroupIds;
@@ -521,10 +541,6 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     }
     setTargetPage(1);
     setSelectedAttachment(null);
-    setAiPreviewOpen(false);
-    setAiPreviewResults([]);
-    setAiPreviewError("");
-    setAiPreviewPrompt("");
     setInternalActiveTab("config");
     setRecordFilter("all");
     setRecordPage(1);
@@ -558,6 +574,8 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     setDrawerAdPrompt("");
     setDrawerAdProfile(null);
     setDrawerAdMessage("");
+    setDrawerProfileLoading(false);
+    setDrawerProfileError("");
     setDrawerAdLoading(false);
     setDrawerAdError("");
   }, [open, editingTask]);
@@ -660,42 +678,6 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
       if (current?.url) window.URL.revokeObjectURL(current.url);
       return null;
     });
-  }
-
-  function currentPreviewSampleGroups() {
-    return (preview?.items || []).slice(0, 3).map((item) => ({
-      group_name: item.group_name || item.display_link || item.group_link,
-      group_link: item.group_link,
-    }));
-  }
-
-  async function runAiPreview() {
-    if (!onPreviewAi) return;
-    const prompt = draft.group_message_config.ai_prompt;
-    if (!prompt.trim()) {
-      setAiPreviewPrompt("");
-      setAiPreviewResults([]);
-      setAiPreviewError("请先填写 AI 提示词");
-      return;
-    }
-    setAiPreviewPrompt(prompt);
-    setAiPreviewLoading(true);
-    setAiPreviewError("");
-    setAiPreviewResults([]);
-    try {
-      const results = await onPreviewAi(prompt, currentPreviewSampleGroups());
-      setAiPreviewResults(results);
-    } catch (exc) {
-      setAiPreviewError(feedbackText(exc instanceof Error ? exc.message : exc, "AI 预览失败"));
-    } finally {
-      setAiPreviewLoading(false);
-    }
-  }
-
-  function previewAiMessages() {
-    if (!onPreviewAi) return;
-    setAiPreviewOpen(true);
-    void runAiPreview();
   }
 
   const paginatedTargets = useMemo(() => {
@@ -851,6 +833,8 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     drawerAdRequestRef.current += 1;
     setDrawerAdProfile(null);
     setDrawerAdMessage("");
+    setDrawerProfileLoading(false);
+    setDrawerProfileError("");
     setDrawerAdError("");
     setDrawerAdLoading(false);
     const isCurrentRequest = () => chatPreviewRequestRef.current === requestId;
@@ -963,6 +947,8 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     setAiTagApplying(false);
     setDrawerAdProfile(null);
     setDrawerAdMessage("");
+    setDrawerProfileLoading(false);
+    setDrawerProfileError("");
     setDrawerAdError("");
     setDrawerAdLoading(false);
     setChatDrawerOpen(false);
@@ -994,6 +980,8 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     setAiTagApplying(false);
     setDrawerAdProfile(null);
     setDrawerAdMessage("");
+    setDrawerProfileLoading(false);
+    setDrawerProfileError("");
     setDrawerAdError("");
     setDrawerAdLoading(false);
     setChatDrawerOpen(true);
@@ -1174,19 +1162,56 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     }
   }
 
-  async function generateDrawerAdPreview() {
-    if (!chatPreview || !chatTarget || drawerAdLoading) return;
-    const prompt = drawerAdPrompt.trim();
+  async function analyzeDrawerGroupProfile() {
+    if (!chatPreview || !chatTarget || drawerProfileLoading || drawerAdLoading) return;
     const messages = chatPreview.items
       .map((message) => message.text.trim())
       .filter(Boolean)
       .slice(0, 30);
-    if (!prompt) {
-      setDrawerAdError(t("assetGroupMessageDrawer.adPromptRequired"));
+    if (messages.length === 0) {
+      setDrawerProfileError(t("assetGroupMessageDrawer.adSamplesInsufficient"));
       return;
     }
-    if (messages.length === 0) {
-      setDrawerAdError(t("assetGroupMessageDrawer.adSamplesInsufficient"));
+    const chatRequestId = chatPreviewRequestRef.current;
+    const requestId = ++drawerAdRequestRef.current;
+    const targetLink = chatTarget.group_link;
+    const isCurrentTarget = () => chatPreviewRequestRef.current === chatRequestId
+      && drawerAdRequestRef.current === requestId
+      && chatTarget?.group_link === targetLink;
+    setDrawerProfileLoading(true);
+    setDrawerProfileError("");
+    setDrawerAdProfile(null);
+    setDrawerAdMessage("");
+    setDrawerAdError("");
+    try {
+      const response = await fetch(`${apiBase}/api/tasks/asset-group-message/analyze-profile`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          group_name: chatPreview.group_name || chatTarget.group_name || chatTarget.display_link || chatTarget.group_link,
+          messages,
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!isCurrentTarget()) return;
+      if (!response.ok || !data?.ok) {
+        throw new Error(feedbackText(data?.message ?? data?.detail, t("assetGroupMessageDrawer.profileAnalyzeFailed")));
+      }
+      const profile = parseGroupAdProfile(data.profile);
+      if (!profile) throw new Error(t("assetGroupMessageDrawer.profileInvalidResponse"));
+      setDrawerAdProfile(profile);
+    } catch (exc) {
+      if (isCurrentTarget()) setDrawerProfileError(feedbackText(exc instanceof Error ? exc.message : exc, t("assetGroupMessageDrawer.profileAnalyzeFailed")));
+    } finally {
+      if (isCurrentTarget()) setDrawerProfileLoading(false);
+    }
+  }
+
+  async function generateDrawerAdPreview() {
+    if (!chatTarget || !drawerAdProfile || drawerProfileLoading || drawerAdLoading) return;
+    const prompt = drawerAdPrompt.trim();
+    if (!prompt) {
+      setDrawerAdError(t("assetGroupMessageDrawer.adPromptRequired"));
       return;
     }
     const chatRequestId = chatPreviewRequestRef.current;
@@ -1197,48 +1222,24 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
       && chatTarget?.group_link === targetLink;
     setDrawerAdLoading(true);
     setDrawerAdError("");
-    setDrawerAdProfile(null);
     setDrawerAdMessage("");
     try {
-      const response = await fetch(`${apiBase}/api/tasks/asset-group-message/preview-ad`, {
+      const response = await fetch(`${apiBase}/api/tasks/asset-group-message/generate-ad`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           prompt,
-          group_name: chatPreview.group_name || chatTarget.group_name || chatTarget.display_link || chatTarget.group_link,
+          group_name: chatPreview?.group_name || chatTarget.group_name || chatTarget.display_link || chatTarget.group_link,
           group_link: chatTarget.group_link,
-          messages,
+          profile: drawerAdProfile,
           language,
         }),
       });
       const data = await response.json().catch(() => ({}));
       if (!isCurrentTarget()) return;
-      if (!response.ok || !data?.ok) {
-        throw new Error(feedbackText(data?.message ?? data?.detail, t("assetGroupMessageDrawer.adGenerateFailed")));
-      }
-      const rawProfile = data.profile && typeof data.profile === "object"
-        ? data.profile as Record<string, unknown>
-        : null;
-      const topics = Array.isArray(rawProfile?.topics)
-        ? rawProfile.topics.filter((topic): topic is string => typeof topic === "string" && Boolean(topic.trim()))
-        : null;
+      if (!response.ok || !data?.ok) throw new Error(feedbackText(data?.message ?? data?.detail, t("assetGroupMessageDrawer.adGenerateFailed")));
       const message = typeof data.message === "string" ? data.message.trim() : "";
-      const style = typeof rawProfile?.style === "string" ? rawProfile.style.trim() : "";
-      const tone = typeof rawProfile?.tone === "string" ? rawProfile.tone.trim() : "";
-      const tolerance = typeof rawProfile?.ad_tolerance === "string" ? rawProfile.ad_tolerance.trim() : "";
-      const activity = typeof rawProfile?.activity_level === "string" ? rawProfile.activity_level.trim() : "";
-      const summary = typeof rawProfile?.summary === "string" ? rawProfile.summary.trim() : "";
-      if (!rawProfile || !topics?.length || !style || !tone || !tolerance || !activity || !summary || !message) {
-        throw new Error(t("assetGroupMessageDrawer.adInvalidResponse"));
-      }
-      setDrawerAdProfile({
-        style,
-        tone,
-        topics,
-        ad_tolerance: tolerance,
-        activity_level: activity,
-        summary,
-      });
+      if (!message) throw new Error(t("assetGroupMessageDrawer.adInvalidResponse"));
       setDrawerAdMessage(message);
     } catch (exc) {
       if (isCurrentTarget()) setDrawerAdError(feedbackText(exc instanceof Error ? exc.message : exc, t("assetGroupMessageDrawer.adGenerateFailed")));
@@ -1567,11 +1568,6 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
                   >
                     AI生成
                   </ToolbarButton>
-                  {draft.group_message_config.template_mode === "ai" && onPreviewAi && (
-                    <ToolbarButton disabled={aiPreviewLoading || !draft.group_message_config.ai_prompt.trim()} onClick={() => void previewAiMessages()}>
-                      {aiPreviewLoading ? "生成中..." : "AI 预览"}
-                    </ToolbarButton>
-                  )}
                   {draft.group_message_config.template_mode === "ai" && (
                     <label className="asset-gmt-toolbar-check" title="发送前读取群画像，辅助 AI 生成更贴合目标群的文案。">
                       <Checkbox aria-label="启用群画像判断" checked={draft.group_message_config.enable_group_profile} onChange={(_, data) => updateGroupConfig({ enable_group_profile: Boolean(data.checked) })} />
@@ -1785,40 +1781,6 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
         </DialogBody>
       </DialogSurface>
       </Dialog>
-      {aiPreviewOpen && (
-        <Dialog open={aiPreviewOpen} onOpenChange={(_, data) => { if (!data.open) setAiPreviewOpen(false); }}>
-          <DialogSurface>
-            <DialogBody>
-              <DialogTitle>AI 预览结果</DialogTitle>
-              <DialogContent>
-                <div className="asset-gmt-ai-preview-prompt">
-                  <strong>本次使用提示词</strong>
-                  <p>{aiPreviewPrompt || "尚未生成"}</p>
-                </div>
-                {aiPreviewError && <div className="form-error">{aiPreviewError}</div>}
-                {aiPreviewLoading ? (
-                  <p>正在生成 AI 预览...</p>
-                ) : aiPreviewResults.length > 0 ? (
-                  <div className="asset-gmt-ai-preview-list">
-                    {aiPreviewResults.map((result, index) => (
-                      <div key={index} className="asset-gmt-ai-preview-item">
-                        <strong>样例 {index + 1}</strong>
-                        <p>{result}</p>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <p>{aiPreviewError ? "请调整提示词后重新生成。" : "无预览结果"}</p>
-                )}
-              </DialogContent>
-              <DialogActions>
-                <Button disabled={aiPreviewLoading || !draft.group_message_config.ai_prompt.trim()} onClick={() => void runAiPreview()}>{aiPreviewLoading ? "生成中..." : "重新生成"}</Button>
-                <Button onClick={() => setAiPreviewOpen(false)}>关闭</Button>
-              </DialogActions>
-            </DialogBody>
-          </DialogSurface>
-        </Dialog>
-      )}
       <OverlayDrawer
         open={chatDrawerOpen}
         onOpenChange={(_, data) => !data.open && !aiTagApplying && closeChatPreview()}
@@ -2038,20 +2000,29 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
             {drawerAdSampleCount === 0 && chatPreview && (
               <div className="asset-gmt-ad-preview-notice" role="status">{t("assetGroupMessageDrawer.adSamplesInsufficient")}</div>
             )}
-            {drawerAdError && <div className="form-error" role="alert">{drawerAdError}</div>}
+            {drawerProfileError && <div className="form-error" role="alert">{drawerProfileError}</div>}
             <div className="asset-gmt-ad-preview-actions">
               <Button
                 appearance="primary"
-                disabled={drawerAdLoading || chatPreviewLoading || !chatPreview || drawerAdSampleCount === 0}
+                disabled={drawerProfileLoading || drawerAdLoading || chatPreviewLoading || !chatPreview || drawerAdSampleCount === 0}
+                onClick={() => void analyzeDrawerGroupProfile()}
+              >
+                {drawerProfileLoading ? t("assetGroupMessageDrawer.profileAnalyzing") : t("assetGroupMessageDrawer.profileAnalyze")}
+              </Button>
+              <Button
+                appearance="primary"
+                disabled={drawerProfileLoading || drawerAdLoading || !drawerAdProfile || !drawerAdPrompt.trim()}
                 onClick={() => void generateDrawerAdPreview()}
               >
                 {drawerAdLoading ? t("assetGroupMessageDrawer.adGenerating") : t("assetGroupMessageDrawer.adGenerate")}
               </Button>
             </div>
+            {drawerProfileLoading && <p className="asset-gmt-ad-preview-status" role="status">{t("assetGroupMessageDrawer.profileAnalyzingHint")}</p>}
             {drawerAdLoading && <p className="asset-gmt-ad-preview-status" role="status">{t("assetGroupMessageDrawer.adGeneratingHint")}</p>}
-            {drawerAdProfile && drawerAdMessage && (
+            {drawerAdError && <div className="form-error" role="alert">{drawerAdError}</div>}
+            {(drawerAdProfile || drawerAdMessage) && (
               <div className="asset-gmt-ad-preview-result">
-                <div className="asset-gmt-ad-profile-card">
+                {drawerAdProfile && <div className="asset-gmt-ad-profile-card">
                   <strong>{t("assetGroupMessageDrawer.adProfileTitle")}</strong>
                   <p>{drawerAdProfile.summary}</p>
                   <dl>
@@ -2060,11 +2031,11 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
                     <div><dt>{t("assetGroupMessageDrawer.adTolerance")}</dt><dd>{drawerAdProfile.ad_tolerance || "-"}</dd></div>
                     <div><dt>{t("assetGroupMessageDrawer.adActivity")}</dt><dd>{drawerAdProfile.activity_level || "-"}</dd></div>
                   </dl>
-                </div>
-                <div className="asset-gmt-ad-message-card">
+                </div>}
+                {drawerAdMessage && <div className="asset-gmt-ad-message-card">
                   <strong>{t("assetGroupMessageDrawer.adMessageTitle")}</strong>
                   <p>{drawerAdMessage}</p>
-                </div>
+                </div>}
               </div>
             )}
           </section>

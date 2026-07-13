@@ -2150,59 +2150,6 @@
   background: #f8fafc;
 }
 
-.asset-gmt-ai-preview-list {
-  display: grid;
-  gap: 12px;
-  max-height: 400px;
-  overflow-y: auto;
-}
-
-.asset-gmt-ai-preview-prompt {
-  margin-bottom: 12px;
-  padding: 10px 12px;
-  border: 1px solid #dbeafe;
-  border-radius: 8px;
-  background: #eff6ff;
-}
-
-.asset-gmt-ai-preview-prompt strong {
-  display: block;
-  margin-bottom: 4px;
-  color: #1e3a8a;
-  font-size: 12px;
-}
-
-.asset-gmt-ai-preview-prompt p {
-  margin: 0;
-  color: #1f2937;
-  font-size: 13px;
-  line-height: 1.5;
-  white-space: pre-wrap;
-}
-
-.asset-gmt-ai-preview-item {
-  padding: 12px;
-  border: 1px solid #e5e7eb;
-  border-radius: 8px;
-  background: #f8fafc;
-}
-
-.asset-gmt-ai-preview-item strong {
-  display: block;
-  margin-bottom: 6px;
-  color: #111827;
-  font-size: 12px;
-  font-weight: 700;
-}
-
-.asset-gmt-ai-preview-item p {
-  margin: 0;
-  color: #374151;
-  font-size: 13px;
-  line-height: 1.5;
-  white-space: pre-wrap;
-}
-
 .asset-gmt-time-pair {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
