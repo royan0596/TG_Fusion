@@ -59,6 +59,7 @@ type ChatPreviewMessage = {
   has_media?: boolean;
 };
 type ChatPreviewResult = {
+  tg_resource_id?: number | null;
   items: ChatPreviewMessage[];
   total: number;
   account_id?: number | null;
@@ -796,6 +797,23 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
     setChatTarget((current) => current && samePreviewTarget(current, target) ? { ...current, ...patch } : current);
   }
 
+  function applyConfirmedResourceTags(resourceId: number, confirmedTags: ResourceTag[]) {
+    if (!Number.isInteger(resourceId) || resourceId <= 0) return;
+    setPreview((current) => current ? {
+      ...current,
+      items: current.items.map((item) => Number(item.tg_resource_id || 0) === resourceId
+        ? { ...item, resource_tags: confirmedTags }
+        : item),
+    } : current);
+    setChatTarget((current) => current && Number(current.tg_resource_id || 0) === resourceId
+      ? { ...current, resource_tags: confirmedTags }
+      : current);
+    setChatPreview((current) => current && Number(current.tg_resource_id || 0) === resourceId
+      ? { ...current, resource_tags: confirmedTags }
+      : current);
+    setResourceTags(confirmedTags);
+  }
+
   async function loadResourceTagOptions(target: PreviewTarget, requestId: number) {
     if (!Number(target.tg_resource_id || 0)) {
       setResourceTagOptions([]);
@@ -885,6 +903,7 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
       const metadata = data.group_metadata && typeof data.group_metadata === "object" ? data.group_metadata as GroupMetadata : null;
       const confirmedTags = resourceTagList(data.resource_tags);
       setChatPreview({
+        tg_resource_id: Number(target.tg_resource_id || 0) || null,
         items: Array.isArray(data.items) ? data.items : [],
         total: Number(data.total) || 0,
         account_id: data.account_id ?? null,
@@ -1003,7 +1022,7 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
       if (!isCurrentResource()) return;
       if (!response.ok || !data?.ok) throw new Error(resourceTagApiError(data, t("assetGroupMessageDrawer.tagSaveFailed"), t));
       const confirmedTags = resourceTagList(data.resource_tags);
-      setResourceTags(confirmedTags);
+      applyConfirmedResourceTags(resourceId, confirmedTags);
       setSelectedResourceTagIds(confirmedTags.map((tag) => tag.id));
       setResourceTagsReady(true);
       setResourceTagFeedback({ tone: "success", text: t("assetGroupMessageDrawer.tagsSaved") });
@@ -1044,14 +1063,16 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
       if (createdTag) {
         setResourceTagOptions((current) => current.some((item) => item.id === createdTag.id) ? current : [...current, createdTag]);
       }
-      setResourceTags(confirmedTags);
+      applyConfirmedResourceTags(resourceId, confirmedTags);
       // Quick-create persists only the newly created tag. Preserve any other
       // unsaved exact-set edits instead of silently resetting the user's draft.
-      const nextSelectedTagIds = new Set(selectedResourceTagIds);
       const createdTagId = Number(createdTag?.id || 0);
-      if (createdTagId > 0) nextSelectedTagIds.add(createdTagId);
-      confirmedTags.filter((tag) => Boolean(tag.is_system)).forEach((tag) => nextSelectedTagIds.add(tag.id));
-      setSelectedResourceTagIds(Array.from(nextSelectedTagIds));
+      setSelectedResourceTagIds((current) => {
+        const nextSelectedTagIds = new Set(current);
+        if (createdTagId > 0) nextSelectedTagIds.add(createdTagId);
+        confirmedTags.filter((tag) => Boolean(tag.is_system)).forEach((tag) => nextSelectedTagIds.add(tag.id));
+        return Array.from(nextSelectedTagIds);
+      });
       setResourceTagsReady(true);
       setQuickTagName("");
       setResourceTagFeedback({ tone: "success", text: t("assetGroupMessageDrawer.quickCreateBound") });
@@ -1139,7 +1160,7 @@ export function AssetGroupMessageTaskDialog({ open, apiBase, accountGroups, know
         (next, tag) => next.some((item) => item.id === tag.id) ? next : [...next, tag],
         current,
       ));
-      setResourceTags(confirmedTags);
+      applyConfirmedResourceTags(resourceId, confirmedTags);
       setSelectedResourceTagIds(confirmedTags.map((tag) => tag.id));
       setResourceTagsReady(true);
       setResourceTagFeedback({ tone: "success", text: t("assetGroupMessageDrawer.aiTagsApplied") });

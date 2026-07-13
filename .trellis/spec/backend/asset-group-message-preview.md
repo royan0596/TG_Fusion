@@ -38,6 +38,8 @@ POST /api/tasks/asset-group-message/preview-targets
 * 目标先按标准化群链接聚合候选账号，再使用该目标最终保留的 `tg_resource_id` 单独加载标签。不得直接把标签 JOIN 行跨资源累加到链接分组结果。
 * 前端列表使用标签原始名称并以 `/` 拼接；空数组显示 `-`。标签名称属于用户数据，不走 i18n。
 * 列表不展示聊天 ID 和独立查看按钮，但必须保留整行点击及 Enter/Space 打开群聊预览；checkbox 交互不得冒泡打开预览。
+* 群聊抽屉内的 exact-set 保存、快速新建绑定或 AI 标签应用成功后，前端必须把响应中的完整 `resource_tags` 按有效 `tg_resource_id` 同步到目标列表行、当前抽屉目标和聊天预览确认态。不得按链接回退匹配，也不得把 `selectedResourceTagIds` 等未保存草稿投影到列表。
+* 标签写入响应只有在 HTTP/API 成功且仍通过当前 request ID 与 resource ID 校验后才能传播。快速新建只持久化新标签时，列表使用服务端确认集合，但多选草稿必须通过函数式 state 更新保留用户并发修改。
 
 ### 4. Validation & Error Matrix
 
@@ -48,12 +50,17 @@ POST /api/tasks/asset-group-message/preview-targets
 | 资源没有标签 | 返回 `resource_tags=[]`，前端显示 `-` |
 | 目标没有有效 `tg_resource_id` | 返回 `resource_tags=[]`，不得按链接猜测其它资源标签 |
 | 两个资源标准化为同一链接 | 只返回分组目标最终保留资源 ID 的标签，不混入另一资源标签 |
+| 抽屉标签写入成功 | 使用响应 `resource_tags` 立即更新同资源目标行和抽屉确认态 |
+| 标签写入失败、响应过期或用户已切换资源 | 不修改目标列表和当前资源确认态 |
+| 快速新建时同时存在未保存多选草稿 | 列表显示服务端确认标签；草稿保留最新选择并追加新建标签和系统标签 |
 
 ### 5. Good/Base/Bad Cases
 
 * Good：两个账号都加入同一资源，列表返回一个目标、两个候选账号及一份去重且稳定排序的标签。
+* Good：资源 123 快速创建标签成功，列表只更新 `tg_resource_id=123` 的行；用户同时勾选但尚未保存的其它标签仍保留在多选草稿中。
 * Base：目标没有资源关联或没有标签，列表标签列显示 `-`，其它目标信息正常显示。
 * Bad：在主目标 SQL 中 JOIN 标签后按标准化链接聚合所有行，使另一 `tg_resource_id` 的标签泄漏到当前目标。
+* Bad：保存成功后只调用 `setResourceTags()` 更新抽屉，导致目标列表继续显示旧标签；或用 render-time 草稿闭包重建快速创建后的选择，覆盖用户较新的操作。
 
 ### 6. Tests Required
 
@@ -63,6 +70,8 @@ POST /api/tasks/asset-group-message/preview-targets
 * 空标签与未解析资源：断言都返回 `resource_tags=[]`。
 * 筛选回归：断言既有 tag filter 仍按资源标签筛选目标。
 * 前端：production build 通过；源码或交互检查确认八列对齐、`/` 拼接、空值 `-`、整行鼠标与键盘预览仍可用。
+* 前端确认态同步：覆盖 exact-set 保存、快速新建绑定和 AI 应用，断言都只使用成功响应标签并按 `tg_resource_id` 更新列表、抽屉目标和聊天预览。
+* 前端失败与并发：断言失败/过期响应不更新列表；相同链接不同资源不串流；快速新建使用函数式更新保留最新未保存草稿。
 
 ### 7. Wrong vs Correct
 
@@ -81,6 +90,24 @@ resource_ids = {item["tg_resource_id"] for item in grouped.values() if item["tg_
 tags_by_resource = await load_tags_for_resources(db, resource_ids)
 for item in grouped.values():
     item["resource_tags"] = tags_by_resource.get(item["tg_resource_id"], [])
+```
+
+#### Wrong
+
+```typescript
+setResourceTags(response.resource_tags);
+setSelectedResourceTagIds([...selectedResourceTagIds, createdTagId]);
+```
+
+#### Correct
+
+```typescript
+if (isCurrentResource() && response.ok) {
+  applyConfirmedResourceTags(resourceId, response.resource_tags);
+  setSelectedResourceTagIds((current) =>
+    Array.from(new Set([...current, createdTagId])),
+  );
+}
 ```
 
 ---

@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Verify confirmed tag propagation without leaking unsaved drafts"}
+{"file": ".trellis/spec/backend/asset-group-message-preview.md", "reason": "Verify tg_resource_id isolation and resource_tags response usage"}

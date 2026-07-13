@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Confirmed server state, exact-set draft, and stale-response frontend contracts"}
+{"file": ".trellis/spec/backend/asset-group-message-preview.md", "reason": "Resource identity and resource_tags API contracts"}
