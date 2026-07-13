@@ -1,0 +1,4 @@
+{"file":".trellis/spec/frontend/component-guidelines.md","reason":"Verify the existing group preview drawer and unrelated AI-mode controls remain intact and convention-compliant."}
+{"file":".trellis/spec/frontend/quality-guidelines.md","reason":"Check for dead code, stale props, type errors, and regressions after removing the duplicate preview flow."}
+{"file":".trellis/spec/backend/asset-group-message-preview.md","reason":"Verify independent profile analysis and profile-based copy generation preserve read-only, bounded-input, quota, and stale-response contracts."}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"Check frontend and backend payload/response shapes, validation ownership, and error behavior end to end."}

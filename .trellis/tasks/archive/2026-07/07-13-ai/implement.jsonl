@@ -1,0 +1,5 @@
+{"file":".trellis/spec/frontend/component-guidelines.md","reason":"Follow existing React component, Fluent UI, and preview drawer conventions while removing the duplicate preview UI."}
+{"file":".trellis/spec/frontend/quality-guidelines.md","reason":"Apply the project's frontend quality requirements and avoid leaving unused state, props, or handlers."}
+{"file":".trellis/spec/backend/asset-group-message-preview.md","reason":"Preserve and update the existing read-only group profile and ad preview API contract while splitting analysis from generation."}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"Keep frontend state, API payloads, validation, and backend response contracts aligned across the split flow."}
+{"file":".trellis/spec/guides/code-reuse-thinking-guide.md","reason":"Reuse the existing profile analyzer and group-message generator instead of duplicating AI logic."}
