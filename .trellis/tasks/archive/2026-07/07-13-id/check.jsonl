@@ -1,0 +1,4 @@
+{"file":".trellis/spec/frontend/component-guidelines.md","reason":"Verify the new tag column is readable and row click/keyboard preview remains accessible after removing the button column."}
+{"file":".trellis/spec/frontend/quality-guidelines.md","reason":"Check build, unused chat-ID styles/helpers, regressions, and unrelated dirty-worktree changes."}
+{"file":".trellis/spec/backend/asset-group-message-preview.md","reason":"Verify target preview returns correctly scoped, stable resource tags without changing filtering or task execution behavior."}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"Validate the complete tag data flow and empty/multiple-tag edge cases across backend and frontend."}

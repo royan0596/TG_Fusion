@@ -1,0 +1,5 @@
+{"file":".trellis/spec/frontend/component-guidelines.md","reason":"Preserve the existing accessible row-click preview interaction and follow task-list layout and tag display conventions."}
+{"file":".trellis/spec/frontend/quality-guidelines.md","reason":"Apply frontend build, dead-code cleanup, dirty-worktree isolation, and interaction review requirements."}
+{"file":".trellis/spec/backend/asset-group-message-preview.md","reason":"Extend the existing asset group target preview contract consistently with resource tag and chat preview behavior."}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"Keep database query output, API serialization, frontend types, and rendered tag text aligned."}
+{"file":".trellis/spec/guides/code-reuse-thinking-guide.md","reason":"Reuse existing resource tag schema and payload patterns rather than creating a duplicate tag representation."}
