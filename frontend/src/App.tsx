@@ -7228,7 +7228,7 @@ function TasksConsole({
               {t("tasksConsole.collectContacts")}
             </MenuItem>
             <MenuItem disabled={openingTaskDialog} onClick={() => void openTaskDialog(onAddAssetGroupMessage)}>
-              批量群组信息任务
+              批量群组信息
             </MenuItem>
             <MenuItem disabled={openingTaskDialog} onClick={() => void openTaskDialog(onAddBulkInvite)}>
               {t("tasksConsole.bulkInvite")}
