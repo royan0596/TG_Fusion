@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend quality checklist entry"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Verify component boundary cleanup and compatibility"}

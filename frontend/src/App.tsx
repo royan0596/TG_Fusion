@@ -5105,7 +5105,6 @@ export function App() {
               summary={summary}
               online={online}
               onAddActiveUserCollect={openNewActiveUserCollectTask}
-              onAddGroupMessage={openNewGroupMessageTask}
               onAddAssetGroupMessage={openNewAssetGroupMessageTask}
               onAddBulkInvite={openNewBulkInviteTask}
               onAddBulkJoinGroups={openNewBulkJoinGroupsTask}
@@ -6557,7 +6556,6 @@ function TasksConsole({
   summary,
   online,
   onAddActiveUserCollect,
-  onAddGroupMessage,
   onAddAssetGroupMessage,
   onAddBulkInvite,
   onAddBulkJoinGroups,
@@ -6575,7 +6573,6 @@ function TasksConsole({
   summary: Summary | null;
   online: boolean;
   onAddActiveUserCollect: () => Promise<void> | void;
-  onAddGroupMessage: () => Promise<void> | void;
   onAddAssetGroupMessage: () => Promise<void> | void;
   onAddBulkInvite: () => Promise<void> | void;
   onAddBulkJoinGroups: () => Promise<void> | void;
@@ -7229,9 +7226,6 @@ function TasksConsole({
             </MenuItem>
             <MenuItem disabled={openingTaskDialog} onClick={() => void openTaskDialog(onAddActiveUserCollect)}>
               {t("tasksConsole.collectContacts")}
-            </MenuItem>
-            <MenuItem disabled={openingTaskDialog} onClick={() => void openTaskDialog(onAddGroupMessage)}>
-              {t("tasksConsole.groupMessage")}
             </MenuItem>
             <MenuItem disabled={openingTaskDialog} onClick={() => void openTaskDialog(onAddAssetGroupMessage)}>
               批量群组信息任务
