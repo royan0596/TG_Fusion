@@ -1160,7 +1160,7 @@ export function TaskDialogShell({
                     </div>
                     <div className="group-message-data-table monitor-task-account-table">
                       <div className="group-message-data-table-header">
-                        <span>{t("taskDialog.phone")}</span>
+                        <span>{t("taskDialog.accountIdentity")}</span>
                         <span>{t("taskDialog.group")}</span>
                         <span>{t("taskDialog.status")}</span>
                         <span>{t("taskDialog.responsibleGroups")}</span>
@@ -1172,57 +1172,90 @@ export function TaskDialogShell({
                             {t("taskDialog.noTaskAccounts")}
                           </div>
                         ) : (
-                          selectedAccounts.map((account) => (
-                            <div
-                              className="group-message-data-table-row"
-                              key={account.id}
-                            >
-                              <span className="group-message-table-cell-ellipsis">
-                                {account.phone ||
-                                  account.display_name ||
-                                  account.id}
-                              </span>
-                              <span>{account.group_name || t("taskDialog.ungrouped")}</span>
-                              <span>
+                          selectedAccounts.map((account) => {
+                            const phone = account.phone.trim();
+                            const displayName = account.display_name.trim();
+                            const primaryIdentity =
+                              phone || displayName || String(account.id);
+                            const phoneDigits = phone.replace(/\D/g, "");
+                            const displayNameIsPhone = Boolean(
+                              phoneDigits &&
+                                /^[+\d\s()-]+$/.test(displayName) &&
+                                displayName.replace(/\D/g, "") === phoneDigits,
+                            );
+                            const showDisplayName = Boolean(
+                              displayName &&
+                                displayName !== primaryIdentity &&
+                                !displayNameIsPhone,
+                            );
+
+                            return (
+                              <div
+                                className="group-message-data-table-row"
+                                key={account.id}
+                              >
                                 <span
-                                  className={`status-chip account-status-${account.status || "offline"}`}
-                                >
-                                  {formatAccountStatus(account.status, t)}
-                                </span>
-                              </span>
-                              <span>
-                                {
-                                  draft.task_groups.filter((group) =>
-                                    group.account_ids.includes(account.id),
-                                  ).length
-                                }
-                              </span>
-                              <div className="group-message-row-actions">
-                                <button
-                                  className="group-message-table-icon delete"
-                                  onClick={() =>
-                                    update({
-                                      account_ids: selectedAccountIds.filter(
-                                        (id) => id !== account.id,
-                                      ),
-                                      task_groups: draft.task_groups.map(
-                                        (group) => ({
-                                          ...group,
-                                          account_ids: group.account_ids.filter(
-                                            (id) => id !== account.id,
-                                          ),
-                                        }),
-                                      ),
-                                    })
+                                  className="monitor-task-account-identity"
+                                  title={
+                                    showDisplayName
+                                      ? `${primaryIdentity} ${displayName}`
+                                      : primaryIdentity
                                   }
-                                  title={t("taskDialog.remove")}
-                                  type="button"
                                 >
-                                  <TrashTaskIcon />
-                                </button>
+                                  <span className="group-message-table-cell-ellipsis">
+                                    {primaryIdentity}
+                                  </span>
+                                  {showDisplayName ? (
+                                    <span className="group-message-table-cell-ellipsis monitor-task-account-name">
+                                      {displayName}
+                                    </span>
+                                  ) : null}
+                                </span>
+                                <span>
+                                  {account.group_name ||
+                                    t("taskDialog.ungrouped")}
+                                </span>
+                                <span>
+                                  <span
+                                    className={`status-chip account-status-${account.status || "offline"}`}
+                                  >
+                                    {formatAccountStatus(account.status, t)}
+                                  </span>
+                                </span>
+                                <span>
+                                  {
+                                    draft.task_groups.filter((group) =>
+                                      group.account_ids.includes(account.id),
+                                    ).length
+                                  }
+                                </span>
+                                <div className="group-message-row-actions">
+                                  <button
+                                    className="group-message-table-icon delete"
+                                    onClick={() =>
+                                      update({
+                                        account_ids: selectedAccountIds.filter(
+                                          (id) => id !== account.id,
+                                        ),
+                                        task_groups: draft.task_groups.map(
+                                          (group) => ({
+                                            ...group,
+                                            account_ids:
+                                              group.account_ids.filter(
+                                                (id) => id !== account.id,
+                                              ),
+                                          })),
+                                      })
+                                    }
+                                    title={t("taskDialog.remove")}
+                                    type="button"
+                                  >
+                                    <TrashTaskIcon />
+                                  </button>
+                                </div>
                               </div>
-                            </div>
-                          ))
+                            );
+                          })
                         )}
                       </div>
                     </div>

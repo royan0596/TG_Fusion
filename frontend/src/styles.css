@@ -6287,6 +6287,21 @@ button {
   grid-template-columns: minmax(0, 1.4fr) 110px 90px 90px 84px;
 }
 
+.monitor-task-account-identity {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  gap: 8px;
+  white-space: nowrap;
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.monitor-task-account-name {
+  color: #7a8ba6;
+}
+
 .monitor-task-hit-table .group-message-data-table-header,
 .monitor-task-hit-table .group-message-data-table-row {
   grid-template-columns: 132px 70px minmax(0, 1.2fr) minmax(0, 1fr) 90px 80px minmax(0, 1.5fr);
