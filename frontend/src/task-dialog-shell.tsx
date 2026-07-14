@@ -284,6 +284,7 @@ export function TaskDialogShell({
   const [groupImportText, setGroupImportText] = useState("");
   const [accountPickerOpen, setAccountPickerOpen] = useState(false);
   const [accountFilter, setAccountFilter] = useState("all");
+  const [accountSearch, setAccountSearch] = useState("");
   const [accountPickerPage, setAccountPickerPage] = useState(1);
   const [draftSelectedAccountIds, setDraftSelectedAccountIds] = useState<
     number[]
@@ -331,13 +332,29 @@ export function TaskDialogShell({
         .filter(Boolean) as Account[],
     [accounts, selectedAccountIds],
   );
-  const filteredAccounts = accounts.filter((account) =>
-    accountFilter === "all"
-      ? true
-      : accountFilter === "none"
-        ? account.group_id == null
-        : String(account.group_id ?? "") === accountFilter,
-  );
+  const normalizedAccountSearch = accountSearch.trim().toLocaleLowerCase();
+  const filteredAccounts = accounts.filter((account) => {
+    const matchesGroup =
+      accountFilter === "all"
+        ? true
+        : accountFilter === "none"
+          ? account.group_id == null
+          : String(account.group_id ?? "") === accountFilter;
+    if (!matchesGroup) return false;
+    if (!normalizedAccountSearch) return true;
+
+    const rawStatus = String(account.status || "offline");
+    return [
+      account.phone,
+      account.display_name,
+      rawStatus,
+      formatAccountStatus(rawStatus, t),
+    ].some((value) =>
+      String(value || "")
+        .toLocaleLowerCase()
+        .includes(normalizedAccountSearch),
+    );
+  });
   const allVisibleSelected =
     filteredAccounts.length > 0 &&
     filteredAccounts.every((account) =>
@@ -518,6 +535,8 @@ export function TaskDialogShell({
 
   function openAccountPicker() {
     setDraftSelectedAccountIds(selectedAccountIds);
+    setAccountSearch("");
+    setAccountPickerPage(1);
     setAccountPickerOpen(true);
   }
 
@@ -1407,6 +1426,15 @@ export function TaskDialogShell({
                       </option>
                     ))}
                   </select>
+                  <Input
+                    className="task-resource-picker-search"
+                    placeholder={t("taskDialog.searchAccounts")}
+                    value={accountSearch}
+                    onChange={(_, data) => {
+                      setAccountSearch(data.value);
+                      setAccountPickerPage(1);
+                    }}
+                  />
                 </div>
                 <div className="task-inline-panel-body">
                   <div className="task-resource-picker-table">
@@ -1428,7 +1456,9 @@ export function TaskDialogShell({
                     <div className="task-resource-picker-body">
                       {pagedFilteredAccounts.length === 0 ? (
                         <div className="group-message-data-table-empty">
-                          {t("taskDialog.noAccountsInGroup")}
+                          {normalizedAccountSearch
+                            ? t("taskDialog.noAccountSearchResults")
+                            : t("taskDialog.noAccountsInGroup")}
                         </div>
                       ) : (
                         pagedFilteredAccounts.map((account) => (
