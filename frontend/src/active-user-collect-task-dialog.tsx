@@ -436,7 +436,7 @@ export function ActiveUserCollectTaskDialog({
     try {
       const [resResponse, tagResponse] = await Promise.all([
         fetch(`${apiBase}/api/tg-resources/for-sending?kind=group`),
-        fetch(`${apiBase}/api/tg-resource-tags`),
+        fetch(`${apiBase}/api/tg-resource-categories`),
       ]);
       if (resResponse.ok) {
         const data = (await resResponse.json()) as { items: ResourceItem[] };

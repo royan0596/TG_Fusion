@@ -1,0 +1,101 @@
+---
+import "../styles/global.css";
+import Navigation from "@components/Navigation.astro";
+import Footer from "@components/Footer.astro";
+import { alternateLang, type Lang } from "@i18n/index";
+import { site } from "@i18n/content";
+
+interface Props {
+  lang: Lang;
+  title: string;
+  description: string;
+  keywords?: string;
+  path?: string;
+  schema?: Record<string, unknown>[];
+}
+
+const { lang, title, description, keywords = "", path = "", schema = [] } = Astro.props;
+const currentSite = site[lang];
+const otherLang = alternateLang(lang);
+const canonicalPath = path ? `/${lang}/${path}/` : `/${lang}/`;
+const alternatePath = path ? `/${otherLang}/${path}/` : `/${otherLang}/`;
+const baseUrl = Astro.site ?? Astro.url.origin;
+const canonicalUrl = new URL(canonicalPath, baseUrl).toString();
+const alternateUrl = new URL(alternatePath, baseUrl).toString();
+const defaultUrl = new URL("/zh/", baseUrl).toString();
+const logoUrl = new URL("/assets/images/star-core-logo.svg", baseUrl).toString();
+const socialImageUrl = new URL("/assets/images/remote-01.jpg", baseUrl).toString();
+const fullTitle = `${title} - ${currentSite.seoSuffix}`;
+const currentHreflang = lang === "zh" ? "zh-CN" : "en";
+const alternateHreflang = otherLang === "zh" ? "zh-CN" : "en";
+const structuredData = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Organization",
+      "@id": `${new URL("/", baseUrl).toString()}#organization`,
+      name: "StarCore Engine",
+      alternateName: "星核引擎",
+      url: new URL("/", baseUrl).toString(),
+      logo: logoUrl,
+      sameAs: ["https://t.me/StarCoreTG"]
+    },
+    {
+      "@type": "WebSite",
+      "@id": `${new URL("/", baseUrl).toString()}#website`,
+      name: "StarCore Engine",
+      alternateName: "星核引擎",
+      url: new URL("/", baseUrl).toString(),
+      inLanguage: currentHreflang,
+      publisher: { "@id": `${new URL("/", baseUrl).toString()}#organization` }
+    },
+    {
+      "@type": "SoftwareApplication",
+      name: "StarCore Engine",
+      alternateName: "星核引擎",
+      applicationCategory: "BusinessApplication",
+      operatingSystem: "Windows 10, Windows 11",
+      url: canonicalUrl,
+      description,
+      inLanguage: currentHreflang,
+      publisher: { "@id": `${new URL("/", baseUrl).toString()}#organization` }
+    },
+    ...schema
+  ]
+};
+---
+<!DOCTYPE html>
+<html lang={lang === "zh" ? "zh-CN" : "en"}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content={description} />
+    {keywords && <meta name="keywords" content={keywords} />}
+    <meta name="robots" content="index,follow" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="StarCore Engine" />
+    <meta property="og:title" content={fullTitle} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonicalUrl} />
+    <meta property="og:locale" content={lang === "zh" ? "zh_CN" : "en_US"} />
+    <meta property="og:image" content={socialImageUrl} />
+    <meta property="og:image:alt" content={lang === "zh" ? "星核引擎产品界面" : "StarCore Engine product interface"} />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={fullTitle} />
+    <meta name="twitter:description" content={description} />
+    <meta name="twitter:image" content={socialImageUrl} />
+    <link rel="canonical" href={canonicalUrl} />
+    <link rel="alternate" hreflang={currentHreflang} href={canonicalUrl} />
+    <link rel="alternate" hreflang={alternateHreflang} href={alternateUrl} />
+    <link rel="alternate" hreflang="x-default" href={defaultUrl} />
+    <link rel="icon" href="/assets/images/star-core-logo.svg" type="image/svg+xml" />
+    <script type="application/ld+json" set:html={JSON.stringify(structuredData)} />
+    <title>{fullTitle}</title>
+  </head>
+  <body class="bg-background text-on-surface font-body-md overflow-x-hidden" data-lang={lang}>
+    <a href="#main-content" class="fixed left-3 top-3 z-[100] -translate-y-20 bg-primary px-4 py-3 text-white focus:translate-y-0">{lang === "zh" ? "跳到主要内容" : "Skip to content"}</a>
+    <Navigation lang={lang} activePath={path || "features"} />
+    <main id="main-content"><slot /></main>
+    <Footer lang={lang} />
+  </body>
+</html>

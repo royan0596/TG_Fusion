@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import sys
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import aiosqlite
 
@@ -14,6 +15,100 @@ if str(BACKEND_DIR) not in sys.path:
 from app import bulk_join_groups_runtime as runtime
 from app import db as app_db
 from app import task_runtime as group_task_runtime
+
+
+def test_tg_resource_filter_excludes_groups_owned_by_selected_accounts(monkeypatch, tmp_path):
+    async def run_test():
+        db_path = tmp_path / "owned-group-filter.sqlite3"
+        monkeypatch.setattr(app_db, "DATA_DIR", tmp_path)
+        monkeypatch.setattr(app_db, "DB_PATH", db_path)
+        await app_db.initialize_database()
+
+        async with aiosqlite.connect(db_path) as db:
+            group_cursor = await db.execute("INSERT INTO account_groups(name) VALUES ('Selected accounts')")
+            group_id = int(group_cursor.lastrowid or 0)
+            await group_cursor.close()
+            selected_cursor = await db.execute(
+                "INSERT INTO accounts(group_id, phone, display_name, status) VALUES (?, '+1001', 'Selected', 'online')",
+                (group_id,),
+            )
+            selected_account_id = int(selected_cursor.lastrowid or 0)
+            await selected_cursor.close()
+            other_cursor = await db.execute(
+                "INSERT INTO accounts(group_id, phone, display_name, status) VALUES (?, '+1002', 'Other', 'online')",
+                (group_id,),
+            )
+            other_account_id = int(other_cursor.lastrowid or 0)
+            await other_cursor.close()
+
+            resource_ids: dict[str, int] = {}
+            for link, chat_id in (
+                ("joined_by_resource", "1001"),
+                ("joined_by_chat", "1002"),
+                ("joined_by_link", "1003"),
+                ("joined_by_other", "1004"),
+                ("left_by_selected", "1005"),
+                ("available", "1006"),
+            ):
+                cursor = await db.execute(
+                    """
+                    INSERT INTO tg_resources(kind, link, display_link, title, tg_chat_id)
+                    VALUES ('group', ?, ?, ?, ?)
+                    """,
+                    (link, f"https://t.me/{link}", link, chat_id),
+                )
+                resource_ids[link] = int(cursor.lastrowid or 0)
+                await cursor.close()
+
+            await db.execute(
+                """
+                INSERT INTO account_joined_groups(account_id, tg_resource_id, tg_chat_id, link, status)
+                VALUES (?, ?, 'asset-1001', '', 'active')
+                """,
+                (selected_account_id, resource_ids["joined_by_resource"]),
+            )
+            await db.execute(
+                """
+                INSERT INTO account_joined_groups(account_id, tg_chat_id, link, status)
+                VALUES (?, '1002', '', 'active')
+                """,
+                (selected_account_id,),
+            )
+            await db.execute(
+                """
+                INSERT INTO account_joined_groups(account_id, tg_chat_id, link, status)
+                VALUES (?, 'asset-1003', 'https://t.me/joined_by_link', 'active')
+                """,
+                (selected_account_id,),
+            )
+            await db.execute(
+                """
+                INSERT INTO account_joined_groups(account_id, tg_resource_id, tg_chat_id, link, status)
+                VALUES (?, ?, 'asset-1004', '', 'active')
+                """,
+                (other_account_id, resource_ids["joined_by_other"]),
+            )
+            await db.execute(
+                """
+                INSERT INTO account_joined_groups(account_id, tg_resource_id, tg_chat_id, link, status)
+                VALUES (?, ?, 'asset-1005', '', 'left')
+                """,
+                (selected_account_id, resource_ids["left_by_selected"]),
+            )
+            await db.commit()
+
+        resources = await app_db.fetch_tg_resources(
+            kind="group",
+            exclude_joined_by_account_ids=[selected_account_id],
+        )
+        remaining_links = {str(resource["link"]) for resource in resources}
+        assert remaining_links == {"joined_by_other", "left_by_selected", "available"}
+        assert await app_db.count_tg_resources(
+            kind="group",
+            exclude_joined_by_account_ids=[selected_account_id],
+        ) == 3
+
+    asyncio.run(run_test())
 
 
 async def _seed_asset_message_candidate(db_path: Path) -> int:
@@ -433,44 +528,11 @@ def test_requested_join_success_result_increments_target_and_keeps_pending_messa
         monkeypatch.setattr(app_db, "DB_PATH", tmp_path / "db.sqlite3")
 
         async with aiosqlite.connect(app_db.DB_PATH) as db:
+            await db.executescript(app_db.SCHEMA)
             await db.execute(
                 """
-                CREATE TABLE bulk_join_group_targets (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    task_id INTEGER NOT NULL,
-                    success_count INTEGER NOT NULL DEFAULT 0,
-                    failed_count INTEGER NOT NULL DEFAULT 0,
-                    skipped_count INTEGER NOT NULL DEFAULT 0,
-                    target_count INTEGER NOT NULL DEFAULT 3,
-                    status TEXT NOT NULL DEFAULT 'pending',
-                    error_code TEXT NOT NULL DEFAULT '',
-                    error_message TEXT NOT NULL DEFAULT '',
-                    group_name TEXT NOT NULL DEFAULT '',
-                    tg_chat_id TEXT NOT NULL DEFAULT '',
-                    updated_at TEXT
-                )
-                """
-            )
-            await db.execute(
-                """
-                CREATE TABLE bulk_join_group_attempts (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    task_id INTEGER NOT NULL,
-                    target_id INTEGER NOT NULL,
-                    account_id INTEGER NOT NULL,
-                    status TEXT NOT NULL DEFAULT 'pending',
-                    error_code TEXT NOT NULL DEFAULT '',
-                    error_message TEXT NOT NULL DEFAULT '',
-                    floodwait_until TEXT NOT NULL DEFAULT '',
-                    completed_at TEXT,
-                    updated_at TEXT
-                )
-                """
-            )
-            await db.execute(
-                """
-                INSERT INTO bulk_join_group_targets(id, task_id, target_count, status)
-                VALUES (7, 100, 3, 'running')
+                INSERT INTO bulk_join_group_targets(id, task_id, target_count, status, group_link)
+                VALUES (7, 100, 3, 'running', 'test_group')
                 """
             )
             await db.execute(
@@ -1171,6 +1233,8 @@ def test_bulk_join_task_refills_finished_worker_without_waiting_for_other_worker
     async def run_test():
         monkeypatch.setattr(runtime, "_release_stale_running_records", fake_release_stale)
         monkeypatch.setattr(runtime, "fetch_bulk_join_groups_config", fake_config)
+        # This scenario requires two slots regardless of the local test database's plan.
+        monkeypatch.setattr(runtime, "fetch_license_quota", AsyncMock(return_value={"max_bulk_join_concurrent_accounts": 2}))
         monkeypatch.setattr(runtime, "_record_preexisting_memberships", fake_record_preexisting)
         monkeypatch.setattr(runtime, "_is_task_stopped", fake_is_task_stopped)
         monkeypatch.setattr(runtime, "_has_unfinished_targets", fake_has_unfinished)
@@ -1241,6 +1305,8 @@ def test_bulk_join_task_does_not_exceed_max_concurrent_accounts(monkeypatch):
     async def run_test():
         monkeypatch.setattr(runtime, "_release_stale_running_records", fake_release_stale)
         monkeypatch.setattr(runtime, "fetch_bulk_join_groups_config", fake_config)
+        # This scenario requires two slots regardless of the local test database's plan.
+        monkeypatch.setattr(runtime, "fetch_license_quota", AsyncMock(return_value={"max_bulk_join_concurrent_accounts": 2}))
         monkeypatch.setattr(runtime, "_record_preexisting_memberships", fake_record_preexisting)
         monkeypatch.setattr(runtime, "_is_task_stopped", fake_is_task_stopped)
         monkeypatch.setattr(runtime, "_has_unfinished_targets", fake_has_unfinished)
@@ -1555,6 +1621,7 @@ def test_record_preexisting_memberships_counts_already_joined_accounts(monkeypat
                     tg_resource_id INTEGER,
                     tg_chat_id TEXT NOT NULL,
                     link TEXT NOT NULL DEFAULT '',
+                    send_restricted_until TEXT,
                     status TEXT NOT NULL DEFAULT 'active'
                 )
                 """
@@ -1677,6 +1744,7 @@ def test_record_preexisting_memberships_marks_target_success_when_quota_met(monk
                     tg_resource_id INTEGER,
                     tg_chat_id TEXT NOT NULL,
                     link TEXT NOT NULL DEFAULT '',
+                    send_restricted_until TEXT,
                     status TEXT NOT NULL DEFAULT 'active'
                 )
                 """
@@ -1780,6 +1848,7 @@ def test_record_preexisting_memberships_does_not_overcount_past_target_quota(mon
                     tg_resource_id INTEGER,
                     tg_chat_id TEXT NOT NULL,
                     link TEXT NOT NULL DEFAULT '',
+                    send_restricted_until TEXT,
                     status TEXT NOT NULL DEFAULT 'active'
                 )
                 """
@@ -1997,6 +2066,287 @@ def test_update_bulk_join_groups_task_deletes_removed_target_attempts(monkeypatc
 
         assert result == {"ok": True, "updated": 1}
         assert targets == [("keep_group",)]
+        assert attempts == (0,)
+
+    asyncio.run(run_test())
+
+
+def test_update_bulk_join_groups_task_reconciles_status_when_quota_changes(monkeypatch, tmp_path):
+    async def allow_feature_quota(*_args, **_kwargs):
+        return None
+
+    async def run_test():
+        monkeypatch.setattr(app_db, "check_bulk_join_groups_quota", allow_feature_quota)
+        monkeypatch.setattr(app_db, "DATA_DIR", tmp_path)
+        monkeypatch.setattr(app_db, "DB_PATH", tmp_path / "db.sqlite3")
+        await app_db.initialize_database()
+
+        async with aiosqlite.connect(app_db.DB_PATH) as db:
+            group_cursor = await db.execute("INSERT INTO account_groups(name) VALUES ('Ops')")
+            account_group_id = int(group_cursor.lastrowid or 0)
+            await group_cursor.close()
+            await db.execute(
+                "INSERT INTO accounts(group_id, phone, display_name, group_name) VALUES (?, '+10001', 'Account 1', 'Ops')",
+                (account_group_id,),
+            )
+            await db.commit()
+
+        payload = {
+            "name": "Bulk join quota update",
+            "target_accounts_per_group": 15,
+            "targets": [{"group_link": "https://t.me/quota_group"}],
+            "account_group_ids": [account_group_id],
+            "account_ids": [],
+        }
+        created = await app_db.create_bulk_join_groups_task(payload, "draft")
+        task_id = int(created["id"])
+
+        async with aiosqlite.connect(app_db.DB_PATH) as db:
+            await db.execute(
+                """
+                UPDATE bulk_join_group_targets
+                SET success_count = 9, status = 'partial', error_code = 'TARGET_UNMET', error_message = '未达到目标覆盖数'
+                WHERE task_id = ?
+                """,
+                (task_id,),
+            )
+            await db.commit()
+
+        payload["target_accounts_per_group"] = 5
+        lowered = await app_db.update_bulk_join_groups_task(task_id, payload, "draft")
+        async with aiosqlite.connect(app_db.DB_PATH) as db:
+            target = await (
+                await db.execute(
+                    "SELECT target_count, success_count, status, error_code, error_message FROM bulk_join_group_targets WHERE task_id = ?",
+                    (task_id,),
+                )
+            ).fetchone()
+
+        assert lowered == {"ok": True, "updated": 1}
+        assert target == (5, 9, "success", "", "")
+
+        payload["target_accounts_per_group"] = 12
+        raised = await app_db.update_bulk_join_groups_task(task_id, payload, "draft")
+        async with aiosqlite.connect(app_db.DB_PATH) as db:
+            target = await (
+                await db.execute(
+                    "SELECT target_count, success_count, status, error_code, error_message FROM bulk_join_group_targets WHERE task_id = ?",
+                    (task_id,),
+                )
+            ).fetchone()
+
+        assert raised == {"ok": True, "updated": 1}
+        assert target == (12, 9, "partial", "", "")
+
+    asyncio.run(run_test())
+
+
+def test_free_bulk_join_license_quota_rejects_oversized_task(monkeypatch):
+    async def free_quota():
+        return dict(app_db.license_state.DEFAULT_QUOTAS["free"])
+
+    async def run_test():
+        monkeypatch.setattr(app_db, "fetch_license_quota", free_quota)
+        result = await app_db.check_bulk_join_groups_quota({
+            "targets": [{"group_link": f"https://t.me/group_{index}"} for index in range(11)],
+            "target_accounts_per_group": 1,
+            "max_concurrent_accounts": 1,
+        })
+        assert result is not None
+        assert result["license_blocked"] is True
+        assert "10 个目标群" in result["message"]
+
+    asyncio.run(run_test())
+
+
+def test_pro_bulk_join_license_quota_accepts_plan_boundaries(monkeypatch):
+    async def pro_quota():
+        return dict(app_db.license_state.DEFAULT_QUOTAS["pro"])
+
+    async def run_test():
+        monkeypatch.setattr(app_db, "fetch_license_quota", pro_quota)
+        result = await app_db.check_bulk_join_groups_quota({
+            "targets": [{"group_link": f"https://t.me/group_{index}"} for index in range(500)],
+            "target_accounts_per_group": 10,
+            "max_concurrent_accounts": 10,
+        })
+        assert result is None
+
+    asyncio.run(run_test())
+
+
+def test_free_group_engagement_license_quota_requires_review_mode(monkeypatch):
+    async def free_quota():
+        return dict(app_db.license_state.DEFAULT_QUOTAS["free"])
+
+    async def run_test():
+        monkeypatch.setattr(app_db, "fetch_license_quota", free_quota)
+        result = await app_db.check_group_engagement_quota(
+            {"auto_send_enabled": True, "proactive_enabled": False},
+            2,
+        )
+        assert result is not None
+        assert result["license_blocked"] is True
+        assert "不支持 AI 群互动自动发送" in result["message"]
+
+    asyncio.run(run_test())
+
+
+def test_group_engagement_license_per_task_limit_is_enforced(monkeypatch):
+    async def free_quota():
+        return dict(app_db.license_state.DEFAULT_QUOTAS["free"])
+
+    async def run_test():
+        monkeypatch.setattr(app_db, "fetch_license_quota", free_quota)
+        result = await app_db.check_group_engagement_quota(
+            {"auto_send_enabled": False, "proactive_enabled": False},
+            3,
+        )
+        assert result is not None
+        assert result["license_blocked"] is True
+        assert "最多监听 2 个群" in result["message"]
+
+    asyncio.run(run_test())
+
+
+def test_each_task_category_can_be_disabled_independently():
+    async def run_test():
+        rules = {
+            "monitor": "allow_group_monitor",
+            "active_user_collect": "allow_active_user_collect",
+            "asset_group_message": "allow_asset_group_message",
+            "bulk_invite": "allow_bulk_invite",
+            "bulk_join_groups": "allow_bulk_join_groups",
+            "group_engagement": "allow_group_engagement",
+            "account_nurture": "allow_account_nurture",
+        }
+        base_quota = dict(app_db.license_state.DEFAULT_QUOTAS["free"])
+        for category, quota_key in rules.items():
+            quota = {**base_quota, quota_key: False}
+            result = await app_db.check_task_category_quota(category, quota)
+            assert result is not None, category
+            assert result["license_blocked"] is True
+            assert "未开放" in result["message"]
+
+            allowed = await app_db.check_task_category_quota(category, {**quota, quota_key: True})
+            assert allowed is None, category
+
+    asyncio.run(run_test())
+
+
+def test_initialize_database_repairs_stale_bulk_join_target_status(monkeypatch, tmp_path):
+    async def run_test():
+        monkeypatch.setattr(app_db, "DATA_DIR", tmp_path)
+        monkeypatch.setattr(app_db, "DB_PATH", tmp_path / "db.sqlite3")
+        await app_db.initialize_database()
+
+        async with aiosqlite.connect(app_db.DB_PATH) as db:
+            await db.execute(
+                """
+                INSERT INTO bulk_join_group_targets(
+                    task_id, group_link, target_count, success_count, status, error_code, error_message
+                ) VALUES (77, 'stale_group', 5, 9, 'partial', 'TARGET_UNMET', '未达到目标覆盖数')
+                """
+            )
+            await db.commit()
+
+        await app_db.initialize_database()
+
+        async with aiosqlite.connect(app_db.DB_PATH) as db:
+            target = await (
+                await db.execute(
+                    "SELECT status, error_code, error_message FROM bulk_join_group_targets WHERE task_id = 77"
+                )
+            ).fetchone()
+
+        assert target == ("success", "", "")
+
+    asyncio.run(run_test())
+
+
+def test_restore_relaxed_bulk_join_risk_blocks_uses_current_join_limit(monkeypatch, tmp_path):
+    async def run_test():
+        monkeypatch.setattr(app_db, "DATA_DIR", tmp_path)
+        monkeypatch.setattr(app_db, "DB_PATH", tmp_path / "db.sqlite3")
+        await app_db.initialize_database()
+
+        async with aiosqlite.connect(app_db.DB_PATH) as db:
+            group_cursor = await db.execute("INSERT INTO account_groups(name, risk_policy) VALUES ('Ops', 'trusted')")
+            account_group_id = int(group_cursor.lastrowid or 0)
+            await group_cursor.close()
+            account_cursor = await db.execute(
+                "INSERT INTO accounts(group_id, phone, display_name, group_name) VALUES (?, '+10001', 'Account 1', 'Ops')",
+                (account_group_id,),
+            )
+            account_id = int(account_cursor.lastrowid or 0)
+            await account_cursor.close()
+            await db.execute("UPDATE risk_templates SET join_day = 10 WHERE key = 'trusted'")
+            task_cursor = await db.execute(
+                "INSERT INTO tasks(name, category, behavior_mode, status) VALUES ('Risk retry', 'bulk_join_groups', 'bulk_join_groups', 'stopped')"
+            )
+            task_id = int(task_cursor.lastrowid or 0)
+            await task_cursor.close()
+            target_cursor = await db.execute(
+                """
+                INSERT INTO bulk_join_group_targets(
+                    task_id, group_link, target_count, success_count, status, error_code, error_message
+                ) VALUES (?, 'risk_group', 5, 2, 'partial', 'NO_ELIGIBLE_ACCOUNT', '没有可用候选账号完成该群覆盖')
+                """,
+                (task_id,),
+            )
+            target_id = int(target_cursor.lastrowid or 0)
+            await target_cursor.close()
+            await db.execute(
+                """
+                INSERT INTO bulk_join_group_attempts(task_id, target_id, account_id, status, error_code, error_message)
+                VALUES (?, ?, ?, 'skipped', 'RISK_BLOCKED', '已达 join 每日上限 10')
+                """,
+                (task_id, target_id, account_id),
+            )
+            await db.execute(
+                """
+                INSERT INTO bulk_join_group_account_states(task_id, account_id, status, error_message)
+                VALUES (?, ?, 'completed', '')
+                """,
+                (task_id, account_id),
+            )
+            await db.executemany(
+                "INSERT INTO action_counters(account_id, kind, target_key) VALUES (?, 'join', ?)",
+                [(account_id, f"group_{index}") for index in range(10)],
+            )
+            await db.commit()
+
+        still_blocked = await app_db.restore_relaxed_bulk_join_risk_blocks(task_id)
+        assert still_blocked == {"ok": True, "restored_accounts": 0, "deleted_attempts": 0, "reset_targets": 0}
+
+        async with aiosqlite.connect(app_db.DB_PATH) as db:
+            await db.execute("UPDATE risk_templates SET join_day = 15 WHERE key = 'trusted'")
+            await db.commit()
+
+        restored = await app_db.restore_relaxed_bulk_join_risk_blocks(task_id)
+        async with aiosqlite.connect(app_db.DB_PATH) as db:
+            account_state = await (
+                await db.execute(
+                    "SELECT status, error_message FROM bulk_join_group_account_states WHERE task_id = ? AND account_id = ?",
+                    (task_id, account_id),
+                )
+            ).fetchone()
+            target = await (
+                await db.execute(
+                    "SELECT status, error_code, error_message FROM bulk_join_group_targets WHERE id = ?",
+                    (target_id,),
+                )
+            ).fetchone()
+            attempts = await (
+                await db.execute(
+                    "SELECT COUNT(*) FROM bulk_join_group_attempts WHERE task_id = ? AND account_id = ?",
+                    (task_id, account_id),
+                )
+            ).fetchone()
+
+        assert restored == {"ok": True, "restored_accounts": 1, "deleted_attempts": 1, "reset_targets": 1}
+        assert account_state == ("pending", "")
+        assert target == ("pending", "", "")
         assert attempts == (0,)
 
     asyncio.run(run_test())

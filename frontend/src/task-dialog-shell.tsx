@@ -130,10 +130,18 @@ function inferGroupName(groupLink: string, fallback: string) {
   return cleaned || fallback;
 }
 
+function normalizeAccountStatus(status: string | undefined) {
+  if (status === "online" || status === "validating" || status === "exception") {
+    return status;
+  }
+  return "offline";
+}
+
 function formatAccountStatus(status: string | undefined, t: (key: string, params?: Record<string, string | number>) => string) {
-  if (status === "online") return t("taskDialog.accountOnline");
-  if (status === "validating") return t("taskDialog.accountValidating");
-  if (status === "exception") return t("taskDialog.accountException");
+  const normalizedStatus = normalizeAccountStatus(status);
+  if (normalizedStatus === "online") return t("taskDialog.accountOnline");
+  if (normalizedStatus === "validating") return t("taskDialog.accountValidating");
+  if (normalizedStatus === "exception") return t("taskDialog.accountException");
   return t("taskDialog.accountOffline");
 }
 
@@ -284,6 +292,7 @@ export function TaskDialogShell({
   const [groupImportText, setGroupImportText] = useState("");
   const [accountPickerOpen, setAccountPickerOpen] = useState(false);
   const [accountFilter, setAccountFilter] = useState("all");
+  const [accountStatusFilter, setAccountStatusFilter] = useState("all");
   const [accountSearch, setAccountSearch] = useState("");
   const [accountPickerPage, setAccountPickerPage] = useState(1);
   const [draftSelectedAccountIds, setDraftSelectedAccountIds] = useState<
@@ -340,16 +349,13 @@ export function TaskDialogShell({
         : accountFilter === "none"
           ? account.group_id == null
           : String(account.group_id ?? "") === accountFilter;
-    if (!matchesGroup) return false;
+    const normalizedStatus = normalizeAccountStatus(account.status);
+    const matchesStatus =
+      accountStatusFilter === "all" || normalizedStatus === accountStatusFilter;
+    if (!matchesGroup || !matchesStatus) return false;
     if (!normalizedAccountSearch) return true;
 
-    const rawStatus = String(account.status || "offline");
-    return [
-      account.phone,
-      account.display_name,
-      rawStatus,
-      formatAccountStatus(rawStatus, t),
-    ].some((value) =>
+    return [account.phone, account.display_name].some((value) =>
       String(value || "")
         .toLocaleLowerCase()
         .includes(normalizedAccountSearch),
@@ -535,6 +541,7 @@ export function TaskDialogShell({
 
   function openAccountPicker() {
     setDraftSelectedAccountIds(selectedAccountIds);
+    setAccountStatusFilter("all");
     setAccountSearch("");
     setAccountPickerPage(1);
     setAccountPickerOpen(true);
@@ -582,7 +589,7 @@ export function TaskDialogShell({
     try {
       const [resResponse, tagResponse] = await Promise.all([
         fetch(`${apiBase}/api/tg-resources/for-sending?kind=group`),
-        fetch(`${apiBase}/api/tg-resource-tags`),
+        fetch(`${apiBase}/api/tg-resource-categories`),
       ]);
       if (resResponse.ok) {
         const data = (await resResponse.json()) as {
@@ -690,7 +697,11 @@ export function TaskDialogShell({
 
   function handleToggleStatus() {
     if (editing && taskId && onSetStatus) {
-      void onSetStatus(taskId, draft.status === "running" ? "stopped" : "running");
+      if (draft.status === "running") {
+        void onSetStatus(taskId, "stopped");
+      } else {
+        onSave("running");
+      }
       return;
     }
     onSave("running");
@@ -1180,6 +1191,7 @@ export function TaskDialogShell({
                     <div className="group-message-data-table monitor-task-account-table">
                       <div className="group-message-data-table-header">
                         <span>{t("taskDialog.accountIdentity")}</span>
+                        <span>{t("taskDialog.accountId")}</span>
                         <span>{t("taskDialog.group")}</span>
                         <span>{t("taskDialog.status")}</span>
                         <span>{t("taskDialog.responsibleGroups")}</span>
@@ -1229,6 +1241,9 @@ export function TaskDialogShell({
                                       {displayName}
                                     </span>
                                   ) : null}
+                                </span>
+                                <span className="monitor-task-account-id">
+                                  {account.id}
                                 </span>
                                 <span>
                                   {account.group_name ||
@@ -1426,6 +1441,21 @@ export function TaskDialogShell({
                       </option>
                     ))}
                   </select>
+                  <select
+                    aria-label={t("taskDialog.status")}
+                    className="task-field-select task-resource-picker-filter task-account-status-filter"
+                    value={accountStatusFilter}
+                    onChange={(event) => {
+                      setAccountStatusFilter(event.target.value);
+                      setAccountPickerPage(1);
+                    }}
+                  >
+                    <option value="all">{t("taskDialog.allAccountStatuses")}</option>
+                    <option value="online">{t("taskDialog.accountOnline")}</option>
+                    <option value="offline">{t("taskDialog.accountOffline")}</option>
+                    <option value="validating">{t("taskDialog.accountValidating")}</option>
+                    <option value="exception">{t("taskDialog.accountException")}</option>
+                  </select>
                   <Input
                     className="task-resource-picker-search"
                     placeholder={t("taskDialog.searchAccounts")}
@@ -1456,7 +1486,7 @@ export function TaskDialogShell({
                     <div className="task-resource-picker-body">
                       {pagedFilteredAccounts.length === 0 ? (
                         <div className="group-message-data-table-empty">
-                          {normalizedAccountSearch
+                          {normalizedAccountSearch || accountStatusFilter !== "all"
                             ? t("taskDialog.noAccountSearchResults")
                             : t("taskDialog.noAccountsInGroup")}
                         </div>

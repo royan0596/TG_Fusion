@@ -9,6 +9,7 @@ import {
 import { pinyin } from "pinyin-pro";
 import {
   Button,
+  Checkbox,
   DataGrid,
   DataGridBody,
   DataGridCell,
@@ -33,11 +34,15 @@ import {
   Tab,
   TabList,
   TableColumnDefinition,
+  Textarea,
   createTableColumn,
   webLightTheme,
 } from "@fluentui/react-components";
+import { SaveRegular } from "@fluentui/react-icons";
 import packageJson from "../package.json";
+import { localRecordTime } from "./asset-record-followup";
 import starCoreLogo from "./assets/star-core-logo.svg";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { open } from "@tauri-apps/plugin-shell";
 import {
   ActiveUserCollectTaskDialog,
@@ -65,11 +70,25 @@ import {
   AccountNurtureTaskDialog,
   type AccountNurtureTaskPayload,
 } from "./account-nurture-task-dialog";
+import {
+  GroupEngagementTaskDialog,
+  type AccountAiPersona,
+  type GroupEngagementTaskPayload,
+} from "./group-engagement-task-dialog";
 import { TaskDialogShell } from "./task-dialog-shell";
 import { TgResourcesView } from "./tg-resources-view";
 import { CustomersView } from "./customers-view";
 import { LicensePanel, type LicenseState } from "./license-view";
 import { type AppLanguage, useI18n } from "./i18n";
+import { FixedReplyControl, type UnifiedReplyStatus } from "./fixed-reply";
+import { PromptTemplatesPanel } from "./prompt-templates-panel";
+import {
+  EMPTY_AI_PERSONA,
+  EMPTY_TELEGRAM_PROFILE,
+  PersonaEditor,
+  type TelegramProfileDraft,
+} from "./persona-editor";
+import { AVATAR_UPLOAD_SIZE, fileToDataUrl, processAvatarFile } from "./profile-avatar";
 
 type Health = { ok: boolean; app: string; version: string; time: string };
 type Summary = {
@@ -79,7 +98,17 @@ type Summary = {
   license?: LicenseState | null;
   modules: Array<{ name: string; status: string }>;
 };
+type AccountRisk = {
+  level: "restricted" | "review";
+  code: string;
+  reason: string;
+  detected_at: string;
+  task_id: number;
+  record_id: number;
+  version: number;
+};
 type Account = {
+  account_risk?: AccountRisk | null;
   id: number;
   group_id: number | null;
   api_profile_id: number | null;
@@ -151,10 +180,14 @@ const ACCOUNT_STATUS_OPTIONS = [
   { value: "error", labelKey: "accounts.statusException" },
 ] as const;
 const ACCOUNT_STATUS_FILTER_OPTIONS = [
+  { value: "risk_any", labelKey: "accounts.riskAny" },
+  { value: "risk_restricted", labelKey: "accounts.riskRestricted" },
+  { value: "risk_review", labelKey: "accounts.riskReview" },
   ...ACCOUNT_STATUS_OPTIONS,
   { value: "missing_proxy_config", labelKey: "accounts.unconfigured" },
 ] as const;
 type LocalImageItem = { name: string; path: string; data_url: string };
+const EMPTY_BULK_PROFILE_FIELDS = { avatar: false, username: false, bio: false };
 type BulkProgress = {
   running: boolean;
   total: number;
@@ -418,6 +451,8 @@ type TaskDraft = {
   account_ids: number[];
   group_message_config?: Record<string, unknown>;
   asset_group_message_config?: Record<string, unknown>;
+  period_success_count?: number;
+  group_engagement_config?: Record<string, unknown>;
   active_user_collect_config?: Record<string, unknown>;
   // 批量邀请任务相关字段
   contact_list?: string[];
@@ -464,6 +499,9 @@ type TaskRow = TaskDraft & {
   contact_count?: number;
   partial_count?: number;
   target_group_count?: number;
+  completed_group_count?: number;
+  blocked_group_count?: number;
+  cooling_group_count?: number;
   joined_account_count?: number;
   target_account_count?: number;
   target_accounts_per_group?: number;
@@ -482,6 +520,9 @@ type TaskRow = TaskDraft & {
   nurture_messages_sent?: number;
   nurture_reactions_made?: number;
   nurture_groups_joined?: number;
+  engagement_pending_review_count?: number;
+  engagement_sent_count?: number;
+  engagement_failed_count?: number;
 };
 type BulkInviteWarmupChoice = "warmup" | "direct" | "continue" | "cancel";
 type BulkInviteWarmupDialogState = {
@@ -504,11 +545,16 @@ type BulkInviteCardStats = {
   other: number;
   percent: number;
 };
+type ConversationPanel = { items: TaskConversation[]; unified?: UnifiedReplyStatus };
 type TaskConversation = {
   id: number;
   task_id: number;
   task_name: string;
   target_display_name: string;
+  target_username?: string;
+  target_user_id?: string;
+  fixed_reply_enabled?: boolean;
+  fixed_reply_active?: boolean;
   status: string;
   reason: string;
   updated_at: string;
@@ -688,9 +734,6 @@ const API_BASE =
   new URLSearchParams(window.location.search).get("api_base") ||
   "http://127.0.0.1:8765";
 const APP_VERSION = packageJson.version;
-const AVATAR_UPLOAD_SIZE = 512;
-const AVATAR_UPLOAD_QUALITY = 0.82;
-
 async function startWindowDrag() {
   if (!window.__TAURI_INTERNALS__) return;
   const { getCurrentWindow } = await import("@tauri-apps/api/window");
@@ -970,6 +1013,7 @@ export function App() {
     useState(false);
   const [assetGroupMessageTaskDialogOpen, setAssetGroupMessageTaskDialogOpen] =
     useState(false);
+  const [groupEngagementTaskDialogOpen, setGroupEngagementTaskDialogOpen] = useState(false);
   const [bulkInviteTaskDialogOpen, setBulkInviteTaskDialogOpen] =
     useState(false);
   const [bulkJoinGroupsTaskDialogOpen, setBulkJoinGroupsTaskDialogOpen] =
@@ -1073,9 +1117,8 @@ export function App() {
   const [proxyRuntimeStatus, setProxyRuntimeStatus] =
     useState<ProxyRuntimeStatus | null>(null);
   const [tasks, setTasks] = useState<TaskRow[]>([]);
-  const [taskConversations, setTaskConversations] = useState<
-    TaskConversation[]
-  >([]);
+  const [conversationPanel, setConversationPanel] = useState<ConversationPanel>({ items: [] });
+  const taskConversations = conversationPanel.items;
   const [forwardRecords, setForwardRecords] = useState<ForwardRecord[]>([]);
   const [tgResources, setTgResources] = useState<
     Array<{
@@ -1118,15 +1161,27 @@ export function App() {
     useState<TaskRow | null>(null);
   const [assetGroupMessageTaskSaving, setAssetGroupMessageTaskSaving] = useState(false);
   const [assetGroupMessageTaskStarting, setAssetGroupMessageTaskStarting] = useState(false);
+  const [assetGroupMessageTaskRestarting, setAssetGroupMessageTaskRestarting] = useState(false);
   const [assetGroupMessageTaskStatusChanging, setAssetGroupMessageTaskStatusChanging] = useState(false);
   const [editingAssetGroupMessageTask, setEditingAssetGroupMessageTask] = useState<TaskRow | null>(null);
+  const [groupEngagementTaskSaving, setGroupEngagementTaskSaving] = useState(false);
+  const [groupEngagementTaskStarting, setGroupEngagementTaskStarting] = useState(false);
+  const [groupEngagementTaskStatusChanging, setGroupEngagementTaskStatusChanging] = useState(false);
+  const [editingGroupEngagementTask, setEditingGroupEngagementTask] = useState<TaskRow | null>(null);
   const [groupMessageRecords, setGroupMessageRecords] = useState<
     GroupMessageRecord[]
   >([]);
   const [assetGroupMessageRecords, setAssetGroupMessageRecords] = useState<
     GroupMessageRecord[]
   >([]);
-  const [assetGroupMessageActiveTab, setAssetGroupMessageActiveTab] = useState<"config" | "records">("config");
+  const assetSync = useRef<{
+    id: number;
+    pending?: Promise<void>;
+    controller?: AbortController;
+    refreshAgain: boolean;
+  } | null>(null);
+  const [assetGroupMessageActiveTab, setAssetGroupMessageActiveTab] = useState<"config" | "records" | "results">("config");
+  const [assetSeed, setAssetSeed] = useState<Partial<AssetGroupMessageTaskPayload> | null>(null);
   const [bulkInviteTaskSaving, setBulkInviteTaskSaving] = useState(false);
   const [bulkInviteTaskStarting, setBulkInviteTaskStarting] = useState(false);
   const [bulkInviteTaskStatusChanging, setBulkInviteTaskStatusChanging] =
@@ -1538,9 +1593,9 @@ export function App() {
         .then((data) => !cancelled && setTasks(data.items))
         .catch(() => !cancelled && setTasks([]));
     if (activePage === "tasks")
-      loadJson<{ items: TaskConversation[] }>("/api/tasks/conversations")
-        .then((data) => !cancelled && setTaskConversations(data.items))
-        .catch(() => !cancelled && setTaskConversations([]));
+      loadJson<ConversationPanel>("/api/tasks/conversations")
+        .then((data) => !cancelled && setConversationPanel(data))
+        .catch(() => !cancelled && setConversationPanel({ items: [] }));
     if (activePage === "tasks")
       loadJson<{ items: ForwardRecord[] }>("/api/tasks/forward-records")
         .then((data) => !cancelled && setForwardRecords(data.items))
@@ -1617,12 +1672,12 @@ export function App() {
       try {
         const [taskData, conversationData, forwardData] = await Promise.all([
           loadJson<{ items: TaskRow[] }>("/api/tasks"),
-          loadJson<{ items: TaskConversation[] }>("/api/tasks/conversations"),
+          loadJson<ConversationPanel>("/api/tasks/conversations"),
           loadJson<{ items: ForwardRecord[] }>("/api/tasks/forward-records"),
         ]);
         if (cancelled) return;
         setTasks(taskData.items);
-        setTaskConversations(conversationData.items);
+        setConversationPanel(conversationData);
         setForwardRecords(forwardData.items);
       } catch {
         if (cancelled) return;
@@ -1681,10 +1736,10 @@ export function App() {
   async function refreshTasks() {
     const data = await loadJson<{ items: TaskRow[] }>("/api/tasks");
     setTasks(data.items);
-    const conversations = await loadJson<{ items: TaskConversation[] }>(
+    const conversations = await loadJson<ConversationPanel>(
       "/api/tasks/conversations",
     );
-    setTaskConversations(conversations.items);
+    setConversationPanel(conversations);
     const forwards = await loadJson<{ items: ForwardRecord[] }>(
       "/api/tasks/forward-records",
     );
@@ -1692,7 +1747,7 @@ export function App() {
     if (editingGroupMessageTask?.id)
       await loadGroupMessageRecords(editingGroupMessageTask.id);
     if (editingAssetGroupMessageTask?.id)
-      await loadAssetGroupMessageRecords(editingAssetGroupMessageTask.id);
+      await refreshAssetSnapshot(editingAssetGroupMessageTask.id, true);
   }
 
   async function loadGroupMessageRecords(taskId: number) {
@@ -1702,46 +1757,71 @@ export function App() {
     setGroupMessageRecords(data.items);
   }
 
-  async function loadAssetGroupMessageRecords(taskId: number) {
-    const data = await loadJson<{ items: GroupMessageRecord[] }>(
-      `/api/tasks/${taskId}/group-message-records`,
-    );
-    setAssetGroupMessageRecords(data.items);
+  // Each opening owns its requests, even if the same task is reopened.
+  function resetAssetSync(taskId?: number) {
+    assetSync.current?.controller?.abort();
+    assetSync.current = taskId ? { id: taskId, refreshAgain: false } : null;
   }
 
-  async function loadAssetGroupMessageTask(taskId: number) {
-    const detail = await loadJson<Record<string, unknown>>(
-      `/api/tasks/asset-group-message/${taskId}`,
-    );
-    setEditingAssetGroupMessageTask((current) => {
-      if (!current || current.id !== taskId) return current;
-      return { ...current, ...detail } as TaskRow;
-    });
+  useEffect(() => () => resetAssetSync(), []);
+
+  async function refreshAssetSnapshot(taskId: number, explicit = false) {
+    const session = assetSync.current;
+    if (!session || session.id !== taskId) return;
+    if (session.pending) {
+      // Coalesce timer ticks. A manual refresh or completed write needs a fresh read.
+      if (explicit) session.refreshAgain = true;
+      return session.pending;
+    }
+    session.pending = (async () => {
+      do {
+        const reportError = explicit || session.refreshAgain;
+        session.refreshAgain = false;
+        const controller = new AbortController();
+        session.controller = controller;
+        const timeout = window.setTimeout(() => controller.abort(), 30000);
+        try {
+          // Read records after status so a terminal snapshot includes the last attempt.
+          const init = { signal: controller.signal, cache: "no-store" } as const;
+          const detail = await requestJson<Partial<TaskRow> & { ok?: boolean }>(
+            `/api/tasks/asset-group-message/${taskId}`, init,
+          );
+          if (session !== assetSync.current) return;
+          if (detail.ok === false || detail.id !== taskId || !Array.isArray(detail.targets))
+            throw new Error("Invalid task detail");
+          const data = await requestJson<{ items: GroupMessageRecord[] }>(
+            `/api/tasks/${taskId}/group-message-records`, init,
+          );
+          if (session !== assetSync.current) return;
+          if (!Array.isArray(data.items)) throw new Error("Invalid task records");
+          if (session.refreshAgain) continue;
+          setEditingAssetGroupMessageTask(current =>
+            current?.id === taskId ? { ...current, ...detail } : current,
+          );
+          setAssetGroupMessageRecords(data.items);
+        } catch {
+          // Keep both previous snapshots, including running status, for the next poll.
+          if (session === assetSync.current && reportError && !session.refreshAgain)
+            setFeedback({ tone: "error", text: "任务详情和执行记录刷新失败，请重试" });
+        } finally {
+          window.clearTimeout(timeout);
+        }
+      } while (session === assetSync.current && session.refreshAgain);
+    })().finally(() => { session.pending = undefined; });
+    return session.pending;
   }
 
-  // Auto-refresh asset group message records when task is running and on records tab
+  const assetViewId = assetGroupMessageTaskDialogOpen && assetGroupMessageActiveTab !== "config"
+    ? editingAssetGroupMessageTask?.id : undefined;
   useEffect(() => {
-    const shouldRefresh =
-      assetGroupMessageTaskDialogOpen &&
-      editingAssetGroupMessageTask?.id &&
-      editingAssetGroupMessageTask?.status === "running" &&
-      assetGroupMessageActiveTab === "records";
+    if (assetViewId) void refreshAssetSnapshot(assetViewId);
+  }, [assetViewId, assetGroupMessageActiveTab]);
 
-    if (!shouldRefresh) return;
-
-    const intervalId = setInterval(() => {
-      const taskId = editingAssetGroupMessageTask.id as number;
-      void loadAssetGroupMessageRecords(taskId);
-      void loadAssetGroupMessageTask(taskId);
-    }, 5000);
-
-    return () => clearInterval(intervalId);
-  }, [
-    assetGroupMessageTaskDialogOpen,
-    editingAssetGroupMessageTask?.id,
-    editingAssetGroupMessageTask?.status,
-    assetGroupMessageActiveTab,
-  ]);
+  useEffect(() => {
+    if (!assetViewId || editingAssetGroupMessageTask?.status !== "running") return;
+    const timer = window.setInterval(() => void refreshAssetSnapshot(assetViewId), 5000);
+    return () => window.clearInterval(timer);
+  }, [assetViewId, editingAssetGroupMessageTask?.status]);
 
   async function ensureTaskDependenciesLoaded() {
     const [accountsResponse, groupsResponse, knowledgeResponse] =
@@ -1764,10 +1844,18 @@ export function App() {
   }
 
   async function openNewAssetGroupMessageTask() {
+    resetAssetSync();
+    setAssetSeed(null);
     setEditingAssetGroupMessageTask(null);
     setAssetGroupMessageRecords([]);
     setAssetGroupMessageActiveTab("config");
     setAssetGroupMessageTaskDialogOpen(true);
+    await ensureTaskDependenciesLoaded();
+  }
+
+  async function openNewGroupEngagementTask() {
+    setEditingGroupEngagementTask(null);
+    setGroupEngagementTaskDialogOpen(true);
     await ensureTaskDependenciesLoaded();
   }
 
@@ -1799,19 +1887,40 @@ export function App() {
   }
 
   async function openAssetGroupMessageTaskEditor(task: TaskRow) {
+    resetAssetSync(task.id);
+    const session = assetSync.current;
+    setAssetSeed(null);
     setEditingAssetGroupMessageTask(task);
     setAssetGroupMessageRecords([]);
     setAssetGroupMessageActiveTab("config");
     setAssetGroupMessageTaskDialogOpen(true);
     try {
-      const [detail] = await Promise.all([
-        loadJson<Record<string, unknown>>(`/api/tasks/asset-group-message/${task.id}`),
+      await Promise.all([
+        refreshAssetSnapshot(task.id, true),
         ensureTaskDependenciesLoaded(),
-        loadAssetGroupMessageRecords(task.id).catch(() => setAssetGroupMessageRecords([])),
       ]);
-      setEditingAssetGroupMessageTask({ ...task, ...(detail as Record<string, unknown>) } as TaskRow);
     } catch {
-      setEditingAssetGroupMessageTask(task);
+      if (session === assetSync.current) setFeedback({tone: "error", text: "任务明细加载失败，请重新打开"});
+    }
+  }
+
+  async function openGroupEngagementTaskEditor(task: TaskRow) {
+    try {
+      const [detail] = await Promise.all([
+        loadJson<Record<string, unknown>>(`/api/tasks/group-engagement/${task.id}`),
+        ensureTaskDependenciesLoaded(),
+      ]);
+      if (detail.ok === false) {
+        throw new Error(formatApiFeedbackText(detail.message, "AI 群组互动任务详情加载失败"));
+      }
+      setEditingGroupEngagementTask({ ...task, ...(detail as Record<string, unknown>) } as TaskRow);
+      setGroupEngagementTaskDialogOpen(true);
+    } catch (exc) {
+      setEditingGroupEngagementTask(null);
+      setFeedback({
+        tone: "error",
+        text: formatApiFeedbackText(exc, "AI 群组互动任务详情加载失败"),
+      });
     }
   }
 
@@ -2177,43 +2286,134 @@ export function App() {
 
   async function saveAssetGroupMessageTask(
     draft: AssetGroupMessageTaskPayload,
-    nextStatus: "draft" | "running",
+    nextStatus: "draft" | "running" | "restart",
   ) {
     if (assetGroupMessageTaskSaving) return { ok: false };
     setAssetGroupMessageTaskSaving(true);
     setAssetGroupMessageTaskStarting(nextStatus === "running");
+    setAssetGroupMessageTaskRestarting(nextStatus === "restart");
+    let pausedRunningTaskId: number | null = null;
     try {
       const taskId = editingAssetGroupMessageTask?.id || draft.id || null;
-      const payload = { ...draft, status: "draft" };
+      const currentStatus = taskId
+        ? String(editingAssetGroupMessageTask?.status || draft.status || "draft")
+        : "draft";
+      const wasRunning = currentStatus === "running";
+      const shouldRunAfterSave = nextStatus === "running" || nextStatus === "restart" || wasRunning;
+      // Existing tasks keep their current lifecycle state. A running task is
+      // paused while its target snapshot/configuration is replaced, then
+      // resumed after the save completes.
+      const payload = {
+        ...draft,
+        status: taskId ? (wasRunning ? "stopped" : currentStatus) : "draft",
+      };
       let savedTaskId = taskId || undefined;
+      if (wasRunning && taskId) {
+        const stopResult = await requestJson<{ ok?: boolean; message?: unknown }>(`/api/tasks/${taskId}/status`, { method: "POST", body: JSON.stringify({ status: "stopped" }) });
+        if (!stopResult?.ok) {
+          setFeedback({ tone: "error", text: formatApiFeedbackText(stopResult?.message, "批量群组信息任务暂停失败") });
+          return { ok: false };
+        }
+        pausedRunningTaskId = taskId;
+      }
       const result = taskId
         ? await requestJson<{ ok?: boolean; message?: unknown }>(`/api/tasks/asset-group-message/${taskId}`, { method: "PUT", body: JSON.stringify(payload) })
         : await requestJson<{ ok?: boolean; id?: number; message?: unknown }>("/api/tasks/asset-group-message", { method: "POST", body: JSON.stringify(payload) });
       if (!result?.ok) {
+        if (wasRunning && taskId) {
+          await requestJson(`/api/tasks/${taskId}/status`, { method: "POST", body: JSON.stringify({ status: "running" }) }).catch(() => undefined);
+          pausedRunningTaskId = null;
+        }
         setFeedback({ tone: "error", text: formatApiFeedbackText(result?.message, "批量群组信息任务保存失败") });
         return { ok: false };
       }
       if (!taskId && "id" in result && typeof result.id === "number") savedTaskId = result.id;
-      if (nextStatus === "running" && savedTaskId) {
+      if (nextStatus === "restart" && savedTaskId) {
+        const resetResult = await requestJson<{ ok?: boolean; message?: unknown }>(`/api/tasks/asset-group-message/${savedTaskId}/reset-runtime`, { method: "POST" });
+        if (!resetResult?.ok) {
+          if (wasRunning) {
+            await requestJson(`/api/tasks/${savedTaskId}/status`, { method: "POST", body: JSON.stringify({ status: "running" }) }).catch(() => undefined);
+            pausedRunningTaskId = null;
+          }
+          setFeedback({ tone: "error", text: formatApiFeedbackText(resetResult?.message, "批量群组信息任务执行记录重置失败") });
+          return { ok: false };
+        }
+      }
+      if (shouldRunAfterSave && savedTaskId) {
         const startResult = await requestJson<{ ok?: boolean; message?: unknown }>(`/api/tasks/${savedTaskId}/status`, { method: "POST", body: JSON.stringify({ status: "running" }) });
         if (!startResult?.ok) {
           setFeedback({ tone: "error", text: formatApiFeedbackText(startResult?.message, "批量群组信息任务启动失败") });
           return { ok: false };
         }
+        pausedRunningTaskId = null;
       }
+      resetAssetSync();
       setAssetGroupMessageTaskDialogOpen(false);
       setEditingAssetGroupMessageTask(null);
       setAssetGroupMessageRecords([]);
-      setFeedback({ tone: "success", text: nextStatus === "running" ? "批量群组信息任务已启动" : "批量群组信息任务已保存" });
+      setFeedback({
+        tone: "success",
+        text: nextStatus === "restart"
+          ? "批量群组信息任务已重置并重新启动"
+          : shouldRunAfterSave
+          ? (wasRunning && nextStatus !== "running" ? "批量群组信息任务已保存并继续运行" : "批量群组信息任务已启动")
+          : "批量群组信息任务已保存",
+      });
       await refreshTasks();
-      setAssetGroupMessageRecords([]);
       return { ok: true, id: savedTaskId };
     } catch (exc) {
+      if (pausedRunningTaskId) {
+        await requestJson(`/api/tasks/${pausedRunningTaskId}/status`, { method: "POST", body: JSON.stringify({ status: "running" }) }).catch(() => undefined);
+      }
       setFeedback({ tone: "error", text: formatApiFeedbackText(exc, "批量群组信息任务保存失败") });
       return { ok: false };
     } finally {
       setAssetGroupMessageTaskSaving(false);
       setAssetGroupMessageTaskStarting(false);
+      setAssetGroupMessageTaskRestarting(false);
+    }
+  }
+
+  async function saveGroupEngagementTask(
+    draft: GroupEngagementTaskPayload,
+    action: "draft" | "save" | "running",
+  ) {
+    if (groupEngagementTaskSaving) return { ok: false };
+    setGroupEngagementTaskSaving(true);
+    setGroupEngagementTaskStarting(action === "running");
+    try {
+      const taskId = editingGroupEngagementTask?.id || draft.id || null;
+      const payload = {
+        ...draft,
+        status: taskId ? String(editingGroupEngagementTask?.status || draft.status || "draft") : "draft",
+      };
+      let savedTaskId = taskId || undefined;
+      const result = taskId
+        ? await requestJson<{ ok?: boolean; message?: unknown }>(`/api/tasks/group-engagement/${taskId}`, { method: "PUT", body: JSON.stringify(payload) })
+        : await requestJson<{ ok?: boolean; id?: number; message?: unknown }>("/api/tasks/group-engagement", { method: "POST", body: JSON.stringify(payload) });
+      if (!result?.ok) {
+        setFeedback({ tone: "error", text: formatApiFeedbackText(result?.message, "AI 群组互动任务保存失败") });
+        return { ok: false };
+      }
+      if (!taskId && "id" in result && typeof result.id === "number") savedTaskId = result.id;
+      if (action === "running" && savedTaskId) {
+        const startResult = await requestJson<{ ok?: boolean; message?: unknown }>(`/api/tasks/${savedTaskId}/status`, { method: "POST", body: JSON.stringify({ status: "running" }) });
+        if (!startResult?.ok) {
+          setFeedback({ tone: "error", text: formatApiFeedbackText(startResult?.message, "AI 群组互动任务启动失败") });
+          return { ok: false, id: savedTaskId };
+        }
+      }
+      setGroupEngagementTaskDialogOpen(false);
+      setEditingGroupEngagementTask(null);
+      setFeedback({ tone: "success", text: action === "running" ? "AI 群组互动任务已启动" : "AI 群组互动任务已保存" });
+      await refreshTasks();
+      return { ok: true, id: savedTaskId };
+    } catch (exc) {
+      setFeedback({ tone: "error", text: formatApiFeedbackText(exc, "AI 群组互动任务保存失败") });
+      return { ok: false };
+    } finally {
+      setGroupEngagementTaskSaving(false);
+      setGroupEngagementTaskStarting(false);
     }
   }
 
@@ -3629,11 +3829,24 @@ export function App() {
     setAssetGroupMessageTaskStatusChanging(true);
     try {
       await changeTaskStatus(taskId, status);
-      setEditingAssetGroupMessageTask((current) =>
+    } finally {
+      setAssetGroupMessageTaskStatusChanging(false);
+    }
+  }
+
+  async function setGroupEngagementTaskStatusFromDialog(
+    taskId: number,
+    status: "running" | "stopped",
+  ) {
+    if (groupEngagementTaskStatusChanging) return;
+    setGroupEngagementTaskStatusChanging(true);
+    try {
+      await changeTaskStatus(taskId, status);
+      setEditingGroupEngagementTask((current) =>
         current?.id === taskId ? { ...current, status } : current,
       );
     } finally {
-      setAssetGroupMessageTaskStatusChanging(false);
+      setGroupEngagementTaskStatusChanging(false);
     }
   }
 
@@ -3897,9 +4110,10 @@ export function App() {
         text:
           result.message ||
           (online
-            ? t("appFeedback.accountOnlineDone")
-            : t("appFeedback.accountOfflineDone")),
+              ? t("appFeedback.accountOnlineDone")
+              : t("appFeedback.accountOfflineDone")),
       });
+      return result.ok;
     } catch (exc) {
       setFeedback({
         tone: "error",
@@ -3910,6 +4124,7 @@ export function App() {
               ? t("appFeedback.accountOnlineFailed")
               : t("appFeedback.accountOfflineFailed"),
       });
+      return false;
     } finally {
       await loadAccounts({
         setAccounts,
@@ -5100,12 +5315,14 @@ export function App() {
           {activePage === "tasks" && (
             <TasksConsole
               conversations={taskConversations}
+              unifiedReply={conversationPanel.unified}
               forwardRecords={forwardRecords}
               tasks={tasks}
               summary={summary}
               online={online}
               onAddActiveUserCollect={openNewActiveUserCollectTask}
               onAddAssetGroupMessage={openNewAssetGroupMessageTask}
+              onAddGroupEngagement={openNewGroupEngagementTask}
               onAddBulkInvite={openNewBulkInviteTask}
               onAddBulkJoinGroups={openNewBulkJoinGroupsTask}
               onAddAccountNurture={openNewAccountNurtureTask}
@@ -5126,6 +5343,8 @@ export function App() {
                     ? openBulkJoinGroupsTaskEditor(task)
                   : task.category === "asset_group_message"
                     ? openAssetGroupMessageTaskEditor(task)
+                  : task.category === "group_engagement"
+                    ? openGroupEngagementTaskEditor(task)
                   : task.category === "group_message"
                     ? openGroupMessageTaskEditor(task)
                     : task.category === "active_user_collect"
@@ -5496,16 +5715,27 @@ export function App() {
       <AssetGroupMessageTaskDialog
         apiBase={API_BASE}
         accountGroups={accountGroups}
-        editingTask={editingAssetGroupMessageTask as Partial<AssetGroupMessageTaskPayload> | null}
+        editingTask={(editingAssetGroupMessageTask as Partial<AssetGroupMessageTaskPayload> | null) ?? assetSeed}
+        onReuseConfirmed={(links) => {
+          if (!editingAssetGroupMessageTask?.id || !links.length) return;
+          resetAssetSync();
+          setAssetSeed({name: editingAssetGroupMessageTask.name + " · 确认成功群",
+            source_result_task_id: editingAssetGroupMessageTask.id, selected_group_links: links});
+          setEditingAssetGroupMessageTask(null);
+          setAssetGroupMessageRecords([]);
+          setAssetGroupMessageActiveTab("config");
+        }}
         knowledgeBases={knowledgeBases}
         records={assetGroupMessageRecords}
         saving={assetGroupMessageTaskSaving}
         starting={assetGroupMessageTaskStarting}
+        restarting={assetGroupMessageTaskRestarting}
         statusChanging={assetGroupMessageTaskStatusChanging}
         activeTab={assetGroupMessageActiveTab}
         open={assetGroupMessageTaskDialogOpen}
         onClose={() => {
           if (!assetGroupMessageTaskSaving && !assetGroupMessageTaskStatusChanging) {
+            resetAssetSync();
             setAssetGroupMessageTaskDialogOpen(false);
             setEditingAssetGroupMessageTask(null);
             setAssetGroupMessageRecords([]);
@@ -5515,6 +5745,40 @@ export function App() {
         onSave={saveAssetGroupMessageTask}
         onSetStatus={setAssetGroupMessageTaskStatusFromDialog}
         onTabChange={setAssetGroupMessageActiveTab}
+        onRefreshRecords={async () => {
+          if (editingAssetGroupMessageTask?.id) {
+            await refreshAssetSnapshot(editingAssetGroupMessageTask.id, true);
+          }
+        }}
+      />
+      <GroupEngagementTaskDialog
+        apiBase={API_BASE}
+        accounts={accounts}
+        accountGroups={accountGroups}
+        knowledgeBases={knowledgeBases}
+        editingTask={editingGroupEngagementTask as unknown as Partial<GroupEngagementTaskPayload> | null}
+        saving={groupEngagementTaskSaving}
+        starting={groupEngagementTaskStarting}
+        statusChanging={groupEngagementTaskStatusChanging}
+        open={groupEngagementTaskDialogOpen}
+        onClose={() => {
+          if (!groupEngagementTaskSaving && !groupEngagementTaskStatusChanging) {
+            setGroupEngagementTaskDialogOpen(false);
+            setEditingGroupEngagementTask(null);
+          }
+        }}
+        onSave={saveGroupEngagementTask}
+        onSetStatus={setGroupEngagementTaskStatusFromDialog}
+        onToggleAccountOnline={toggleAccountOnline}
+        onRefreshAccounts={async () => {
+          await loadAccounts({
+            setAccounts,
+            setAccountTotal,
+            setAccountsError,
+            setAccountsLoading,
+            cancelled: () => false,
+          });
+        }}
       />
       <BulkInviteTaskDialog
         apiBase={API_BASE}
@@ -5872,82 +6136,10 @@ function formatApiMessageValue(value: unknown): string | null {
   return null;
 }
 
-function fileToDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ""));
-    reader.onerror = () => reject(reader.error || new Error("File read failed"));
-    reader.readAsDataURL(file);
-  });
-}
-
 function revokeObjectUrl(url: string) {
   if (url.startsWith("blob:")) {
     window.URL.revokeObjectURL(url);
   }
-}
-
-function loadImageFromDataUrl(dataUrl: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const image = new Image();
-    image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error("Avatar compress failed"));
-    image.src = dataUrl;
-  });
-}
-
-async function processAvatarFile(
-  file: File,
-): Promise<{ file: File; dataUrl: string }> {
-  if (!file.type.startsWith("image/")) throw new Error("Please select an image file");
-  const originalDataUrl = await fileToDataUrl(file);
-  const image = await loadImageFromDataUrl(originalDataUrl);
-  const sourceWidth = image.naturalWidth || image.width;
-  const sourceHeight = image.naturalHeight || image.height;
-  if (!sourceWidth || !sourceHeight) throw new Error("Avatar compress failed");
-
-  const sourceSize = Math.min(sourceWidth, sourceHeight);
-  const sourceX = Math.floor((sourceWidth - sourceSize) / 2);
-  const sourceY = Math.floor((sourceHeight - sourceSize) / 2);
-  const canvas = document.createElement("canvas");
-  canvas.width = AVATAR_UPLOAD_SIZE;
-  canvas.height = AVATAR_UPLOAD_SIZE;
-  const context = canvas.getContext("2d");
-  if (!context) throw new Error("Image processing not supported in current environment");
-  context.fillStyle = "#ffffff";
-  context.fillRect(0, 0, AVATAR_UPLOAD_SIZE, AVATAR_UPLOAD_SIZE);
-  context.imageSmoothingEnabled = true;
-  context.imageSmoothingQuality = "high";
-  context.drawImage(
-    image,
-    sourceX,
-    sourceY,
-    sourceSize,
-    sourceSize,
-    0,
-    0,
-    AVATAR_UPLOAD_SIZE,
-    AVATAR_UPLOAD_SIZE,
-  );
-
-  const blob = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob(
-      (result) =>
-        result ? resolve(result) : reject(new Error("Avatar compress failed")),
-      "image/jpeg",
-      AVATAR_UPLOAD_QUALITY,
-    );
-  });
-  const dataUrl = await fileToDataUrl(
-    new File([blob], "profile-avatar.jpg", { type: "image/jpeg" }),
-  );
-  return {
-    file: new File([blob], "profile-avatar.jpg", {
-      type: "image/jpeg",
-      lastModified: Date.now(),
-    }),
-    dataUrl,
-  };
 }
 
 function dataUrlToFile(dataUrl: string, filename: string): File {
@@ -6409,6 +6601,8 @@ function formatChatConsoleText(
   const trimmed = text.trim();
   const mappedText = {
     人工回复已发送: t("tasksConsole.manualReplySent"),
+    固定回复已发送: t("fixedReply.sent"),
+    "已收到新消息，间隔内不重复回复": t("fixedReply.throttled"),
     "AI 回复已发送": t("tasksConsole.aiReplySent"),
     接收消息已开启: t("tasksConsole.notificationsOn"),
     接收消息已关闭: t("tasksConsole.notificationsOff"),
@@ -6551,12 +6745,14 @@ function CollapseChevronIcon({ collapsed }: { collapsed: boolean }) {
 
 function TasksConsole({
   conversations,
+  unifiedReply,
   forwardRecords,
   tasks,
   summary,
   online,
   onAddActiveUserCollect,
   onAddAssetGroupMessage,
+  onAddGroupEngagement,
   onAddBulkInvite,
   onAddBulkJoinGroups,
   onAddAccountNurture,
@@ -6568,12 +6764,14 @@ function TasksConsole({
   onShowFeedback,
 }: {
   conversations: TaskConversation[];
+  unifiedReply?: UnifiedReplyStatus;
   forwardRecords: ForwardRecord[];
   tasks: TaskRow[];
   summary: Summary | null;
   online: boolean;
   onAddActiveUserCollect: () => Promise<void> | void;
   onAddAssetGroupMessage: () => Promise<void> | void;
+  onAddGroupEngagement: () => Promise<void> | void;
   onAddBulkInvite: () => Promise<void> | void;
   onAddBulkJoinGroups: () => Promise<void> | void;
   onAddAccountNurture: () => Promise<void> | void;
@@ -6594,6 +6792,10 @@ function TasksConsole({
   const [messages, setMessages] = useState<TaskMessage[]>([]);
   const [conversationFilter, setConversationFilter] = useState("all");
   const [messageSending, setMessageSending] = useState(false);
+  const [sendFailures, setSendFailures] = useState<Record<number, {
+    message: string; retryAt: number; uncertain: boolean;
+  }>>({});
+  const [sendFeedbackNow, setSendFeedbackNow] = useState(Date.now());
   const [imageDraft, setImageDraft] = useState<ChatImageDraft | null>(null);
   const [modeSwitching, setModeSwitching] = useState(false);
   const [notificationUpdatingId, setNotificationUpdatingId] = useState<
@@ -6624,6 +6826,10 @@ function TasksConsole({
   const [taskToDelete, setTaskToDelete] = useState<TaskRow | null>(null);
   const messagesRef = useRef<HTMLDivElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const activeConversationRef = useRef<number | null>(null);
+  const messageRequestRef = useRef(0);
+  const messageSendTokenRef = useRef<symbol | null>(null);
+  const conversationDraftsRef = useRef<Record<number, { text: string; image: ChatImageDraft | null }>>({});
 
   const runningTasks = tasks.filter((task) => task.status !== "draft");
   const draftTasks = tasks.filter((task) => task.status === "draft");
@@ -6636,15 +6842,20 @@ function TasksConsole({
     filteredConversations[0] ??
     null;
   const conversationStatus = selectedConversation?.status || "waiting";
+  activeConversationRef.current = selectedConversation?.id ?? null;
+  const peerUsername = (selectedConversation?.target_username || "").trim().replace(/^@+/, "");
   const isAiMode = conversationStatus === "ai";
   const isCompletedMode = conversationStatus === "completed";
   const canCompose =
     Boolean(selectedConversation) && !isAiMode && !isCompletedMode;
+  const sendFailure = selectedConversation ? sendFailures[selectedConversation.id] : undefined;
+  const retryInSeconds = sendFailure ? Math.max(0, Math.ceil((sendFailure.retryAt - sendFeedbackNow) / 1000)) : 0;
   const canSend =
     canCompose &&
     (Boolean(messageDraft.trim()) || Boolean(imageDraft)) &&
     !messageSending &&
-    !modeSwitching;
+    !modeSwitching &&
+    retryInSeconds === 0;
   const isAiTyping =
     isAiMode && /输入中|正在输入|typing/i.test(selectedConversation?.reason || "");
   const labelSeparator = language === "zh-CN" ? "：" : ": ";
@@ -6678,49 +6889,49 @@ function TasksConsole({
   }, [conversationMenu]);
 
   useEffect(() => {
-    let cancelled = false;
-    async function loadMessages() {
-      if (!selectedConversation) {
-        setMessages([]);
-        return;
-      }
-      try {
-        const data = await loadJson<{ items: TaskMessage[] }>(
-          `/api/tasks/conversations/${selectedConversation.id}/messages`,
-        );
-        if (!cancelled) setMessages(data.items);
-      } catch {
-        if (!cancelled) setMessages([]);
-      }
-    }
-    loadMessages();
-    setMessageDraft("");
-    setImageDraft(null);
+    setMessages([]);
+    const savedDraft = selectedConversation ? conversationDraftsRef.current[selectedConversation.id] : undefined;
+    setMessageDraft(savedDraft?.text || "");
+    setImageDraft(savedDraft?.image || null);
     setMessageSending(false);
     setModeSwitching(false);
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedConversation?.id, selectedConversationMessagesVersion]);
+    messageSendTokenRef.current = null;
+  }, [selectedConversation?.id]);
 
   useEffect(() => {
-    if (!selectedConversation) return;
+    if (!sendFailure?.retryAt) return;
+    setSendFeedbackNow(Date.now());
+    const timer = window.setInterval(() => setSendFeedbackNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [selectedConversation?.id, sendFailure?.retryAt]);
+
+  useEffect(() => {
+    const conversationId = selectedConversation?.id;
+    if (!conversationId) return;
     let cancelled = false;
-    const timer = window.setInterval(async () => {
+    let timer: number | undefined;
+    async function refreshMessages() {
+      const requestId = ++messageRequestRef.current;
       try {
+        if (messageSendTokenRef.current) return;
         const data = await loadJson<{ items: TaskMessage[] }>(
-          `/api/tasks/conversations/${selectedConversation.id}/messages`,
+          `/api/tasks/conversations/${conversationId}/messages`,
         );
-        if (!cancelled) setMessages(data.items);
+        if (!cancelled && requestId === messageRequestRef.current && activeConversationRef.current === conversationId) {
+          setMessages(data.items);
+        }
       } catch {
-        return;
+        // Keep the last good transcript through a transient refresh failure.
+      } finally {
+        if (!cancelled) timer = window.setTimeout(refreshMessages, 1500);
       }
-    }, 1500);
+    }
+    void refreshMessages();
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
     };
-  }, [selectedConversation?.id]);
+  }, [selectedConversation?.id, selectedConversationMessagesVersion]);
 
   useEffect(() => {
     if (!selectedConversation) return;
@@ -6734,137 +6945,103 @@ function TasksConsole({
   }, [messages.length, selectedConversation?.id, isAiTyping]);
 
   async function sendMessage() {
-    // Add debug logging for condition failures
-    if (!selectedConversation) {
-      console.error("[sendMessage] Cannot send: no conversation selected");
-      alert("无法发送：未选择对话");
-      return;
-    }
-    if (!canSend) {
-      const reason = !canCompose
-        ? isAiMode
-          ? "当前为 AI 模式，无法手动发送"
-          : isCompletedMode
-            ? "对话已完成，无法发送"
-            : "对话状态不允许发送"
-        : !messageDraft.trim() && !imageDraft
-          ? "请输入消息内容"
-          : messageSending
-            ? "正在发送中..."
-            : modeSwitching
-              ? "正在切换模式..."
-              : "未知原因";
-      console.error("[sendMessage] Cannot send - conditions not met:", {
-        canCompose,
-        conversationStatus,
-        isAiMode,
-        isCompletedMode,
-        hasMessage: Boolean(messageDraft.trim()),
-        hasImage: Boolean(imageDraft),
-        messageSending,
-        modeSwitching,
-        reason,
-      });
-      alert(`无法发送：${reason}\n\n调试信息：\n状态=${conversationStatus}\nAI模式=${isAiMode}\n已完成=${isCompletedMode}`);
-      return;
-    }
+    if (!selectedConversation || !canSend || messageSendTokenRef.current) return;
+    const conversationId = selectedConversation.id;
+    const draft = messageDraft;
+    const image = imageDraft;
+    const token = Symbol("message-send");
+    messageSendTokenRef.current = token;
+    ++messageRequestRef.current;
     setMessageSending(true);
     try {
-      // 如果是验证会话，使用验证回答 API；图片也保持在验证流程内
-      if (selectedConversation.status === "pending_verification") {
-        await requestJson(
-          `/api/verification/conversations/${selectedConversation.id}/answer`,
-          {
-            method: "POST",
-            body: JSON.stringify({
-              text: messageDraft.trim(),
-              image_data_url: imageDraft?.dataUrl || "",
-              image_name: imageDraft?.name || "",
-              image_mime: imageDraft?.mime || "",
-            }),
-          },
-        );
-      } else {
-        await requestJson(
-          `/api/tasks/conversations/${selectedConversation.id}/messages`,
-          {
-            method: "POST",
-            body: JSON.stringify({
-              text: messageDraft.trim(),
-              image_data_url: imageDraft?.dataUrl || "",
-              image_name: imageDraft?.name || "",
-              image_mime: imageDraft?.mime || "",
-            }),
-          },
-        );
+      // Verification chats must retain their own answer/permission flow, including images.
+      const endpoint = selectedConversation.status === "pending_verification"
+        ? `/api/verification/conversations/${conversationId}/answer`
+        : `/api/tasks/conversations/${conversationId}/messages`;
+      const result = await requestJson<{ ok: boolean; message?: string; retry_after_seconds?: number }>(endpoint, {
+        method: "POST",
+        body: JSON.stringify({
+          text: draft.trim(),
+          image_data_url: image?.dataUrl || "",
+          image_name: image?.name || "",
+          image_mime: image?.mime || "",
+        }),
+      });
+      if (!result.ok) {
+        const message = result.message || t("tasksConsole.sendFailed");
+        const secondsMatch = message.match(/(\d+)\s*(?:秒|seconds?)/i);
+        const seconds = Math.max(0, Number(result.retry_after_seconds ?? secondsMatch?.[1] ?? 0) || 0);
+        setSendFeedbackNow(Date.now());
+        setSendFailures((current) => ({ ...current, [conversationId]: { message, retryAt: seconds ? Date.now() + seconds * 1000 : 0, uncertain: false } }));
+        onShowFeedback("error", `${t("tasksConsole.messageNotSent")}：${message}`);
+        void onRefresh().catch(() => {});
+        return;
       }
-      await onRefresh();
-      const data = await loadJson<{ items: TaskMessage[] }>(
-        `/api/tasks/conversations/${selectedConversation.id}/messages`,
-      );
-      setMessages(data.items);
-      setMessageDraft("");
-      setImageDraft(null);
+      setSendFailures((current) => {
+        const next = { ...current };
+        delete next[conversationId];
+        return next;
+      });
+      const saved = conversationDraftsRef.current[conversationId];
+      if (saved) conversationDraftsRef.current[conversationId] = {
+        text: saved.text === draft ? "" : saved.text,
+        image: saved.image === image ? null : saved.image,
+      };
+      if (activeConversationRef.current === conversationId) {
+        setMessageDraft((current) => current === draft ? "" : current);
+        setImageDraft((current) => current === image ? null : current);
+        setSelectedConversationMessagesVersion((current) => current + 1);
+      }
+      onShowFeedback("success", t("tasksConsole.messageSent"));
+      // A failed sidebar refresh must not misreport an already delivered message as failed.
+      void onRefresh().catch(() => onShowFeedback("error", t("tasksConsole.sentRefreshFailed")));
     } catch (error) {
-      console.error("[sendMessage] Failed to send message:", error);
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      const apiUrl = selectedConversation.status === "pending_verification"
-        ? `/api/verification/conversations/${selectedConversation.id}/answer`
-        : `/api/tasks/conversations/${selectedConversation.id}/messages`;
-      alert(`发送失败: ${errorMessage}\n\nAPI: ${API_BASE}${apiUrl}\n对话ID: ${selectedConversation.id}\n状态: ${selectedConversation.status}`);
+      const message = error instanceof Error ? error.message : t("tasksConsole.sendFailed");
+      setSendFailures((current) => ({ ...current, [conversationId]: { message, retryAt: 0, uncertain: true } }));
+      onShowFeedback("error", t("tasksConsole.sendStatusUnknown"));
     } finally {
-      setMessageSending(false);
+      if (messageSendTokenRef.current === token) {
+        messageSendTokenRef.current = null;
+        setMessageSending(false);
+      }
+    }
+  }
+
+  async function copyPeerUsername() {
+    if (!peerUsername) return;
+    try {
+      await navigator.clipboard.writeText(`@${peerUsername}`);
+      onShowFeedback("success", t("tasksConsole.usernameCopied"));
+    } catch {
+      onShowFeedback("error", t("tasksConsole.usernameCopyFailed"));
     }
   }
 
   function handleMessageKeyDown(event: ReactKeyboardEvent<HTMLTextAreaElement>) {
     if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
     event.preventDefault();
-    if (canSend) {
-      void sendMessage();
-    } else {
-      // Provide visible feedback when Enter is pressed but send is not allowed
-      const reason = !canCompose
-        ? isAiMode
-          ? "当前为 AI 模式，无法手动发送"
-          : isCompletedMode
-            ? "对话已完成，无法发送"
-            : "对话状态不允许发送"
-        : !messageDraft.trim() && !imageDraft
-          ? "请输入消息内容"
-          : messageSending
-            ? "正在发送中..."
-            : modeSwitching
-              ? "正在切换模式..."
-              : "未知原因";
-      console.warn("[handleMessageKeyDown] Enter pressed but cannot send:", {
-        canCompose,
-        conversationStatus,
-        isAiMode,
-        isCompletedMode,
-        hasMessage: Boolean(messageDraft.trim()),
-        hasImage: Boolean(imageDraft),
-        messageSending,
-        modeSwitching,
-        reason,
-      });
-      alert(`无法发送：${reason}\n\n调试信息：\n状态=${conversationStatus}\nAI模式=${isAiMode}\n已完成=${isCompletedMode}`);
-    }
+    if (canSend) void sendMessage();
   }
 
   function handleImageChange(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
+    const conversationId = activeConversationRef.current;
     const reader = new FileReader();
     reader.onload = () => {
       const result = typeof reader.result === "string" ? reader.result : "";
       if (!result) return;
-      setImageDraft({
+      const image = {
         name: file.name,
         mime: file.type || "image/*",
         dataUrl: result,
-      });
+      };
+      if (conversationId) {
+        const saved = conversationDraftsRef.current[conversationId];
+        conversationDraftsRef.current[conversationId] = { text: saved?.text || "", image };
+        if (activeConversationRef.current === conversationId) setImageDraft(image);
+      }
     };
     reader.readAsDataURL(file);
   }
@@ -7230,6 +7407,9 @@ function TasksConsole({
             <MenuItem disabled={openingTaskDialog} onClick={() => void openTaskDialog(onAddAssetGroupMessage)}>
               批量群组信息
             </MenuItem>
+            <MenuItem disabled={openingTaskDialog} onClick={() => void openTaskDialog(onAddGroupEngagement)}>
+              AI 群组互动
+            </MenuItem>
             <MenuItem disabled={openingTaskDialog} onClick={() => void openTaskDialog(onAddBulkInvite)}>
               {t("tasksConsole.bulkInvite")}
             </MenuItem>
@@ -7427,7 +7607,8 @@ function TasksConsole({
                     )
                   }
                   selected={selectedConversation?.id === item.id}
-                  status={item.status}
+                  status={item.fixed_reply_active && ["manual", "ai", "waiting"].includes(item.status)
+                    ? (unifiedReply?.enabled ? "unified" : "fixed") : item.status}
                   title={
                     formatConversationTitle(
                       item.target_display_name ||
@@ -7470,7 +7651,7 @@ function TasksConsole({
               </div>
             ) : null}
           </aside>
-          <section className="chat-main">
+          <section className={sendFailure ? "chat-main has-send-feedback" : "chat-main"}>
             <header className="chat-header">
               <div className="avatar">{t("tasksConsole.chatAvatar")}</div>
               <div className="chat-header-copy">
@@ -7481,20 +7662,46 @@ function TasksConsole({
                     t,
                   )}
                 </h2>
-                <p>
+                <p className={/^固定回复(未发送|状态待确认)/.test(selectedConversation?.reason || "") ? "fixed-reply-warning" : undefined}>
                   {(selectedConversation?.reason
                     ? formatChatConsoleText(selectedConversation.reason, t)
                     : "") ||
                     t("tasksConsole.chatSubtitle")}
                 </p>
               </div>
-              <span className="status-pill">
-                {selectedConversation?.status
-                  ? formatConversationStatus(selectedConversation.status, t)
-                  : t("tasksConsole.directMessagePending")}
-              </span>
+              <FixedReplyControl
+                accountId={selectedConversation?.account_id}
+                unified={unifiedReply}
+                enabled={selectedConversation?.fixed_reply_enabled}
+                active={selectedConversation?.fixed_reply_active}
+                load={loadJson}
+                request={requestJson}
+                refresh={onRefresh}
+                feedback={onShowFeedback}
+              />
+              {!selectedConversation?.fixed_reply_active || !["manual", "ai", "waiting"].includes(conversationStatus) ? (
+                <span className="status-pill">
+                  {selectedConversation?.status
+                    ? formatConversationStatus(selectedConversation.status, t)
+                    : t("tasksConsole.directMessagePending")}
+                </span>
+              ) : null}
             </header>
             <div className="chat-meta-bar">
+              {peerUsername ? (
+                <button
+                  className="meta-chip meta-chip-action"
+                  type="button"
+                  onClick={() => void copyPeerUsername()}
+                  title={t("tasksConsole.copyUsername", { username: `@${peerUsername}` })}
+                >
+                  {t("tasksConsole.peerUsername")}{labelSeparator}@{peerUsername}
+                </button>
+              ) : (
+                <span className="meta-chip" title={t("tasksConsole.noUsernameHint")}>
+                  {t("tasksConsole.peerUsername")}{labelSeparator}{t("tasksConsole.noUsername")}
+                </span>
+              )}
               <span className="meta-chip">
                 {t("tasksConsole.task")}{labelSeparator}
                 {selectedConversation?.task_name || t("tasksConsole.unlinked")}
@@ -7698,6 +7905,24 @@ function TasksConsole({
                 </div>
               ) : null}
             </div>
+            {sendFailure ? (
+              <div className="chat-send-feedback">
+                <div className="chat-send-feedback-copy">
+                  <div role="alert">
+                    <strong>{t(sendFailure.uncertain ? "tasksConsole.sendStatusUnknown" : "tasksConsole.messageNotSent")}</strong>
+                    <p>{sendFailure.uncertain
+                      ? t("tasksConsole.sendStatusUnknownHint")
+                      : sendFailure.retryAt > 0 ? t("tasksConsole.sendCooldownHint") : sendFailure.message}</p>
+                  </div>
+                  <small aria-live="off">{retryInSeconds > 0
+                    ? t("tasksConsole.retryAfterSeconds", { seconds: retryInSeconds })
+                    : t("tasksConsole.unsentDraftPreserved")}</small>
+                </div>
+                <button className="chat-retry-button" disabled={!canSend} onClick={() => void sendMessage()} type="button">
+                  {t(sendFailure.uncertain ? "tasksConsole.retryAfterChecking" : "tasksConsole.retrySend")}
+                </button>
+              </div>
+            ) : null}
             <footer className="chat-input">
               <div className="chat-mode-switches">
                 <button
@@ -7752,7 +7977,11 @@ function TasksConsole({
               />
               <textarea
                 disabled={!canCompose || modeSwitching}
-                onChange={(event) => setMessageDraft(event.target.value)}
+                onChange={(event) => {
+                  const text = event.target.value;
+                  setMessageDraft(text);
+                  if (selectedConversation) conversationDraftsRef.current[selectedConversation.id] = { text, image: imageDraft };
+                }}
                 onKeyDown={handleMessageKeyDown}
                 placeholder={
                   !selectedConversation
@@ -7771,7 +8000,10 @@ function TasksConsole({
                   aria-label={t("tasksConsole.removeImage")}
                   className="chat-image-chip"
                   disabled={messageSending}
-                  onClick={() => setImageDraft(null)}
+                  onClick={() => {
+                    setImageDraft(null);
+                    if (selectedConversation) conversationDraftsRef.current[selectedConversation.id] = { text: messageDraft, image: null };
+                  }}
                   title={t("tasksConsole.removeImage")}
                   type="button"
                 >
@@ -8161,13 +8393,19 @@ function formatTaskRuntime(seconds: number) {
 function formatTaskAccountSummary(
   task: Pick<
     TaskRow,
-    "account_total" | "account_normal_count" | "account_exception_count"
+    "account_ids" | "account_total" | "account_normal_count" | "account_exception_count"
   >,
   t: (key: string, params?: Record<string, string | number>) => string,
 ) {
-  const normalCount = task.account_normal_count ?? 0;
-  const exceptionCount = task.account_exception_count ?? 0;
-  const total = normalCount + exceptionCount;
+  const reportedNormalCount = task.account_normal_count ?? 0;
+  const reportedExceptionCount = task.account_exception_count ?? 0;
+  const total = Math.max(
+    task.account_ids.length,
+    task.account_total ?? 0,
+    reportedNormalCount + reportedExceptionCount,
+  );
+  const exceptionCount = Math.min(total, reportedExceptionCount);
+  const normalCount = Math.max(reportedNormalCount, total - exceptionCount);
   return t("taskText.accountSummary", {
     total,
     normal: normalCount,
@@ -8197,7 +8435,18 @@ function formatTaskMeta(
   }
   if (task.category === "asset_group_message") {
     const config = task.asset_group_message_config || {};
-    return `批量群组信息任务，目标群 ${task.target_group_count ?? 0} 个，成功 ${task.send_success_count ?? 0}/${Number(config.total_success_target || 0) || "不限"}`;
+    const blocked = task.blocked_group_count ?? 0;
+    const completed = task.completed_group_count ?? 0;
+    const cooling = task.cooling_group_count ? "，冷却 " + task.cooling_group_count + " 群" : "";
+    if (config.execution_mode === "one_pass" || config.end_condition === "per_group_complete") {
+      return "批量群组信息任务，已处理 " + (completed + blocked) + "/" + (task.target_group_count ?? 0)
+        + " 群，达标 " + completed + " 群，未达标 " + blocked + " 群" + cooling;
+    }
+    return "批量群组信息任务，本轮成功 " + (task.period_success_count ?? task.send_success_count ?? 0) + "/"
+      + Number(config.total_success_target || 1) + " 条" + (blocked ? "，已终止 " + blocked + " 群" : "") + cooling;
+  }
+  if (task.category === "group_engagement") {
+    return `AI 群组互动，目标群 ${task.target_group_count ?? 0} 个，待审核 ${task.engagement_pending_review_count ?? 0}，累计发送 ${task.engagement_sent_count ?? 0}`;
   }
   if (task.category === "active_user_collect") {
     const config = task.active_user_collect_config || {};
@@ -8343,11 +8592,14 @@ function formatTaskRuntimeSummary(
   t: (key: string, params?: Record<string, string | number>) => string,
 ) {
   if (task.category === "group_message" || task.category === "asset_group_message") {
-    return t("taskText.sendSummary", {
+    return (task.category === "asset_group_message" ? "累计" : "") + t("taskText.sendSummary", {
       success: task.send_success_count ?? 0,
       failed: task.send_failed_count ?? 0,
       pending: task.send_pending_count ?? 0,
     });
+  }
+  if (task.category === "group_engagement") {
+    return `运行 ${formatTaskRuntime(task.runtime_seconds ?? 0)} · 监听 ${task.monitoring_group_count ?? 0}/${task.target_group_count ?? 0} · 待审核 ${task.engagement_pending_review_count ?? 0} · 失败记录 ${task.engagement_failed_count ?? 0}`;
   }
   if (task.category === "active_user_collect") {
     return t("taskText.runCollectSummary", {
@@ -8512,6 +8764,9 @@ function TaskCard({
       stopping: t("taskStatus.stopping"),
       paused: t("taskStatus.paused"),
       stopped: t("taskStatus.stopped"),
+      completed: "已完成",
+      partial: metaClassName === "task-card-type-asset_group_message" ? "已结束" : "部分完成",
+      failed: "失败",
     }[status] || status;
   return (
     <div className={`task-status-card task-status-card-${status}`}>
@@ -9000,6 +9255,8 @@ function formatConversationStatus(
     {
       waiting: t("tasksConsole.statusWaiting"),
       ai: t("tasksConsole.statusAi"),
+      fixed: t("fixedReply.active"),
+      unified: t("fixedReply.allActive"),
       manual: t("tasksConsole.statusManual"),
       pending_verification: t("tasksConsole.statusPendingVerification"),
       completed: t("tasksConsole.statusCompleted"),
@@ -9068,7 +9325,7 @@ function AccountsView({
   onEditAccount: (account: Account) => void;
   onDeleteAccount: (id: number) => void;
   onImportSessions: () => void;
-  onToggleOnline: (id: number, online: boolean) => void;
+  onToggleOnline: (id: number, online: boolean) => Promise<boolean>;
   onToggleMessageNotifications: (id: number, enabled: boolean) => void;
   onValidate: (id: number) => void;
   onShowFeedback: (tone: "success" | "error", text: string) => void;
@@ -9130,8 +9387,21 @@ function AccountsView({
   const [profileSaving, setProfileSaving] = useState(false);
   const [profileAvatarProcessing, setProfileAvatarProcessing] = useState(false);
   const [profileError, setProfileError] = useState("");
+  const [personaAccount, setPersonaAccount] = useState<Account | null>(null);
+  const [personaDraft, setPersonaDraft] = useState<AccountAiPersona>({ ...EMPTY_AI_PERSONA });
+  const [personaTelegramProfile, setPersonaTelegramProfile] = useState<TelegramProfileDraft>({ ...EMPTY_TELEGRAM_PROFILE });
+  const [personaTelegramProfileSnapshot, setPersonaTelegramProfileSnapshot] = useState("");
+  const [personaTelegramProfileLoading, setPersonaTelegramProfileLoading] = useState(false);
+  const [personaTelegramProfileError, setPersonaTelegramProfileError] = useState("");
+  const [personaTelegramProfileSaving, setPersonaTelegramProfileSaving] = useState(false);
+  const [personaAccountOnlineChanging, setPersonaAccountOnlineChanging] = useState(false);
+  const [personaLoading, setPersonaLoading] = useState(false);
+  const [personaSaving, setPersonaSaving] = useState(false);
+  const [personaError, setPersonaError] = useState("");
   const [bulkProfileOpen, setBulkProfileOpen] = useState(false);
   const [bulkProfileAccounts, setBulkProfileAccounts] = useState<Account[]>([]);
+  const [bulkProfileFields, setBulkProfileFields] = useState(EMPTY_BULK_PROFILE_FIELDS);
+  const [bulkProfileBio, setBulkProfileBio] = useState("");
   const [bulkProfileDirectory, setBulkProfileDirectory] = useState("");
   const [bulkProfileImages, setBulkProfileImages] = useState<LocalImageItem[]>(
     [],
@@ -9144,16 +9414,16 @@ function AccountsView({
   const [bulkProfileSequenceStart, setBulkProfileSequenceStart] = useState("1");
   const [bulkProfileRandomDigitLength, setBulkProfileRandomDigitLength] =
     useState("6");
-  const [bulkProfileProgress, setBulkProfileProgress] = useState<BulkProgress>({
-    running: false,
-    total: 0,
-    done: 0,
-    success: 0,
-    failed: 0,
-    current: "",
-    message: "",
-    errors: [],
-  });
+  const [bulkProfileProgress, setBulkProfileProgress] = useState<BulkProgress>(emptyBulkProgress);
+  const canRunBulkProfile =
+    !bulkProfileProgress.running &&
+    (bulkProfileFields.avatar || bulkProfileFields.username || bulkProfileFields.bio) &&
+    (!bulkProfileFields.bio || bulkProfileBio.trim().length > 0) &&
+    (!bulkProfileFields.avatar ||
+      (!bulkProfileImageLoading && bulkProfileDirectory.trim().length > 0 && bulkProfileImages.length > 0));
+  const [riskDetail, setRiskDetail] = useState<{ id: number; phone: string; risk: AccountRisk } | null>(null);
+  const [riskSaving, setRiskSaving] = useState(false);
+  const riskPending = useRef(false);
   const [accountStatusDraft, setAccountStatusDraft] = useState("all");
   const [accountStatusFilter, setAccountStatusFilter] = useState("all");
   const [accountPhoneDraft, setAccountPhoneDraft] = useState("");
@@ -9166,17 +9436,14 @@ function AccountsView({
       : accounts.filter((account) => account.group_id === selectedGroupId);
   const normalizedPhoneQuery = accountPhoneQuery.trim().toLowerCase();
   const visibleAccounts = groupFilteredAccounts.filter((account) => {
-    if (
-      accountStatusFilter === "missing_proxy_config" &&
-      (account.proxy_name || account.group_proxy_name)
-    )
+    if (accountStatusFilter.startsWith("risk_")) {
+      const risk = account.account_risk;
+      if (!risk || (accountStatusFilter !== "risk_any" && accountStatusFilter !== "risk_" + risk.level)) return false;
+    } else if (accountStatusFilter === "missing_proxy_config") {
+      if (account.proxy_name || account.group_proxy_name) return false;
+    } else if (accountStatusFilter !== "all" && account.status !== accountStatusFilter) {
       return false;
-    if (
-      accountStatusFilter !== "all" &&
-      accountStatusFilter !== "missing_proxy_config" &&
-      account.status !== accountStatusFilter
-    )
-      return false;
+    }
     if (
       normalizedPhoneQuery &&
       !account.phone.toLowerCase().includes(normalizedPhoneQuery)
@@ -9268,9 +9535,20 @@ function AccountsView({
       columnId: "status",
       renderHeaderCell: () => t("accounts.status"),
       renderCell: (account) => (
-        <span className={`status-chip account-status-${account.status}`}>
-          {formatAccountStatus(account.status, t)}
-        </span>
+        <div className="account-health">
+          <span className={`status-chip account-status-${account.status}`}>
+            {formatAccountStatus(account.status, t)}
+          </span>
+          {account.account_risk && (
+            <button type="button" className={`account-risk-label account-risk-${account.account_risk.level}`}
+              title={account.account_risk.reason} aria-haspopup="dialog"
+              onClick={() => {
+                if (account.account_risk) setRiskDetail({ id: account.id, phone: account.phone, risk: account.account_risk });
+              }}>
+              {t(account.account_risk.level === "restricted" ? "accounts.riskRestricted" : "accounts.riskReview")}
+            </button>
+          )}
+        </div>
       ),
     }),
     createTableColumn<Account>({
@@ -9409,6 +9687,10 @@ function AccountsView({
 
   const contextAccount =
     accounts.find((account) => account.id === accountMenu?.id) ?? null;
+  const currentPersonaAccount =
+    accounts.find((account) => account.id === personaAccount?.id) ?? personaAccount;
+  const personaTelegramProfileDirty =
+    JSON.stringify(personaTelegramProfile) !== personaTelegramProfileSnapshot;
   const suppressGroupClickIdRef = useRef<number | null>(null);
 
   function requireOnlineAccount(account: Account | null) {
@@ -9419,6 +9701,132 @@ function AccountsView({
       return null;
     }
     return account;
+  }
+
+  async function loadPersonaTelegramProfile(accountId: number) {
+    setPersonaTelegramProfileLoading(true);
+    setPersonaTelegramProfileError("");
+    try {
+      const response = await fetch(`${API_BASE}/api/accounts/${accountId}/profile`);
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.ok || !data.profile) throw new Error(String(data.message || "Telegram 公开资料读取失败"));
+      const profile: TelegramProfileDraft = {
+        full_name: String(data.profile.full_name || ""),
+        username: String(data.profile.username || "").replace(/^@+/, ""),
+        bio: String(data.profile.bio || ""),
+        avatar_url: String(data.profile.avatar_url || ""),
+        avatar_base64: "",
+      };
+      setPersonaTelegramProfile(profile);
+      setPersonaTelegramProfileSnapshot(JSON.stringify(profile));
+    } catch (exc) {
+      setPersonaTelegramProfileError(exc instanceof Error ? exc.message : "Telegram 公开资料读取失败");
+    } finally {
+      setPersonaTelegramProfileLoading(false);
+    }
+  }
+
+  async function togglePersonaAccountOnline(online: boolean) {
+    if (!personaAccount) return;
+    setPersonaAccountOnlineChanging(true);
+    setPersonaTelegramProfileError("");
+    try {
+      const ok = await onToggleOnline(personaAccount.id, online);
+      if (!ok) {
+        setPersonaTelegramProfileError(online ? "账号上线失败" : "账号下线失败");
+        return;
+      }
+      if (online) await loadPersonaTelegramProfile(personaAccount.id);
+      else setPersonaTelegramProfileError("请先设置账号上线");
+    } finally {
+      setPersonaAccountOnlineChanging(false);
+    }
+  }
+
+  async function openAiPersonaDialog(account: Account | null) {
+    setAccountMenu(null);
+    if (!account) return;
+    setPersonaAccount(account);
+    setPersonaDraft({ ...EMPTY_AI_PERSONA, account_id: account.id });
+    setPersonaTelegramProfile({ ...EMPTY_TELEGRAM_PROFILE });
+    setPersonaTelegramProfileSnapshot(JSON.stringify(EMPTY_TELEGRAM_PROFILE));
+    setPersonaTelegramProfileError("");
+    setPersonaError("");
+    setPersonaAccountOnlineChanging(false);
+    setPersonaLoading(true);
+    void Promise.all([
+      (async () => {
+        try {
+          const response = await fetch(`${API_BASE}/api/accounts/${account.id}/ai-persona`);
+          const data = await response.json();
+          if (!response.ok || !data.ok) throw new Error(data.message || "AI 人设加载失败");
+          setPersonaDraft((current) => ({ ...current, ...data.item, account_id: account.id }));
+        } catch (exc) {
+          setPersonaError(exc instanceof Error ? exc.message : "AI 人设加载失败");
+        } finally {
+          setPersonaLoading(false);
+        }
+      })(),
+      loadPersonaTelegramProfile(account.id),
+    ]);
+  }
+
+  async function savePersonaTelegramProfile() {
+    if (!personaAccount) return;
+    if (!personaTelegramProfile.full_name.trim()) {
+      setPersonaTelegramProfileError("姓名不能为空");
+      return;
+    }
+    setPersonaTelegramProfileSaving(true);
+    setPersonaTelegramProfileError("");
+    try {
+      const response = await fetch(`${API_BASE}/api/accounts/${personaAccount.id}/profile`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(personaTelegramProfile),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.ok) throw new Error(String(data.message || "Telegram 公开资料保存失败"));
+      const savedProfile: TelegramProfileDraft = {
+        full_name: String(data.profile?.full_name || personaTelegramProfile.full_name),
+        username: String(data.profile?.username || personaTelegramProfile.username).replace(/^@+/, ""),
+        bio: String(data.profile?.bio || personaTelegramProfile.bio),
+        avatar_url: String(data.profile?.avatar_url || personaTelegramProfile.avatar_url),
+        avatar_base64: "",
+      };
+      setPersonaTelegramProfile(savedProfile);
+      setPersonaTelegramProfileSnapshot(JSON.stringify(savedProfile));
+      await onRefreshAccounts();
+      onShowFeedback("success", "Telegram 公开资料已保存");
+    } catch (exc) {
+      setPersonaTelegramProfileError(exc instanceof Error ? exc.message : "Telegram 公开资料保存失败");
+    } finally {
+      setPersonaTelegramProfileSaving(false);
+    }
+  }
+
+  async function saveAiPersona() {
+    if (!personaAccount) return;
+    const hasUnsavedTelegramProfile = personaTelegramProfileDirty;
+    setPersonaSaving(true);
+    setPersonaError("");
+    try {
+      const response = await fetch(`${API_BASE}/api/accounts/${personaAccount.id}/ai-persona`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(personaDraft),
+      });
+      const data = await response.json();
+      if (!response.ok || !data.ok) throw new Error(data.message || "AI 人设保存失败");
+      setPersonaDraft(data.item);
+      const syncedAccountCount = Number(data.synced_account_count || 0);
+      onShowFeedback("success", syncedAccountCount > 1 ? `共享人设已同步至 ${syncedAccountCount} 个账号` : "群组互动人设已保存");
+      if (!hasUnsavedTelegramProfile) setPersonaAccount(null);
+    } catch (exc) {
+      setPersonaError(exc instanceof Error ? exc.message : "AI 人设保存失败");
+    } finally {
+      setPersonaSaving(false);
+    }
   }
 
   function openTwoStepPasswordDialog(account: Account | null) {
@@ -9469,6 +9877,10 @@ function AccountsView({
       return;
     }
     setBulkProfileAccounts(onlineAccounts);
+    setBulkProfileFields(EMPTY_BULK_PROFILE_FIELDS);
+    setBulkProfileBio("");
+    setBulkProfileDirectory("");
+    setBulkProfileImages([]);
     setBulkProfileProgress(emptyBulkProgress());
     setBulkProfileOpen(true);
   }
@@ -9714,14 +10126,21 @@ function AccountsView({
   }
 
   async function chooseBulkProfileDirectory() {
-    const directory = await window.pywebview?.api?.choose_directory?.();
-    if (!directory) return;
-    setBulkProfileDirectory(directory);
-    await loadBulkProfileImages(directory);
+    try {
+      const directory = window.__TAURI_INTERNALS__
+        ? await openDialog({ directory: true, multiple: false })
+        : await window.pywebview?.api?.choose_directory?.();
+      if (!directory) return;
+      setBulkProfileDirectory(directory);
+      await loadBulkProfileImages(directory);
+    } catch (exc) {
+      onShowFeedback("error", exc instanceof Error ? exc.message : t("appFeedback.avatarDirectoryReadFailed"));
+    }
   }
 
   async function loadBulkProfileImages(directory: string) {
     if (!directory.trim()) return;
+    setBulkProfileImages([]);
     setBulkProfileImageLoading(true);
     try {
       const result = await requestJson<{
@@ -9884,6 +10303,7 @@ function AccountsView({
   }
 
   async function runBulkProfileUpdate() {
+    if (!canRunBulkProfile) return;
     const targetAccounts = bulkProfileAccounts.filter(
       (account) => account.status === "online",
     );
@@ -9891,8 +10311,6 @@ function AccountsView({
       onShowFeedback("error", t("appFeedback.selectOnlineAccount"));
       return;
     }
-    const shouldUpdateAvatar =
-      bulkProfileDirectory.trim() && bulkProfileImages.length > 0;
     const prefixLength = Math.max(
       1,
       Math.min(12, Number(bulkProfilePrefixLength) || 4),
@@ -9920,46 +10338,32 @@ function AccountsView({
         message: t("appFeedback.settingAccount", { account: accountLabel(account, t) }),
       }));
       try {
-        const profileResult = await loadJson<{
-          ok: boolean;
-          profile?: AccountProfile;
-          message?: string;
-        }>(`/api/accounts/${account.id}/profile`);
-        if (!profileResult.ok || !profileResult.profile)
-          throw new Error(profileResult.message || t("appFeedback.profileReadFailed"));
-        const image = shouldUpdateAvatar
-          ? bulkProfileImages[index % bulkProfileImages.length]
-          : null;
-        const avatarBase64 = image
-          ? (await processAvatarFile(dataUrlToFile(image.data_url, image.name)))
-              .dataUrl
-          : "";
-        const username = buildBulkUsername(
-          account,
-          profileResult.profile,
-          bulkProfileRule,
-          prefixLength,
-          sequenceStart,
-          randomDigitLength,
-          index,
-        );
-        const fullName =
-          profileResult.profile.full_name.trim() ||
-          account.display_name ||
-          account.phone ||
-          `Account ${account.id}`;
+        const path = `/api/accounts/${account.id}/profile`;
+        const changes: Partial<Pick<TelegramProfileDraft, "username" | "bio" | "avatar_base64">> = {};
+        if (bulkProfileFields.bio) changes.bio = bulkProfileBio.trim();
+        if (bulkProfileFields.username) {
+          let profile: AccountProfile | null = null;
+          if (bulkProfileRule === "name_phone") {
+            const result = await loadJson<{ ok: boolean; profile?: AccountProfile; message?: string }>(path);
+            if (!result.ok || !result.profile)
+              throw new Error(result.message || t("appFeedback.profileReadFailed"));
+            profile = result.profile;
+          }
+          changes.username = buildBulkUsername(
+            account, profile, bulkProfileRule, prefixLength, sequenceStart, randomDigitLength, index,
+          );
+        }
+        if (bulkProfileFields.avatar) {
+          const image = bulkProfileImages[index % bulkProfileImages.length];
+          const avatar = await processAvatarFile(dataUrlToFile(image.data_url, image.name));
+          changes.avatar_base64 = avatar.dataUrl;
+        }
         const result = await requestJson<{
           ok: boolean;
-          profile?: AccountProfile;
           message?: string;
-        }>(`/api/accounts/${account.id}/profile`, {
+        }>(path, {
           method: "PUT",
-          body: JSON.stringify({
-            full_name: fullName,
-            username,
-            bio: profileResult.profile.bio || "",
-            avatar_base64: avatarBase64,
-          }),
+          body: JSON.stringify(changes),
         });
         if (!result.ok) throw new Error(result.message || t("appFeedback.profileSetFailed"));
         setBulkProfileProgress((current) => ({
@@ -10129,6 +10533,30 @@ function AccountsView({
       x: clampedX - tableLeft,
       y: clampedY - tableTop,
     });
+  }
+
+  async function acknowledgeRisk() {
+    if (!riskDetail || riskPending.current) return;
+    riskPending.current = true;
+    setRiskSaving(true);
+    try {
+      const result = await requestJson<{ ok: boolean; message: string }>(
+        `/api/accounts/${riskDetail.id}/risk/acknowledge`,
+        { method: "POST", body: JSON.stringify({ version: riskDetail.risk.version }) },
+      );
+      onShowFeedback(result.ok ? "success" : "error", result.ok
+        ? t("accounts.riskCleared")
+        : result.message || t("accounts.riskChanged"));
+      setRiskDetail(null);
+      await onRefreshAccounts();
+    } catch (error) {
+      setRiskDetail(null);
+      onShowFeedback("error", error instanceof Error ? error.message : t("accounts.riskChanged"));
+      await onRefreshAccounts();
+    } finally {
+      riskPending.current = false;
+      setRiskSaving(false);
+    }
   }
 
   function handleAccountFilterSubmit(event: React.FormEvent<HTMLFormElement>) {
@@ -10406,9 +10834,71 @@ function AccountsView({
             >
               {t("accounts.contextProfile")}
             </button>
+            <button
+              onClick={() => void openAiPersonaDialog(contextAccount)}
+              role="menuitem"
+              type="button"
+            >
+              群组互动人设
+            </button>
           </div>
         ) : null}
       </section>
+      <Dialog open={Boolean(riskDetail)} onOpenChange={(_, data) => {
+        if (!data.open && !riskSaving) setRiskDetail(null);
+      }}>
+        <DialogSurface className="account-risk-dialog">
+          {riskDetail && <DialogBody>
+            <DialogTitle>{t(riskDetail.risk.level === "restricted" ? "accounts.riskRestricted" : "accounts.riskReview")} · {riskDetail.phone || "#" + riskDetail.id}</DialogTitle>
+            <DialogContent>
+              <dl className="account-risk-detail">
+                <dt>{t("accounts.riskReason")}</dt><dd>{riskDetail.risk.reason || riskDetail.risk.code}</dd>
+                <dt>{t("accounts.riskTime")}</dt><dd>{localRecordTime(riskDetail.risk.detected_at) || "—"}</dd>
+                <dt>{t("accounts.riskTask")}</dt><dd>{riskDetail.risk.task_id ? "#" + riskDetail.risk.task_id : "—"}</dd>
+                <dt>{t("accounts.riskRecord")}</dt><dd>{riskDetail.risk.record_id ? "#" + riskDetail.risk.record_id : "—"}</dd>
+              </dl>
+              <p className="account-risk-note">{t("accounts.riskNote")}</p>
+            </DialogContent>
+            <DialogActions>
+              <Button disabled={riskSaving} onClick={() => setRiskDetail(null)}>{t("common.cancel")}</Button>
+              <Button appearance="primary" disabled={riskSaving} onClick={() => void acknowledgeRisk()}>
+                {t(riskSaving ? "accounts.riskClearing" : "accounts.riskClear")}
+              </Button>
+            </DialogActions>
+          </DialogBody>}
+        </DialogSurface>
+      </Dialog>
+      <Dialog open={Boolean(personaAccount)} onOpenChange={(_, data) => !data.open && !personaSaving && !personaTelegramProfileSaving && !personaAccountOnlineChanging && setPersonaAccount(null)}>
+        <DialogSurface className="account-persona-dialog-surface">
+          <DialogBody>
+            <DialogTitle>群组互动人设</DialogTitle>
+            <DialogContent>
+              {personaError ? <div className="task-validation-error">{personaError}</div> : null}
+              {personaLoading ? <div className="group-engagement-empty">正在加载人设...</div> : <PersonaEditor
+                key={personaAccount?.id}
+                accountLabel={personaAccount?.display_name || personaAccount?.phone}
+                disabled={personaSaving}
+                telegramProfile={personaTelegramProfile}
+                telegramProfileLoading={personaTelegramProfileLoading}
+                telegramProfileError={personaTelegramProfileError}
+                telegramProfileSaving={personaTelegramProfileSaving}
+                telegramProfileDirty={personaTelegramProfileDirty}
+                telegramAccountOnline={currentPersonaAccount?.status === "online"}
+                telegramAccountOnlineChanging={personaAccountOnlineChanging}
+                value={personaDraft}
+                onChange={setPersonaDraft}
+                onTelegramProfileChange={(profile) => { setPersonaTelegramProfile(profile); setPersonaTelegramProfileError(""); }}
+                onTelegramProfileSave={() => void savePersonaTelegramProfile()}
+                onTelegramAccountOnlineChange={(online) => void togglePersonaAccountOnline(online)}
+              />}
+            </DialogContent>
+            <DialogActions>
+              <Button disabled={personaSaving || personaTelegramProfileSaving || personaAccountOnlineChanging} onClick={() => setPersonaAccount(null)}>取消</Button>
+              <Button appearance="primary" icon={<SaveRegular />} disabled={personaLoading || personaTelegramProfileLoading || personaSaving || personaTelegramProfileSaving || personaAccountOnlineChanging} onClick={() => void saveAiPersona()}>{personaSaving ? "保存中..." : "保存人设"}</Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
       <Dialog open={Boolean(twoStepAccount)} onOpenChange={(_, data) => !data.open && setTwoStepAccount(null)}>
         <DialogSurface>
           <DialogBody>
@@ -10546,93 +11036,119 @@ function AccountsView({
                 <p>
                   {t("appFeedback.bulkProfileHint", { count: bulkProfileAccounts.length })}
                 </p>
-                <Label>{t("appFeedback.avatarDirectoryOptional")}</Label>
-                <div className="account-bulk-inline-row">
-                  <Input
-                    disabled={
-                      bulkProfileProgress.running || bulkProfileImageLoading
-                    }
-                    value={bulkProfileDirectory}
-                    onChange={(_, data) => setBulkProfileDirectory(data.value)}
-                  />
-                  <Button
-                    disabled={
-                      bulkProfileProgress.running || bulkProfileImageLoading
-                    }
-                    onClick={() => void chooseBulkProfileDirectory()}
-                  >
-                    {bulkProfileImageLoading ? t("appFeedback.reading") : t("appFeedback.chooseDirectory")}
-                  </Button>
-                  <Button
-                    disabled={
-                      bulkProfileProgress.running ||
-                      bulkProfileImageLoading ||
-                      !bulkProfileDirectory.trim()
-                    }
-                    onClick={() =>
-                      void loadBulkProfileImages(bulkProfileDirectory)
-                    }
-                  >
-                    {t("appFeedback.read")}
-                  </Button>
+                <div className="account-bulk-profile-fields" role="group" aria-labelledby="bulk-profile-fields">
+                  <Label id="bulk-profile-fields">{t("appFeedback.bulkProfileFields")}</Label>
+                  {(["avatar", "username", "bio"] as const).map((field) => (
+                    <Checkbox
+                      key={field}
+                      label={t(`appFeedback.${field}`)}
+                      checked={bulkProfileFields[field]}
+                      disabled={bulkProfileProgress.running}
+                      onChange={(_, data) =>
+                        setBulkProfileFields((current) => ({ ...current, [field]: data.checked === true }))
+                      }
+                    />
+                  ))}
                 </div>
-                <small className="account-dialog-hint">
-                  {t("appFeedback.avatarImagesLoadedHint", { count: bulkProfileImages.length })}
-                </small>
-                <Label>{t("appFeedback.usernameRule")}</Label>
-                <select
-                  disabled={bulkProfileProgress.running}
-                  value={bulkProfileRule}
-                  onChange={(event) =>
-                    setBulkProfileRule(event.target.value as BulkUsernameRule)
-                  }
-                >
-                  <option value="random_prefix_sequence">
-                    {t("appFeedback.usernameRulePrefixSequence")}
-                  </option>
-                  <option value="random_prefix_phone">
-                    {t("appFeedback.usernameRulePrefixPhone")}
-                  </option>
-                  <option value="name_phone">{t("appFeedback.usernameRuleNamePhone")}</option>
-                  <option value="random_prefix_digits">
-                    {t("appFeedback.usernameRulePrefixDigits")}
-                  </option>
-                </select>
-                <div className="account-bulk-rule-grid">
-                  <label>
-                    <span>{t("appFeedback.randomPrefixLength")}</span>
-                    <Input
+                {bulkProfileFields.avatar && (
+                  <>
+                    <Label htmlFor="bulk-profile-directory">{t("appFeedback.avatarDirectory")}</Label>
+                    <div className="account-bulk-inline-row">
+                      <Input
+                        id="bulk-profile-directory"
+                        disabled={bulkProfileProgress.running || bulkProfileImageLoading}
+                        value={bulkProfileDirectory}
+                        onChange={(_, data) => {
+                          setBulkProfileDirectory(data.value);
+                          setBulkProfileImages([]);
+                        }}
+                      />
+                      <Button
+                        disabled={bulkProfileProgress.running || bulkProfileImageLoading}
+                        onClick={() => void chooseBulkProfileDirectory()}
+                      >
+                        {bulkProfileImageLoading ? t("appFeedback.reading") : t("appFeedback.chooseDirectory")}
+                      </Button>
+                      <Button
+                        disabled={bulkProfileProgress.running || bulkProfileImageLoading || !bulkProfileDirectory.trim()}
+                        onClick={() => void loadBulkProfileImages(bulkProfileDirectory)}
+                      >
+                        {t("appFeedback.read")}
+                      </Button>
+                    </div>
+                    <small className="account-dialog-hint">
+                      {bulkProfileImages.length
+                        ? t("appFeedback.avatarImagesLoadedHint", { count: bulkProfileImages.length })
+                        : t("appFeedback.avatarImagesRequired")}
+                    </small>
+                  </>
+                )}
+                {bulkProfileFields.username && (
+                  <>
+                    <Label htmlFor="bulk-profile-rule">{t("appFeedback.usernameRule")}</Label>
+                    <select
+                      id="bulk-profile-rule"
                       disabled={bulkProfileProgress.running}
-                      type="number"
-                      value={bulkProfilePrefixLength}
-                      onChange={(_, data) =>
-                        setBulkProfilePrefixLength(data.value)
-                      }
-                    />
-                  </label>
-                  <label>
-                    <span>{t("appFeedback.sequenceStart")}</span>
-                    <Input
+                      value={bulkProfileRule}
+                      onChange={(event) => setBulkProfileRule(event.target.value as BulkUsernameRule)}
+                    >
+                      <option value="random_prefix_sequence">{t("appFeedback.usernameRulePrefixSequence")}</option>
+                      <option value="random_prefix_phone">{t("appFeedback.usernameRulePrefixPhone")}</option>
+                      <option value="name_phone">{t("appFeedback.usernameRuleNamePhone")}</option>
+                      <option value="random_prefix_digits">{t("appFeedback.usernameRulePrefixDigits")}</option>
+                    </select>
+                    {bulkProfileRule !== "name_phone" && (
+                      <div className="account-bulk-rule-grid">
+                        <label>
+                          <span>{t("appFeedback.randomPrefixLength")}</span>
+                          <Input
+                            disabled={bulkProfileProgress.running}
+                            type="number"
+                            value={bulkProfilePrefixLength}
+                            onChange={(_, data) => setBulkProfilePrefixLength(data.value)}
+                          />
+                        </label>
+                        {bulkProfileRule === "random_prefix_sequence" && (
+                          <label>
+                            <span>{t("appFeedback.sequenceStart")}</span>
+                            <Input
+                              disabled={bulkProfileProgress.running}
+                              type="number"
+                              value={bulkProfileSequenceStart}
+                              onChange={(_, data) => setBulkProfileSequenceStart(data.value)}
+                            />
+                          </label>
+                        )}
+                        {bulkProfileRule === "random_prefix_digits" && (
+                          <label>
+                            <span>{t("appFeedback.randomDigitsLength")}</span>
+                            <Input
+                              disabled={bulkProfileProgress.running}
+                              type="number"
+                              value={bulkProfileRandomDigitLength}
+                              onChange={(_, data) => setBulkProfileRandomDigitLength(data.value)}
+                            />
+                          </label>
+                        )}
+                      </div>
+                    )}
+                  </>
+                )}
+                {bulkProfileFields.bio && (
+                  <>
+                    <Label htmlFor="bulk-profile-bio">{t("appFeedback.bio")}</Label>
+                    <textarea
+                      className="account-bulk-profile-bio"
+                      id="bulk-profile-bio"
+                      rows={3}
+                      required
+                      placeholder={t("appFeedback.bulkProfileBioPlaceholder")}
                       disabled={bulkProfileProgress.running}
-                      type="number"
-                      value={bulkProfileSequenceStart}
-                      onChange={(_, data) =>
-                        setBulkProfileSequenceStart(data.value)
-                      }
+                      value={bulkProfileBio}
+                      onChange={(event) => setBulkProfileBio(event.target.value)}
                     />
-                  </label>
-                  <label>
-                    <span>{t("appFeedback.randomDigitsLength")}</span>
-                    <Input
-                      disabled={bulkProfileProgress.running}
-                      type="number"
-                      value={bulkProfileRandomDigitLength}
-                      onChange={(_, data) =>
-                        setBulkProfileRandomDigitLength(data.value)
-                      }
-                    />
-                  </label>
-                </div>
+                  </>
+                )}
                 <BulkProgressPanel progress={bulkProfileProgress} />
               </div>
             </DialogContent>
@@ -10645,7 +11161,7 @@ function AccountsView({
               </Button>
               <Button
                 appearance="primary"
-                disabled={bulkProfileProgress.running}
+                disabled={!canRunBulkProfile}
                 onClick={() => void runBulkProfileUpdate()}
               >
                 {bulkProfileProgress.running ? t("appFeedback.setting") : t("appFeedback.startSetting")}
@@ -13090,6 +13606,7 @@ function SettingsViewClean({
           </div>
         )}
       </section>
+      <PromptTemplatesPanel apiBase={apiBase} onShowFeedback={onShowFeedback} />
       <section className="panel settings-panel">
         <div className="table-toolbar">
           <h2>{t("settings.apiManagement")}</h2>

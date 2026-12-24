@@ -1,0 +1,16 @@
+---
+import { alternateLang, type Lang } from "@i18n/index";
+interface Props { lang: Lang; path?: string; }
+const { lang, path = "" } = Astro.props;
+const targetLang = alternateLang(lang);
+const targetPath = path ? `/${targetLang}/${path}` : `/${targetLang}`;
+---
+<a class="inline-flex min-h-11 items-center gap-2 rounded border border-outline-variant px-3 text-label-sm font-bold text-on-surface-variant transition-colors hover:border-primary hover:text-primary" href={targetPath} data-lang-switch>
+  <span class="material-symbols-outlined text-lg">language</span>{lang === "zh" ? "EN" : "中文"}
+</a>
+<script>
+  document.querySelectorAll('[data-lang-switch]').forEach((link) => link.addEventListener('click', () => {
+    const href = link.getAttribute('href') || '';
+    localStorage.setItem('starcore.language', href.startsWith('/en') ? 'en' : 'zh');
+  }));
+</script>

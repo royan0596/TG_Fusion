@@ -27,6 +27,8 @@ import {
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
 import { useI18n } from "./i18n";
+import { AssetListManager } from "./asset-list-manager";
+import { GroupPolicyButton } from "./shared-group-policies";
 import type {
   TgResource,
   TgResourceCategory,
@@ -51,6 +53,7 @@ const EMPTY_RESOURCE_DRAFT: TgResourceDraft = {
   tag_ids: [],
 };
 const EMPTY_CATEGORY_DRAFT: CategoryDraft = { name: "", sort_order: "0" };
+const isGroup = (item: TgResource) => ["group", "supergroup", "gigagroup"].includes(item.kind);
 
 export function TgResourcesView({
   apiBase,
@@ -133,9 +136,7 @@ export function TgResourcesView({
   const stats = useMemo(
     () => ({
       total: items.length,
-      groups: items.filter((item) =>
-        ["group", "supergroup", "gigagroup"].includes(item.kind),
-      ).length,
+      groups: items.filter(isGroup).length,
       channels: items.filter((item) => item.kind === "channel").length,
       accessible: items.filter((item) => item.availability === "accessible")
         .length,
@@ -155,6 +156,10 @@ export function TgResourcesView({
           selectedIds.has(item.id) &&
           (item.ai_suggested_category_name || "").trim(),
       ).length,
+    [items, selectedIds],
+  );
+  const selectedResourceIds = useMemo(
+    () => items.filter((item) => isGroup(item) && selectedIds.has(item.id)).map((item) => item.id),
     [items, selectedIds],
   );
   const pageStart = items.length === 0 ? 0 : (currentPage - 1) * PAGE_SIZE + 1;
@@ -1302,6 +1307,7 @@ export function TgResourcesView({
           <p>{t("tgResources.subtitle")}</p>
         </div>
         <div className="hero-actions">
+          <AssetListManager apiBase={apiBase} selectedResourceIds={selectedResourceIds} />
           <Button onClick={() => void loadAll()}>
             {t("tgResources.refresh")}
           </Button>
@@ -1797,6 +1803,15 @@ export function TgResourcesView({
                   >
                     {t("tgResources.collect")}
                   </Button>
+                )}
+                {isGroup(item) && (
+                  <GroupPolicyButton
+                    apiBase={apiBase}
+                    resource={item}
+                    onChange={(policies) => setItems((existing) => existing.map((resource) =>
+                      resource.id === item.id ? { ...resource, manual_policies: policies } : resource,
+                    ))}
+                  />
                 )}
                 <Button
                   size="small"

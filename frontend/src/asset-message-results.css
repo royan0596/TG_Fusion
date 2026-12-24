@@ -1,0 +1,160 @@
+.asset-gmt-records-panel.amr-panel {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  font-size: 12px;
+  line-height: 1.5;
+  color: #334155;
+  font-variant-numeric: tabular-nums;
+}
+
+.amr-panel .amr-head,
+.amr-actions,
+.amr-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.amr-save {
+  padding: 10px;
+  border-radius: 8px;
+  background: #f0f6fc;
+}
+
+.amr-controls .fui-Input,
+.amr-controls .fui-Select {
+  flex: 1 1 190px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.amr-controls .fui-Select select,
+.amr-controls .fui-Input input {
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
+.amr-controls .fui-Select:nth-child(2) {
+  flex-grow: 2;
+}
+
+.amr-panel .amr-hint {
+  margin: -4px 0 0;
+  color: #53627c;
+}
+
+.amr-save .amr-hint,
+.amr-notice {
+  margin: 6px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.amr-notice {
+  font-weight: 600;
+  color: #1e40af;
+}
+
+.amr-data {
+  overflow: auto;
+  background: white;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+}
+
+.amr-data table {
+  border-spacing: 0;
+  width: 100%;
+  min-width: 560px;
+  table-layout: fixed;
+  text-align: left;
+}
+
+.amr-data :is(th, td) {
+  padding: 6px 10px;
+  overflow-wrap: anywhere;
+  text-align: left;
+  line-height: 1.45;
+}
+
+.amr-data thead th {
+  background: #f8fafc;
+  color: #53627c;
+}
+
+.amr-data thead th:first-child {
+  width: 27%;
+}
+
+.amr-data thead th:nth-child(2) {
+  width: 90px;
+}
+
+.amr-data tr > :nth-child(3) {
+  width: 156px;
+  text-align: center;
+}
+
+.amr-data tbody :is(td, th) {
+  border-top: 1px solid #eef2f7;
+}
+
+.amr-data tbody tr:hover {
+  background: #f8fbff;
+}
+
+.amr-data tbody th span {
+  display: block;
+  color: #64748b;
+  user-select: text;
+  font-weight: normal;
+}
+
+.amr-reason span {
+  display: inline-block;
+  margin-right: 6px;
+  font-weight: 600;
+  color: #53627c;
+}
+
+.amr-reason + .amr-reason {
+  margin-top: 4px;
+}
+
+@media (max-width: 680px) {
+  .amr-data table {
+    min-width: 0;
+  }
+
+  .amr-data thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+
+  .amr-data tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding: 8px;
+    gap: 4px;
+    border-bottom: 1px solid #e5e7eb;
+  }
+
+  .amr-data tbody :is(th, td) {
+    padding: 0;
+    border: none;
+  }
+
+  .amr-data tbody td:nth-child(n + 3) {
+    grid-column: 1 / -1;
+    width: auto;
+    text-align: left;
+  }
+
+  .amr-data tbody td:nth-child(3)::before {
+    content: "尝试 / 确认 / 失败或跳过　";
+    color: #53627c;
+  }
+}

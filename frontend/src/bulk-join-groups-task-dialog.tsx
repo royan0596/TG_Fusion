@@ -24,7 +24,7 @@ type Account = { id: number; group_id: number | null; phone: string; display_nam
 type AccountGroup = { id: number; name: string };
 type TgResource = { id: number; link: string; display_link?: string; title?: string; kind?: string; member_count?: number; tag_ids?: number[]; tag_names?: string[]; availability?: string };
 type TgResourceTag = { id: number; name: string };
-type TargetRow = { id?: number; tg_resource_id?: number; group_link: string; display_link?: string; group_name?: string; status?: string; success_count?: number; target_count?: number; error_message?: string };
+type TargetRow = { id?: number; tg_resource_id?: number; group_link: string; display_link?: string; group_name?: string; status?: string; success_count?: number; restricted_account_count?: number; target_count?: number; error_message?: string };
 type DrawerKind = "groups" | "import" | null;
 
 const RESOURCE_PAGE_SIZE = 20;
@@ -84,7 +84,7 @@ const DEFAULT_PAYLOAD: Omit<BulkJoinGroupsTaskPayload, "id"> = {
   account_group_ids: [],
   account_ids: [],
   join_interval_seconds: 60,
-  max_concurrent_accounts: 5,
+  max_concurrent_accounts: 1,
   enable_account_rotation: true,
   account_cooldown_hours: 6,
   rotation_check_interval_seconds: 1800,
@@ -121,6 +121,7 @@ function normalizeIdList(value: unknown): number[] {
 
 function normalizeTargetForSave(target: TargetRow): TargetRow {
   const next: TargetRow = { ...target };
+  delete next.restricted_account_count;
   if (target.tg_resource_id !== undefined && target.tg_resource_id !== null) {
     const resourceId = positiveInt(target.tg_resource_id, 0);
     if (resourceId > 0) next.tg_resource_id = resourceId;
@@ -132,7 +133,7 @@ function normalizeTargetForSave(target: TargetRow): TargetRow {
   return next;
 }
 
-export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroups, editingTask, saving, starting, statusChanging, resetRuntimeChanging, onClose, onSave, onResetRuntime }: Props) {
+export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroups, editingTask, saving, starting, statusChanging, resetRuntimeChanging, onClose, onSave, onSetStatus, onResetRuntime }: Props) {
   const [drawerOpen, setDrawerOpen] = useState<DrawerKind>(null);
   const [draft, setDraft] = useState<BulkJoinGroupsTaskPayload>({ ...DEFAULT_PAYLOAD });
   const [importText, setImportText] = useState("");
@@ -140,10 +141,12 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
   const [resourceTags, setResourceTags] = useState<TgResourceTag[]>([]);
   const [resourceSearch, setResourceSearch] = useState("");
   const [resourceTagFilter, setResourceTagFilter] = useState<string[]>([]);
+  const [coverageFilter, setCoverageFilter] = useState("all");
   const [resourcePage, setResourcePage] = useState(1);
   const [selectedTargetPage, setSelectedTargetPage] = useState(1);
   const [resourceTotal, setResourceTotal] = useState(0);
   const [resourceTagsLoading, setResourceTagsLoading] = useState(false);
+  const [resourceTagsError, setResourceTagsError] = useState(false);
   const [resourcesLoading, setResourcesLoading] = useState(false);
   const [progressTargets, setProgressTargets] = useState<TargetRow[]>([]);
 
@@ -166,20 +169,32 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
     setResourceSearch("");
     setResourceTags([]);
     setResourceTagFilter([]);
+    setCoverageFilter("all");
     setResourcePage(1);
     setResourceTagsLoading(false);
+    setResourceTagsError(false);
     setSelectedTargetPage(1);
-    setProgressTargets([]);
+    setProgressTargets(editingTask?.targets?.filter(target => target.restricted_account_count !== undefined) ?? []);
   }, [open, editingTask]);
 
   useEffect(() => {
     if (!open || drawerOpen !== "groups") return;
     let cancelled = false;
     setResourceTagsLoading(true);
-    void fetch(`${apiBase}/api/tg-resource-tags`).then((res) => res.json()).then((data) => {
-      if (!cancelled) setResourceTags(data.items || []);
+    setResourceTagsError(false);
+    void fetch(`${apiBase}/api/tg-resource-categories`).then((res) => {
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    }).then((data) => {
+      if (!cancelled) {
+        setResourceTags(data.items || []);
+        setResourceTagsError(false);
+      }
     }).catch(() => {
-      if (!cancelled) setResourceTags([]);
+      if (!cancelled) {
+        setResourceTags([]);
+        setResourceTagsError(true);
+      }
     }).finally(() => {
       if (!cancelled) setResourceTagsLoading(false);
     });
@@ -190,14 +205,29 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
   }, [open, drawerOpen, apiBase]);
 
   useEffect(() => {
-    if (!open || drawerOpen !== "groups") return;
-    setResourcePage(1);
-  }, [open, drawerOpen, resourceSearch, resourceTagFilter]);
-
-  useEffect(() => {
     const totalPages = Math.max(1, Math.ceil(draft.targets.length / SELECTED_TARGET_PAGE_SIZE));
     setSelectedTargetPage((page) => Math.min(page, totalPages));
   }, [draft.targets.length]);
+
+  const selectedAccountIds = useMemo(() => {
+    const ids = new Set(draft.account_ids);
+    for (const groupId of draft.account_group_ids) {
+      for (const account of accounts) if (account.group_id === groupId) ids.add(account.id);
+    }
+    return ids;
+  }, [accounts, draft.account_group_ids, draft.account_ids]);
+  const selectedAccountIdParam = useMemo(
+    () => Array.from(selectedAccountIds).sort((left, right) => left - right).join(","),
+    [selectedAccountIds],
+  );
+  const perGroupTarget = positiveInt(draft.target_accounts_per_group, 1);
+  const coverageTarget = !selectedAccountIdParam || coverageFilter === "all" ? 0
+    : coverageFilter === "below" ? perGroupTarget : 1;
+
+  useEffect(() => {
+    if (!open || drawerOpen !== "groups") return;
+    setResourcePage(1);
+  }, [open, drawerOpen, resourceSearch, resourceTagFilter, coverageTarget, selectedAccountIdParam]);
 
   useEffect(() => {
     if (!open || drawerOpen !== "groups") return;
@@ -205,6 +235,8 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
     params.set("kind", "group");
     if (resourceSearch.trim()) params.set("search", resourceSearch.trim());
     if (resourceTagFilter.length > 0) params.set("tag_ids", resourceTagFilter.join(","));
+    if (coverageTarget > 0) params.set("exclude_joined_by_account_ids", selectedAccountIdParam);
+    if (coverageTarget > 1) params.set("joined_coverage_target", String(coverageTarget));
     params.set("limit", String(RESOURCE_PAGE_SIZE));
     params.set("offset", String(Math.max(0, resourcePage - 1) * RESOURCE_PAGE_SIZE));
     let cancelled = false;
@@ -223,7 +255,7 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
       if (!cancelled) setResourcesLoading(false);
     });
     return () => { cancelled = true; };
-  }, [open, drawerOpen, resourceSearch, resourceTagFilter, resourcePage, apiBase]);
+  }, [open, drawerOpen, resourceSearch, resourceTagFilter, resourcePage, coverageTarget, selectedAccountIdParam, apiBase]);
 
   const loadProgress = async () => {
     if (!editingTask?.id) return;
@@ -242,13 +274,6 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
     return () => window.clearInterval(timer);
   }, [open, editingTask?.id, apiBase]);
 
-  const selectedAccountIds = useMemo(() => {
-    const ids = new Set(draft.account_ids);
-    for (const groupId of draft.account_group_ids) {
-      for (const account of accounts) if (account.group_id === groupId) ids.add(account.id);
-    }
-    return ids;
-  }, [accounts, draft.account_group_ids, draft.account_ids]);
   const selectedGroupOptions = useMemo(() => draft.account_group_ids.map(String), [draft.account_group_ids]);
   const selectedGroupSummary = useMemo(() => {
     if (!draft.account_group_ids.length) return "请选择账号分组";
@@ -256,8 +281,12 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
     return selectedNames.length <= 2 ? selectedNames.join("、") : `已选择 ${selectedNames.length} 个账号分组`;
   }, [accountGroups, draft.account_group_ids]);
   const hasResourceTags = resourceTags.length > 0;
-  const resourceTagPlaceholder = resourceTagsLoading && !hasResourceTags ? "正在加载标签…" : "不限标签";
-  const resourceTagSummary = resourceTagFilter.length ? `已选择 ${resourceTagFilter.length} 个标签` : hasResourceTags ? undefined : "全部标签";
+  const resourceTagPlaceholder = resourceTagsLoading && !hasResourceTags
+    ? "正在加载标签…"
+    : resourceTagsError && !hasResourceTags
+      ? "标签加载失败"
+      : "不限标签";
+  const resourceTagSummary = resourceTagFilter.length ? `已选择 ${resourceTagFilter.length} 个标签` : undefined;
 
   const updateDraft = (updates: Partial<BulkJoinGroupsTaskPayload>) => setDraft((current) => ({ ...current, ...updates }));
   const normalizeTargetLink = (link?: string) => {
@@ -275,7 +304,9 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
     return ![resource.link, resource.display_link].map(normalizeTargetLink).some((link) => link && selectedTargetLinks.has(link));
   }), [resources, selectedResourceIds, selectedTargetLinks]);
   const totalResourcePages = Math.max(1, Math.ceil(resourceTotal / RESOURCE_PAGE_SIZE));
-  const resourcePageLabel = resourcesLoading ? "加载中" : `第 ${Math.min(resourcePage, totalResourcePages)}/${totalResourcePages} 页 · 共 ${resourceTotal} 个筛选结果 · 本页 ${availableResources.length} 个未选`;
+  const resourcePageLabel = resourcesLoading
+    ? "加载中"
+    : `第 ${Math.min(resourcePage, totalResourcePages)}/${totalResourcePages} 页 · 共 ${resourceTotal} 个筛选结果 · 本页 ${availableResources.length} 个未选${coverageTarget ? ` · 有效覆盖 < ${coverageTarget}` : ""}`;
   const showingProgressTargets = progressTargets.length > 0;
   const progressTargetByKey = useMemo(() => {
     const next = new Map<string, TargetRow>();
@@ -340,6 +371,7 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
     const normalizedStatus = rawStatus.toLowerCase();
     const statusClass = TARGET_PROGRESS_STATUS_LABELS[normalizedStatus] ? normalizedStatus : "unknown";
     const successCount = Math.max(0, Number(target.success_count) || 0);
+    const restrictedCount = positiveInt(target.restricted_account_count, 0);
     const targetCount = Math.max(1, Number(target.target_count) || draft.target_accounts_per_group || 1);
     const progressPercent = Math.max(0, Math.min(100, Math.round((successCount / targetCount) * 100)));
 
@@ -358,6 +390,7 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
       >
         <span className="bulk-join-target-progress-fill" style={{ width: `${progressPercent}%` }} />
       </span>
+      {restrictedCount > 0 && <span>已排除受限账号 {restrictedCount} 个 · {successCount >= targetCount ? "已达标" : `还差 ${targetCount - successCount} 个`}</span>}
     </span>;
   };
 
@@ -376,11 +409,19 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
       account_group_ids: accountGroupIds,
       account_ids: accountIds,
       join_interval_seconds: positiveInt(draft.join_interval_seconds, 60),
-      max_concurrent_accounts: positiveInt(draft.max_concurrent_accounts, 5),
+      max_concurrent_accounts: positiveInt(draft.max_concurrent_accounts, 1),
       account_cooldown_hours: positiveInt(draft.account_cooldown_hours, 6),
       rotation_check_interval_seconds: positiveInt(draft.rotation_check_interval_seconds, 1800),
       status: nextStatus,
     }, nextStatus);
+  };
+
+  const handleToggleStatus = async () => {
+    if (isTaskRunning) {
+      if (existingTaskId && onSetStatus) await onSetStatus(existingTaskId, "stopped");
+      return;
+    }
+    await handleSave("running");
   };
 
   const handleResetRuntime = async () => {
@@ -420,10 +461,10 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
                       <label className="gmt-field"><span className="task-field-label">任务名称 *</span><Input value={draft.name} onChange={(_, data) => updateDraft({ name: data.value })} /></label>
                       <label className="gmt-field"><span className="task-field-label">每群目标账号数</span><Input type="number" value={String(draft.target_accounts_per_group)} onChange={(_, data) => updateDraft({ target_accounts_per_group: Math.max(1, Number(data.value) || 1) })} /></label>
                       <label className="gmt-field"><span className="task-field-label">加群间隔（秒）</span><Input type="number" value={String(draft.join_interval_seconds)} onChange={(_, data) => updateDraft({ join_interval_seconds: Math.max(1, Number(data.value) || 60) })} /></label>
-                      <label className="gmt-field"><span className="task-field-label">账号并发上限</span><Input type="number" value={String(draft.max_concurrent_accounts)} onChange={(_, data) => updateDraft({ max_concurrent_accounts: Math.max(1, Number(data.value) || 5) })} /></label>
+                      <label className="gmt-field"><span className="task-field-label">账号并发上限</span><Input type="number" value={String(draft.max_concurrent_accounts)} onChange={(_, data) => updateDraft({ max_concurrent_accounts: Math.max(1, Number(data.value) || 1) })} /></label>
                       <label className="gmt-field bulk-join-group-field"><span className="task-field-label">账号分组 *</span><Dropdown multiselect placeholder="请选择账号分组" selectedOptions={selectedGroupOptions} value={selectedGroupSummary} onOptionSelect={(_, data) => updateDraft({ account_group_ids: data.selectedOptions.map((value) => Number(value)).filter((value) => Number.isFinite(value)) })}>{accountGroups.map((group) => <Option key={group.id} value={String(group.id)}>{group.name}</Option>)}</Dropdown></label>
                     </div>
-                    <div className="bulk-join-helper-row">已选择账号分组中的账号会合并去重作为执行账号池。当前覆盖 {selectedAccountIds.size} 个账号；每个群将尽力加入 {draft.target_accounts_per_group} 个账号。</div>
+                    <div className="bulk-join-helper-row">账号池去重后共 {selectedAccountIds.size} 个账号，每群目标 {perGroupTarget} 个。已入群但被禁言或受限的账号不计入该群有效覆盖，也不会重复加群。</div>
                     <label className="gmt-field bulk-join-description-field"><span className="task-field-label">描述</span><Input value={draft.description} onChange={(_, data) => updateDraft({ description: data.value })} /></label>
                   </div>
 
@@ -476,8 +517,10 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
                 onClick={() => void handleResetRuntime()}
               >{resetRuntimeChanging ? "重置中..." : "重置未成功状态"}</Button>}
               <Button onClick={onClose} disabled={busy}>取消</Button>
-              <Button onClick={() => void handleSave("draft")} disabled={busy}>{draft.id ? "保存" : "保存草稿"}</Button>
-              <Button appearance="primary" onClick={() => void handleSave("running")} disabled={busy}>保存并启动</Button>
+              <Button onClick={() => void handleSave("draft")} disabled={busy || isTaskRunning}>{draft.id ? "保存" : "保存草稿"}</Button>
+              <Button appearance="primary" onClick={() => void handleToggleStatus()} disabled={busy}>
+                {isTaskRunning ? statusChanging ? "停止中..." : "停止" : starting ? "启动中..." : "保存并启动"}
+              </Button>
             </DialogActions>
           </DialogBody>
         </DialogSurface>
@@ -503,21 +546,32 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
             <Dropdown
               multiselect
               aria-label="群库标签筛选"
-              disabled={resourceTagsLoading && !hasResourceTags}
+              disabled={(resourceTagsLoading || resourceTagsError) && !hasResourceTags}
+              listbox={{ className: "bulk-join-tag-filter-listbox" }}
               placeholder={resourceTagPlaceholder}
               selectedOptions={resourceTagFilter}
               value={resourceTagSummary}
               onOptionSelect={(_, data) => setResourceTagFilter(hasResourceTags ? data.selectedOptions : [])}
             >
-              {hasResourceTags
-                ? resourceTags.map((tag) => <Option key={tag.id} value={String(tag.id)}>{tag.name}</Option>)
-                : <Option value="__all_tags">全部标签</Option>}
+              {resourceTags.map((tag) => <Option key={tag.id} value={String(tag.id)}>{tag.name}</Option>)}
             </Dropdown>
-            <Button disabled={!availableResources.length} onClick={addAvailableResources}>添加当前结果</Button>
+            <Button disabled={resourcesLoading || !availableResources.length} onClick={addAvailableResources}>添加当前结果</Button>
+            <Select
+              className="bulk-join-owned-filter"
+              aria-label="按所选账号的有效覆盖筛选群组"
+              value={coverageTarget === 0 ? "all" : coverageTarget === 1 ? "zero" : "below"}
+              disabled={!selectedAccountIds.size}
+              title={selectedAccountIds.size ? "仅统计所选账号，已入群但被禁言或受限的账号不计入有效覆盖" : "请先选择账号分组"}
+              onChange={(_, data) => setCoverageFilter(data.value)}
+            >
+              <option value="all">全部群组</option>
+              <option value="zero">仅显示有效覆盖为 0 的群</option>
+              {perGroupTarget > 1 && <option value="below">有效覆盖未达每群目标（{perGroupTarget} 个账号）</option>}
+            </Select>
           </div>
           <div className="bulk-join-resource-list" aria-busy={resourcesLoading}>
             {resourcesLoading && <div className="bulk-join-empty-state">正在加载群库资源…</div>}
-            {!resourcesLoading && !availableResources.length && <div className="bulk-join-empty-state">没有可选群资源。可以调整搜索/分类，翻页查看其它结果，或点击"导入群链接"添加外部链接。</div>}
+            {!resourcesLoading && !availableResources.length && <div className="bulk-join-empty-state">{coverageTarget ? "本页没有符合条件的可选群。可以翻页或调整有效覆盖、搜索和标签筛选。" : "没有可选群资源。可以调整搜索/标签，翻页查看其它结果，或点击\"导入群链接\"添加外部链接。"}</div>}
             {!resourcesLoading && availableResources.map((resource) => {
               const title = resource.title || resource.display_link || resource.link;
               return <div key={resource.id} className="bulk-join-resource-card" onClick={() => addResourceTarget(resource)}>
@@ -534,7 +588,7 @@ export function BulkJoinGroupsTaskDialog({ open, apiBase, accounts, accountGroup
         <DrawerFooter className="bulk-join-drawer-footer bulk-join-groups-drawer-footer">
           <div className="bulk-join-library-pagination bulk-join-drawer-pagination">
             <Button size="small" disabled={resourcesLoading || resourcePage <= 1} onClick={() => setResourcePage((page) => Math.max(1, page - 1))}>上一页</Button>
-            <span>{resourcePageLabel}</span>
+            <span>第 {Math.min(resourcePage, totalResourcePages)}/{totalResourcePages} 页 · 共 {resourceTotal} 群</span>
             <Button size="small" disabled={resourcesLoading || resourcePage >= totalResourcePages} onClick={() => setResourcePage((page) => Math.min(totalResourcePages, page + 1))}>下一页</Button>
           </div>
           <Button onClick={() => setDrawerOpen(null)}>关闭</Button>

@@ -7,7 +7,7 @@
 - 每条日志必须有稳定的 `event_type`，不能使用临时中文句子、异常原文或用户输入作为事件名。
 - `event_type` 必须使用小写蛇形命名法：`module_action_result`。
 - 同一业务模块必须使用统一前缀，前端日志筛选只能依赖这些稳定前缀。
-- `message` 写给运营人员看，必须是简短中文说明。
+- `message` 只作为中文 fallback / 历史兼容字段；日志展示必须优先基于 `event_type + details` 按当前语言生成。
 - `details` 写给排障和搜索使用，必须包含结构化字段。
 - 不允许在 `details` 写入 API Key、Session、验证码、密码、完整代理密码等敏感信息。
 - 新增事件类型时，必须同步确认它属于哪个日志大类；如果没有合适大类，先补充分类规则再写入。
@@ -120,9 +120,11 @@ missing invitees
 
 ## `message` 规范
 
-`message` 必须面向运营人员，要求：
+`message` 是中文 fallback / 历史兼容字段，不再作为唯一展示来源。新增日志必须同时保证 `event_type` 稳定、`details` 足够结构化，便于日志 API 按语言生成展示文案。
 
-- 使用中文。
+`message` 要求：
+
+- 使用中文，作为中文界面 fallback 和历史兼容。
 - 一句话说明发生了什么。
 - 包含必要对象：任务、账号、群、资源或记录 ID。
 - 不包含大段 JSON、堆栈、敏感信息。
@@ -133,6 +135,89 @@ missing invitees
 群发任务 42 发送成功：Web3 交流群，内容：欢迎了解产品...
 账号 18 加入群 Startup Leads 需要管理员审批，申请已提交
 养号任务 9 已完成一轮账号轮换：上线 20 个账号
+```
+
+## 多语言日志展示规则
+
+TG Fusion 是中英双语产品，运行日志不得只依赖中文自由文本展示。所有新增日志必须遵守“结构化事件 + 展示层本地化”的规则。
+
+## 多语言 UI 文案约束
+
+TG Fusion 已按多语言产品架构组织界面文案。任何开发、修改、增加、修复，只要涉及 UI 界面可见信息，都必须同步考虑中文和英文版本，不允许新增只适配单一语言的硬编码文案。
+
+适用范围包括但不限于：
+
+- 按钮、菜单、Tab、筛选项、操作入口。
+- 表单标签、placeholder、帮助说明、校验提示。
+- Toast、反馈条、错误提示、成功提示、确认提示。
+- 弹窗标题、弹窗正文、确认/取消按钮文案。
+- 表格列名、空状态、状态标签、工具栏文字。
+- 日志中心事件名、日志详情展示模板。
+- 后端 API 返回后会直接显示到前端的可预测业务提示。
+
+实现规则：
+
+- 前端新增或修改界面文案时，必须使用 `frontend/src/i18n.tsx` 中的 key，不得在 TSX 中直接写固定中文或固定英文。
+- 同一个新 key 必须同时补充中文和英文文案，不能只补当前开发语言。
+- 后端可预测业务提示如果会展示给用户，必须设计多语言展示路径：优先返回稳定状态码/事件码/结构化字段，由前端或 i18n 层按当前语言渲染；确需返回 `message` 时，应确保对应界面有本地化处理或兼容策略。
+- 日志展示必须遵守“结构化事件 + 展示层本地化”，新增 `event_type` 时同步补充中英文展示模板。
+- 不可预测的异常原文、Telegram/系统错误、第三方返回错误可以保留原文，不做机器翻译，但外层业务说明仍应本地化。
+- 代码评审或自检时，凡发现新增 UI 文案未同步中英文，视为未完成。
+
+示例：
+
+```tsx
+// 正确：走多语言 key
+<Button>{t("appFeedback.resendCode")}</Button>
+
+// 错误：硬编码单语言
+<Button>重发验证码</Button>
+```
+
+写入规则：
+
+- `event_type` 是稳定事件代码，必须使用小写蛇形命名法。
+- `details` 必须包含生成日志文案所需的结构化变量，例如 `task_id`、`account_id`、`phone`、`group_name`、`proxy_name`、`count`、`status`。
+- `message` 仅作为中文 fallback / 历史兼容字段，不再作为唯一展示来源。
+- 不可预测错误必须放入 `raw_error` 或 `error_message`，不得为了翻译而改写、截断关键排障信息。
+- `raw_error` / `error_message` 默认原样展示，不做机器翻译。
+- 新增 `event_type` 时，应同步补充中英文日志展示模板。
+- 如果暂时没有模板，`details` 也必须足够结构化，保证后续可以补模板。
+
+展示规则：
+
+- `/api/logs` 必须根据 `Accept-Language` 返回适合当前语言的展示文案。
+- 中文界面优先返回中文模板；没有模板时可以 fallback 到中文 `message`。
+- 英文界面优先使用 `event_type + details` 生成英文文案。
+- 模板只翻译可预测的业务语义，不翻译不可预测错误原文。
+- 未覆盖模板时，允许 fallback 到原始 `message`，但新代码不应长期依赖 fallback。
+
+示例：
+
+```py
+await _append_event_log(
+    db,
+    level="error",
+    event_type="account_connect_failed",
+    message=f"账号 {phone}（ID {account_id}）上线失败",
+    details={
+        "account_id": account_id,
+        "phone": phone,
+        "raw_error": str(exc)[:500],
+    },
+)
+```
+
+英文界面展示：
+
+```text
+Account +86138... (ID 12) failed to connect. Error: TimeoutError(...)
+```
+
+中文界面展示：
+
+```text
+账号 +86138...（ID 12）上线失败：TimeoutError(...)
 ```
 
 ## `details` 规范
@@ -220,10 +305,13 @@ await _append_event_log(
 
 - `event_type` 是否使用稳定小写蛇形命名。
 - `event_type` 是否命中本文档中的某个大类。
-- `message` 是否是运营人员能看懂的中文说明。
+- `message` 是否是可读的中文 fallback，而不是唯一展示来源。
 - `details` 是否包含 `task_id`、`account_id`、`group_link`、`record_id` 等可检索字段。
+- `details` 是否包含生成中英文展示文案所需的变量。
+- 新增 `event_type` 是否同步补充中英文日志展示模板。
+- 不可预测错误是否放入 `raw_error` / `error_message` 并保留原文。
 - 是否避免写入敏感信息。
-- 前端 `EVENT_LABELS` 是否需要补中文标签。
+- 前端 `EVENT_LABELS` 是否需要补中英文标签。
 - 如果新增了新模块前缀，是否同步更新日志中心分类规则和本文档。
 
 ## 前端筛选要求
@@ -238,6 +326,16 @@ await _append_event_log(
 前端不得只维护少量硬编码事件选项。具体事件列表应从当前日志数据或后端接口动态生成。
 
 ## 后端查询要求
+
+后端 `/api/logs` 返回日志时，必须读取 `Accept-Language` 并在 API 边界生成当前语言的展示文案。日志入库层不应为了当前语言直接写入英文或其它语言，避免切换语言后历史日志混杂。
+
+日志本地化推荐流程：
+
+1. 用 `event_type` 找到当前语言的日志模板。
+2. 用 `details` 填充模板变量。
+3. 如果存在 `raw_error` / `error_message`，原样追加到展示文案。
+4. 没有模板时 fallback 到原始 `message`。
+5. 不对不可预测错误文本做机器翻译。
 
 日志数据量增长后，不能只在前端筛选最近固定数量日志。后端 `/api/logs` 应逐步支持以下查询参数：
 

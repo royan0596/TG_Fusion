@@ -1,0 +1,137 @@
+@import url("/assets/fonts/google-fonts.css");
+@import url("/assets/fonts/material-symbols.css");
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    color-scheme: light;
+  }
+
+  body {
+    min-width: 320px;
+    margin: 0;
+    background: #f9f9f9;
+    color: #1a1c1c;
+    text-rendering: optimizeLegibility;
+  }
+
+  a {
+    text-decoration: none;
+  }
+
+  :focus-visible {
+    outline: 3px solid rgba(0, 97, 147, .35);
+    outline-offset: 3px;
+  }
+}
+
+@layer components {
+  .material-symbols-outlined {
+    font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+    vertical-align: middle;
+  }
+
+  .site-download-link {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    text-decoration: none;
+  }
+
+  .control-panel {
+    background: #fff;
+    border: 1px solid #e1e4e8;
+    border-radius: .375rem;
+    transition: border-color .2s ease, box-shadow .2s ease, transform .2s ease;
+  }
+
+  .control-panel:hover {
+    border-color: #92ccff;
+    box-shadow: 0 12px 30px rgba(26, 28, 28, .08);
+    transform: translateY(-2px);
+  }
+
+  .section-eyebrow {
+    display: inline-flex;
+    align-items: center;
+    gap: .5rem;
+    color: #006193;
+    font-size: .75rem;
+    line-height: 1rem;
+    font-weight: 700;
+    text-transform: uppercase;
+  }
+
+  .product-frame {
+    overflow: hidden;
+    border: 1px solid #bfc7d2;
+    border-radius: .5rem;
+    background: #fff;
+    box-shadow: 0 24px 64px rgba(26, 28, 28, .14);
+  }
+
+  .metric-number {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.period-tab {
+  transition: all .2s ease;
+}
+
+.period-tab[data-active="true"] {
+  background: #006193;
+  color:#fff;
+  box-shadow: 0 4px 12px rgba(0,97,147,.2);
+}
+
+.period-tab[data-active="false"] {
+  color:#586069;
+}
+
+.period-tab[data-active="false"]:hover {
+  color:#006193;
+}
+
+.price-amount {
+  display:none;
+}
+
+.price-amount[data-active="true"] {
+  display:inline-flex;
+}
+
+.pro-card-border {
+  border: 2px solid #006193;
+  background: #fff;
+}
+
+.faq-item summary {
+  list-style:none;
+  cursor:pointer;
+}
+
+.faq-item summary::-webkit-details-marker {
+  display:none;
+}
+
+.faq-item[open] .faq-icon {
+  transform: rotate(180deg);
+}
+
+.faq-icon {
+  transition: transform .2s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+  }
+}

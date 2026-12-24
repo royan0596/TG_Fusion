@@ -287,7 +287,12 @@ type AccountRow = {
 type AttachmentItem = { kind: AttachmentKind; name: string; url?: string };
 type KnowledgeBase = { id: number; name: string; content: string; is_default: boolean | number };
 export type GroupMessageRecord = {
+  task_id?: number;
+  round_index?: number;
+  scheduled_at?: string;
   id: number;
+  account_id?: number | null;
+  tg_resource_id?: number | null;
   time?: string;
   account_phone?: string;
   group_name?: string;
@@ -297,6 +302,28 @@ export type GroupMessageRecord = {
   reason?: string;
   error_message?: string;
   tg_message_id?: string;
+  network_switch_count?: number;
+  network_trace?: Array<{ phase?: string }>;
+  edit_timings?: { upload_percent?: number; upload_ms?: number; edit_ms?: number; total_ms?: number; stage?: string; error_type?: string; edit_started?: boolean };
+  account_hold?: string;
+  delivery_status?: string;
+  delivery_checks?: Array<{
+    check_index: number;
+    status: string;
+    message?: string;
+    checked_at?: string;
+  }>;
+  manual_policies?: Array<{
+    id: number;
+    resource_id: number;
+    account_id?: number | null;
+    rule_key: string;
+    params?: Record<string, unknown>;
+    action: string;
+    note?: string;
+    expires_at?: string | null;
+    enabled?: boolean;
+  }>;
 };
 export type GroupMessageTaskPayload = {
   id?: number;
@@ -991,7 +1018,7 @@ export function GroupMessageTaskDialog({
     try {
       const [resResponse, tagResponse] = await Promise.all([
         fetch(`${apiBase}/api/tg-resources/for-sending?kind=group`),
-        fetch(`${apiBase}/api/tg-resource-tags`),
+        fetch(`${apiBase}/api/tg-resource-categories`),
       ]);
       if (resResponse.ok) {
         const data = (await resResponse.json()) as {

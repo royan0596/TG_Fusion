@@ -82,12 +82,9 @@
   min-width: 0;
   margin: 0;
   padding: 1px 0;
-  overflow: hidden;
   color: #6b7280;
   font-size: 12px;
-  line-height: 1.15;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.3;
 }
 
 .bulk-join-description-field {
@@ -171,6 +168,18 @@
   grid-template-rows: auto minmax(0, 1fr);
   align-content: start;
   align-items: stretch;
+}
+
+.bulk-join-owned-filter {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.bulk-join-groups-drawer-body .bulk-join-library-tools {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 132px auto;
+  width: 100%;
+  max-width: none;
 }
 
 .bulk-join-drawer-body .bulk-join-resource-list {
@@ -319,6 +328,11 @@
 .bulk-join-library-tools .fui-Dropdown,
 .bulk-join-library-tools > .fui-Button {
   min-height: 32px;
+}
+
+.bulk-join-tag-filter-listbox {
+  max-height: min(320px, calc(100vh - 160px));
+  overflow-y: auto;
 }
 
 .bulk-join-library-tools .fui-Button,
@@ -695,6 +709,10 @@
     flex: 1 1 auto;
     width: 100%;
     flex-wrap: wrap;
+  }
+
+  .bulk-join-groups-drawer-body .bulk-join-library-tools {
+    grid-template-columns: 1fr;
   }
 
   .bulk-join-library-tools .fui-Select,

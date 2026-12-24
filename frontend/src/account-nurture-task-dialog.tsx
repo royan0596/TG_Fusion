@@ -589,7 +589,7 @@ export function AccountNurtureTaskDialog({
     try {
       const [resourceResponse, tagResponse] = await Promise.all([
         fetch(`${apiBase}/api/tg-resources/for-sending?kind=group`),
-        fetch(`${apiBase}/api/tg-resource-tags`),
+        fetch(`${apiBase}/api/tg-resource-categories`),
       ]);
       if (resourceResponse.ok) {
         const data = await resourceResponse.json();

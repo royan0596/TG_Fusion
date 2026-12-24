@@ -1,0 +1,275 @@
+---
+import type { Lang } from "@i18n/index";
+
+interface Props { lang: Lang; }
+const { lang } = Astro.props;
+const zh = lang === "zh";
+const messages = zh ? [
+  { sender: "Lina", role: "跨境电商卖家", initials: "LI", text: "最近群里的询盘明显变多了，但人工盯群经常错过高意向客户。", time: "10:28", color: "blue" },
+  { sender: "Kevin", role: "独立站运营", initials: "KE", text: "我也遇到了。用户问完价格，半小时没回复就去找别家了。", time: "10:29", color: "amber" },
+  { sender: "GrowthExpert_AI", role: "跨境增长顾问", initials: "AI", text: "可以先设置“报价、采购、代理”等意向关键词。我会识别上下文，只在出现真实需求时参与对话。", time: "10:29", ai: true, reply: "回复 Lina", intent: "识别：采购咨询" },
+  { sender: "Mia", role: "品牌出海负责人", initials: "MI", text: "如果客户来自不同国家，能自动切换语言和话术吗？", time: "10:30", color: "violet" },
+  { sender: "GrowthExpert_AI", role: "跨境增长顾问", initials: "AI", text: "可以。我会根据消息语言、客户地区和您设定的品牌人设生成回复；遇到价格或合同问题时自动提醒人工接管。", time: "10:30", ai: true, reply: "回复 Mia", intent: "触发：人工协同" },
+  { sender: "Leo", role: "渠道经理", initials: "LE", text: "这样就能把真正有采购意向的人沉淀进客户库继续跟进了。", time: "10:31", color: "green" },
+  { sender: "GrowthExpert_AI", role: "跨境增长顾问", initials: "AI", text: "是的，当前对话已标记为高意向线索，并同步记录来源群、关键词和完整上下文。", time: "10:31", ai: true, reply: "回复 Leo", intent: "已入库：高意向" }
+] : [
+  { sender: "Lina", role: "Cross-border seller", initials: "LI", text: "We are getting more inquiries in our groups, but manual monitoring keeps missing high-intent buyers.", time: "10:28", color: "blue" },
+  { sender: "Kevin", role: "DTC operator", initials: "KE", text: "Same here. If a pricing question sits unanswered for half an hour, the buyer moves on.", time: "10:29", color: "amber" },
+  { sender: "GrowthExpert_AI", role: "Cross-border growth advisor", initials: "AI", text: "Set intent terms such as quote, sourcing, and distributor. I will read the context and only join when genuine demand appears.", time: "10:29", ai: true, reply: "Replying to Lina", intent: "Intent: sourcing" },
+  { sender: "Mia", role: "Global brand lead", initials: "MI", text: "Can it switch language and messaging for customers from different markets?", time: "10:30", color: "violet" },
+  { sender: "GrowthExpert_AI", role: "Cross-border growth advisor", initials: "AI", text: "Yes. I follow the message language, customer region, and your brand persona. Pricing or contract questions trigger a human handoff.", time: "10:30", ai: true, reply: "Replying to Mia", intent: "Human handoff" },
+  { sender: "Leo", role: "Channel manager", initials: "LE", text: "Then qualified buyers can move into the customer pipeline for structured follow-up.", time: "10:31", color: "green" },
+  { sender: "GrowthExpert_AI", role: "Cross-border growth advisor", initials: "AI", text: "Correct. This conversation is now a high-intent lead with its source group, trigger terms, and full context attached.", time: "10:31", ai: true, reply: "Replying to Leo", intent: "Saved: high intent" }
+];
+---
+<div class="live-chat-shell" data-live-chat data-lang={lang}>
+  <div class="live-chat-window">
+    <header class="live-chat-header">
+      <div class="live-chat-group-avatar"><span class="material-symbols-outlined">groups</span></div>
+      <div class="min-w-0 flex-1">
+        <div class="flex items-center gap-2"><strong class="truncate">{zh ? "海外增长实战交流群" : "Global Growth Operators"}</strong><span class="live-chat-verified material-symbols-outlined">verified</span></div>
+        <p><span class="live-chat-online-dot"></span>{zh ? "1,284 位成员 · 86 人在线" : "1,284 members · 86 online"}</p>
+      </div>
+      <span class="material-symbols-outlined text-text-muted" aria-hidden="true">more_horiz</span>
+    </header>
+
+    <div class="live-chat-persona">
+      <span class="material-symbols-outlined">smart_toy</span>
+      <div><span>{zh ? "当前 AI 人设" : "Active AI persona"}</span><strong>GrowthExpert_AI · {zh ? "跨境增长顾问" : "Growth advisor"}</strong></div>
+      <span class="live-chat-active"><span></span>{zh ? "运行中" : "Active"}</span>
+    </div>
+
+    <div class="live-chat-feed" data-chat-feed aria-label={zh ? "AI 人设参与群聊的动态演示" : "Animated group conversation featuring an AI persona"}>
+      <div class="live-chat-date">{zh ? "今天" : "Today"}</div>
+    </div>
+
+    <footer class="live-chat-status">
+      <div class="live-chat-typing-state" data-typing-state><span class="live-chat-online-dot"></span><span>{zh ? "监听群内意向信号" : "Monitoring intent signals"}</span></div>
+      <div class="live-chat-metric"><span class="material-symbols-outlined">bolt</span><strong data-chat-count>128</strong><span>{zh ? "次 AI 互动" : "AI replies"}</span></div>
+    </footer>
+  </div>
+  <p class="sr-only">{messages.map((message) => `${message.sender}: ${message.text}`).join(" ")}</p>
+  <script type="application/json" data-chat-messages set:html={JSON.stringify(messages)}></script>
+</div>
+
+<script>
+  const instances = document.querySelectorAll('[data-live-chat]');
+
+  instances.forEach((root) => {
+    if (root.getAttribute('data-chat-ready') === 'true') return;
+    root.setAttribute('data-chat-ready', 'true');
+
+    const feed = root.querySelector('[data-chat-feed]');
+    const data = root.querySelector('[data-chat-messages]');
+    const status = root.querySelector('[data-typing-state] span:last-child');
+    const counter = root.querySelector('[data-chat-count]');
+    if (!feed || !data || !status || !counter) return;
+
+    const messages = JSON.parse(data.textContent || '[]');
+    const isZh = root.getAttribute('data-lang') === 'zh';
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    let index = 0;
+    let timer;
+    let running = false;
+    let cycle = 0;
+
+    const createMessage = (message, animated = true) => {
+      const row = document.createElement('article');
+      row.className = `live-chat-message${message.ai ? ' is-ai' : ''}${animated ? ' is-entering' : ''}`;
+
+      const avatar = document.createElement('div');
+      avatar.className = `live-chat-avatar ${message.ai ? 'is-ai' : `is-${message.color || 'blue'}`}`;
+      avatar.textContent = message.initials;
+
+      const content = document.createElement('div');
+      content.className = 'live-chat-message-content';
+
+      const meta = document.createElement('div');
+      meta.className = 'live-chat-message-meta';
+      const name = document.createElement('strong');
+      name.textContent = message.sender;
+      const role = document.createElement('span');
+      role.textContent = message.ai ? (isZh ? 'AI 人设' : 'AI persona') : message.role;
+      const time = document.createElement('time');
+      time.textContent = message.time;
+      meta.append(name, role, time);
+
+      const bubble = document.createElement('div');
+      bubble.className = 'live-chat-bubble';
+      if (message.reply) {
+        const reply = document.createElement('span');
+        reply.className = 'live-chat-reply';
+        reply.textContent = message.reply;
+        bubble.append(reply);
+      }
+      const body = document.createElement('p');
+      body.textContent = message.text;
+      bubble.append(body);
+      if (message.intent) {
+        const intent = document.createElement('span');
+        intent.className = 'live-chat-intent';
+        const icon = document.createElement('span');
+        icon.className = 'material-symbols-outlined';
+        icon.textContent = message.intent.includes('人工') || message.intent.includes('Human') ? 'support_agent' : 'target';
+        intent.append(icon, document.createTextNode(message.intent));
+        bubble.append(intent);
+      }
+
+      content.append(meta, bubble);
+      row.append(avatar, content);
+      feed.append(row);
+      requestAnimationFrame(() => row.classList.remove('is-entering'));
+
+      const rendered = feed.querySelectorAll('.live-chat-message');
+      if (rendered.length > 5) rendered[0].remove();
+      feed.scrollTo({ top: feed.scrollHeight, behavior: reducedMotion ? 'auto' : 'smooth' });
+    };
+
+    const showTyping = (message) => {
+      const typing = document.createElement('div');
+      typing.className = 'live-chat-typing is-entering';
+      typing.setAttribute('data-chat-typing', '');
+      const avatar = document.createElement('div');
+      avatar.className = 'live-chat-avatar is-ai';
+      avatar.textContent = 'AI';
+      const bubble = document.createElement('div');
+      bubble.className = 'live-chat-typing-bubble';
+      const label = document.createElement('span');
+      label.textContent = isZh ? 'GrowthExpert_AI 正在输入' : 'GrowthExpert_AI is typing';
+      const dots = document.createElement('span');
+      dots.className = 'live-chat-dots';
+      dots.innerHTML = '<i></i><i></i><i></i>';
+      bubble.append(label, dots);
+      typing.append(avatar, bubble);
+      feed.append(typing);
+      requestAnimationFrame(() => typing.classList.remove('is-entering'));
+      feed.scrollTo({ top: feed.scrollHeight, behavior: 'smooth' });
+      status.textContent = isZh ? `AI 正在分析 ${message.reply || '对话上下文'}` : `AI analyzing ${message.reply || 'conversation context'}`;
+    };
+
+    const clearTyping = () => feed.querySelector('[data-chat-typing]')?.remove();
+    const schedule = (callback, delay) => { window.clearTimeout(timer); timer = window.setTimeout(callback, delay); };
+    const finishCycle = () => {
+      index = 0;
+      cycle += 1;
+      schedule(() => {
+        feed.querySelectorAll('.live-chat-message, .live-chat-typing').forEach((item) => item.remove());
+        status.textContent = isZh ? '监听群内意向信号' : 'Monitoring intent signals';
+        schedule(next, 700);
+      }, 3200);
+    };
+
+    const next = () => {
+      if (!running) return;
+      const message = messages[index];
+      if (message.ai) {
+        showTyping(message);
+        schedule(() => {
+          if (!running) return;
+          clearTyping();
+          createMessage(message);
+          counter.textContent = String(129 + cycle * 3 + Math.floor(index / 2));
+          status.textContent = isZh ? '已回复 · 继续监听群内意向信号' : 'Replied · monitoring new intent signals';
+          index += 1;
+          if (index >= messages.length) finishCycle();
+          else schedule(next, 2600);
+        }, 1350);
+        return;
+      }
+      createMessage(message);
+      status.textContent = isZh ? `${message.sender} 发送了新消息` : `${message.sender} sent a new message`;
+      index += 1;
+      if (index >= messages.length) finishCycle();
+      else schedule(next, 2100);
+    };
+
+    if (reducedMotion) {
+      messages.slice(-5).forEach((message) => createMessage(message, false));
+      status.textContent = isZh ? '动态效果已关闭 · AI 人设运行中' : 'Motion reduced · AI persona active';
+      return;
+    }
+
+    const observer = new IntersectionObserver(([entry]) => {
+      running = entry.isIntersecting && !document.hidden;
+      if (running && !timer) next();
+      if (!running) { window.clearTimeout(timer); timer = undefined; clearTyping(); }
+    }, { threshold: 0.25 });
+    observer.observe(root);
+
+    document.addEventListener('visibilitychange', () => {
+      running = !document.hidden && root.getBoundingClientRect().bottom > 0 && root.getBoundingClientRect().top < window.innerHeight;
+      if (!running) { window.clearTimeout(timer); timer = undefined; clearTyping(); }
+      else if (!timer) next();
+    });
+  });
+</script>
+
+<style is:global>
+  .live-chat-shell { border: 1px solid #d7dde3; border-radius: 8px; background: #f3f4f5; padding: 14px; }
+  .live-chat-window { overflow: hidden; border: 1px solid #d7dde3; border-radius: 6px; background: #fff; box-shadow: 0 12px 28px rgba(26, 28, 28, .08); }
+  .live-chat-header { display: flex; min-height: 72px; align-items: center; gap: 12px; border-bottom: 1px solid #e1e4e8; padding: 14px 16px; }
+  .live-chat-header strong { font-size: 15px; }
+  .live-chat-header p { margin-top: 3px; color: #586069; font-size: 11px; }
+  .live-chat-group-avatar { display: flex; width: 42px; height: 42px; flex: 0 0 42px; align-items: center; justify-content: center; border-radius: 50%; background: #006193; color: #fff; }
+  .live-chat-verified { color: #006193; font-size: 16px; }
+  .live-chat-online-dot { display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: #10b981; box-shadow: 0 0 0 3px rgba(16,185,129,.12); }
+  .live-chat-persona { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 10px; border-bottom: 1px solid #dbeafa; background: #f2f8fc; padding: 9px 16px; color: #004b73; }
+  .live-chat-persona > .material-symbols-outlined { font-size: 20px; }
+  .live-chat-persona div { display: flex; min-width: 0; flex-direction: column; }
+  .live-chat-persona div span { font-size: 10px; text-transform: uppercase; }
+  .live-chat-persona div strong { overflow: hidden; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+  .live-chat-active { display: inline-flex; align-items: center; gap: 5px; border: 1px solid #a7e3c9; border-radius: 999px; background: #fff; padding: 3px 7px; color: #087a55; font-size: 10px; font-weight: 700; }
+  .live-chat-active span { width: 6px; height: 6px; border-radius: 50%; background: #10b981; animation: live-chat-pulse 1.8s ease-in-out infinite; }
+  .live-chat-feed { height: 390px; overflow: hidden auto; padding: 14px 13px 20px; background-color: #f7f8f9; background-image: radial-gradient(#dce6ed 0.7px, transparent 0.7px); background-size: 15px 15px; scrollbar-width: none; scroll-behavior: smooth; }
+  .live-chat-feed::-webkit-scrollbar { display: none; }
+  .live-chat-date { width: max-content; margin: 0 auto 13px; border-radius: 999px; background: rgba(63,72,80,.72); padding: 3px 9px; color: #fff; font-size: 10px; }
+  .live-chat-message, .live-chat-typing { display: flex; align-items: flex-start; gap: 8px; margin-top: 12px; transition: opacity .25s ease-out, transform .25s ease-out; }
+  .live-chat-message.is-entering, .live-chat-typing.is-entering { opacity: 0; transform: translateY(12px); }
+  .live-chat-avatar { display: flex; width: 30px; height: 30px; flex: 0 0 30px; align-items: center; justify-content: center; border-radius: 50%; color: #fff; font-size: 9px; font-weight: 700; }
+  .live-chat-avatar.is-blue { background: #3983b5; }
+  .live-chat-avatar.is-amber { background: #b87922; }
+  .live-chat-avatar.is-violet { background: #7557a6; }
+  .live-chat-avatar.is-green { background: #278169; }
+  .live-chat-avatar.is-ai { background: #006193; box-shadow: 0 0 0 3px #cce5ff; }
+  .live-chat-message-content { min-width: 0; max-width: calc(100% - 38px); }
+  .live-chat-message-meta { display: flex; align-items: baseline; gap: 6px; margin: 0 5px 3px; }
+  .live-chat-message-meta strong { color: #1a1c1c; font-size: 11px; }
+  .live-chat-message-meta span { overflow: hidden; color: #6f7881; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+  .live-chat-message-meta time { margin-left: auto; color: #8a939b; font-size: 9px; }
+  .live-chat-bubble { position: relative; width: fit-content; max-width: 100%; border: 1px solid #e1e4e8; border-radius: 3px 7px 7px 7px; background: #fff; padding: 8px 10px; box-shadow: 0 3px 9px rgba(26,28,28,.05); }
+  .live-chat-bubble p { color: #3f4850; font-size: 11px; line-height: 1.55; }
+  .live-chat-message.is-ai { padding-left: 16px; }
+  .live-chat-message.is-ai .live-chat-message-content { max-width: calc(100% - 54px); }
+  .live-chat-message.is-ai .live-chat-bubble { border-color: #92ccff; background: #eaf5ff; }
+  .live-chat-message.is-ai .live-chat-message-meta strong { color: #006193; }
+  .live-chat-message.is-ai .live-chat-message-meta span { border-radius: 2px; background: #006193; padding: 1px 4px; color: #fff; font-weight: 700; }
+  .live-chat-reply { display: block; margin-bottom: 5px; border-left: 2px solid #006193; padding-left: 6px; color: #006193; font-size: 9px; font-weight: 700; }
+  .live-chat-intent { display: inline-flex; align-items: center; gap: 3px; margin-top: 7px; border-radius: 2px; background: rgba(0,97,147,.1); padding: 3px 6px; color: #004b73; font-size: 9px; font-weight: 700; }
+  .live-chat-intent .material-symbols-outlined { font-size: 12px; }
+  .live-chat-typing-bubble { display: flex; align-items: center; gap: 8px; border: 1px solid #92ccff; border-radius: 3px 7px 7px 7px; background: #eaf5ff; padding: 8px 10px; color: #006193; font-size: 9px; font-weight: 700; }
+  .live-chat-dots { display: flex; gap: 3px; }
+  .live-chat-dots i { display: block; width: 4px; height: 4px; border-radius: 50%; background: #006193; animation: live-chat-dot 1s ease-in-out infinite; }
+  .live-chat-dots i:nth-child(2) { animation-delay: .14s; }
+  .live-chat-dots i:nth-child(3) { animation-delay: .28s; }
+  .live-chat-status { display: flex; min-height: 42px; align-items: center; justify-content: space-between; gap: 10px; border-top: 1px solid #e1e4e8; padding: 8px 13px; color: #586069; font-size: 9px; }
+  .live-chat-typing-state, .live-chat-metric { display: flex; align-items: center; min-width: 0; }
+  .live-chat-typing-state > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .live-chat-metric { flex: 0 0 auto; gap: 3px; }
+  .live-chat-metric .material-symbols-outlined { color: #006193; font-size: 14px; }
+  .live-chat-metric strong { color: #006193; font-variant-numeric: tabular-nums; }
+  @keyframes live-chat-dot { 0%, 60%, 100% { opacity: .3; transform: translateY(0); } 30% { opacity: 1; transform: translateY(-3px); } }
+  @keyframes live-chat-pulse { 0%, 100% { opacity: .65; } 50% { opacity: 1; box-shadow: 0 0 0 4px rgba(16,185,129,.15); } }
+  @media (min-width: 640px) {
+    .live-chat-shell { padding: 18px; }
+    .live-chat-feed { height: 430px; padding: 18px 16px 24px; }
+    .live-chat-header { padding: 16px 18px; }
+    .live-chat-bubble p { font-size: 12px; }
+    .live-chat-message-content { max-width: 88%; }
+    .live-chat-message.is-ai .live-chat-message-content { max-width: 84%; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .live-chat-feed { scroll-behavior: auto; }
+    .live-chat-active span, .live-chat-dots i { animation: none; }
+    .live-chat-message, .live-chat-typing { transition: none; }
+  }
+</style>

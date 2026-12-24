@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import random
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import aiosqlite
 
+from app import group_memberships as memberships
 from app.db import DB_PATH
 from app.db import BULK_JOIN_NON_RETRYABLE_TARGET_ERROR_CODES
 from app.db import TELEGRAM_CLIENTS
@@ -16,9 +18,11 @@ from app.db import _ensure_account_runtime_ready
 from app.db import _record_account_joined_group
 from app.db import claim_next_bulk_join_target
 from app.db import fetch_bulk_join_groups_config
+from app.db import fetch_license_quota
 from app.db import fetch_pending_bulk_join_account_ids
 from app.db import finalize_unmet_bulk_join_targets
 from app.db import restore_due_bulk_join_accounts
+from app.db import restore_relaxed_bulk_join_risk_blocks
 from app.db import update_bulk_join_account_state
 from app.db import update_bulk_join_attempt_result
 from app.group_verification_runtime import GroupVerificationRequest
@@ -217,9 +221,18 @@ async def _run_account(task_id: int, account_id: int, config: dict) -> dict:
             message = "账号客户端已断开，切换其它账号继续加群"
             await update_bulk_join_account_state(task_id, account_id, "error", success_delta=success, failed_delta=failed, skipped_delta=skipped, error_message=message)
             return {"ok": False, "message": message, "error_code": "CLIENT_DISCONNECTED"}
-        target = await claim_next_bulk_join_target(task_id, account_id)
+        daily_limit = int(config.get("_license_daily_attempt_limit") or 0)
+        target = (
+            await claim_next_bulk_join_target(task_id, account_id, daily_limit)
+            if daily_limit > 0
+            else await claim_next_bulk_join_target(task_id, account_id)
+        )
         if not target:
             break
+        if target.get("license_blocked"):
+            message = f"当前套餐每日最多尝试加群 {int(target.get('daily_limit') or 0)} 次，额度将在次日重置"
+            await update_bulk_join_account_state(task_id, account_id, "pending", success_delta=success, failed_delta=failed, skipped_delta=skipped, error_message=message)
+            return {"ok": False, "license_blocked": True, "message": message}
         target_id = int(target["id"])
         group_link = str(target.get("display_link") or target.get("group_link") or "")
         try:
@@ -264,10 +277,10 @@ async def _run_account(task_id: int, account_id: int, config: dict) -> dict:
             code = _target_error_code(exc)
             if code == "ALREADY_JOINED":
                 success += 1
-                message = "已在群内，计入覆盖数"
-                await update_bulk_join_attempt_result(task_id, target_id, account_id, "success", error_code=code, error_message=message)
                 await _record_account_joined_group(account_id, group_link, None)
-                await _log_event("info", "bulk_join_group_already_joined", f"批量加群已在群内：账号 {account_id} 已在 {group_link}，计入覆盖数", {"task_id": task_id, "account_id": account_id, "target_id": target_id, "group_link": group_link})
+                credited = await update_bulk_join_attempt_result(task_id, target_id, account_id, "success", error_code=code, error_message="已在群内，计入覆盖数")
+                message = "受限，不计入有效覆盖" if credited is False else "计入覆盖数"
+                await _log_event("info", "bulk_join_group_already_joined", f"批量加群已在群内：账号 {account_id} 已在 {group_link}，{message}", {"task_id": task_id, "account_id": account_id, "target_id": target_id, "group_link": group_link})
                 continue
             if code == "USER_CHANNELS_TOO_MUCH":
                 skipped += 1
@@ -298,39 +311,22 @@ async def _run_account(task_id: int, account_id: int, config: dict) -> dict:
 
 
 async def _record_preexisting_memberships(task_id: int) -> dict:
-    """Scan account_joined_groups and record pre-existing memberships as successful attempts."""
+    """Reconcile effective coverage without forgetting who actually joined."""
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
-        cursor = await db.execute(
-            """
-            SELECT t.id as target_id, t.tg_resource_id, t.tg_chat_id, t.group_link, t.display_link,
-                   s.account_id
-            FROM bulk_join_group_targets t
-            INNER JOIN bulk_join_group_account_states s ON s.task_id = t.task_id
-            LEFT JOIN account_joined_groups g ON g.account_id = s.account_id
-              AND g.status = 'active'
-              AND (
-                (t.tg_resource_id IS NOT NULL AND g.tg_resource_id = t.tg_resource_id)
-                OR (t.tg_chat_id != '' AND g.tg_chat_id = t.tg_chat_id)
-                OR (t.group_link != '' AND g.link = t.group_link)
-              )
-            WHERE t.task_id = ?
-              AND t.success_count < t.target_count
-              AND g.id IS NOT NULL
-              AND NOT EXISTS (
-                SELECT 1 FROM bulk_join_group_attempts a
-                WHERE a.task_id = t.task_id AND a.target_id = t.id AND a.account_id = s.account_id
-              )
-            """,
-            (task_id,),
-        )
+        await db.execute("BEGIN IMMEDIATE")
+        await db.execute(memberships.RECONCILE_COVERAGE + """
+            UPDATE bulk_join_group_targets AS t
+            SET success_count=c.effective_count, status=c.effective_status, updated_at=CURRENT_TIMESTAMP
+            FROM coverage c WHERE t.id=c.id AND t.success_count<>c.effective_count
+        """, (json.dumps([task_id]),))
+        cursor = await db.execute(memberships.PREEXISTING, (task_id,))
         pairs = await cursor.fetchall()
         await cursor.close()
         recorded = 0
         for pair in pairs:
             target_id = int(pair["target_id"])
             account_id = int(pair["account_id"])
-            group_link = str(pair["display_link"] or pair["group_link"] or "")
             insert_cursor = await db.execute(
                 """
                 INSERT OR IGNORE INTO bulk_join_group_attempts(task_id, target_id, account_id, status, error_code, error_message, started_at, completed_at)
@@ -378,9 +374,40 @@ async def run_bulk_join_groups_task(task_id: int) -> None:
         if not config:
             await _set_task_status(task_id, "error")
             return
+        quota = await fetch_license_quota()
+        concurrent_limit = int(quota.get("max_bulk_join_concurrent_accounts") or 0)
+        daily_limit = int(quota.get("max_daily_bulk_join_attempts") or 0)
+        config["_license_daily_attempt_limit"] = daily_limit
+        restored_risk_blocks = await restore_relaxed_bulk_join_risk_blocks(task_id)
+        if int(restored_risk_blocks.get("restored_accounts") or 0) > 0:
+            await _log_event(
+                "info",
+                "bulk_join_risk_blocks_restored",
+                f"批量加群任务 {task_id} 已按当前风控规则恢复可用账号",
+                {"task_id": task_id, **restored_risk_blocks},
+            )
         await _record_preexisting_memberships(task_id)
         max_concurrent = max(1, int(config.get("max_concurrent_accounts") or 5))
+        if concurrent_limit > 0:
+            max_concurrent = min(max_concurrent, concurrent_limit)
         while not await _is_task_stopped(task_id):
+            if daily_limit > 0:
+                async with aiosqlite.connect(DB_PATH) as db:
+                    cursor = await db.execute(
+                        "SELECT COUNT(*) FROM bulk_join_group_attempts WHERE date(created_at, 'localtime') = date('now', 'localtime')",
+                    )
+                    usage_row = await cursor.fetchone()
+                    await cursor.close()
+                used = int(usage_row[0] or 0) if usage_row else 0
+                if used >= daily_limit:
+                    await _log_event(
+                        "warning",
+                        "bulk_join_daily_license_limit_reached",
+                        f"批量加群已达到当前套餐每日 {daily_limit} 次尝试上限，任务已暂停",
+                        {"task_id": task_id, "used": used, "limit": daily_limit, "license_blocked": True},
+                    )
+                    await _set_task_status(task_id, "paused")
+                    return
             if not await _has_unfinished_targets(task_id):
                 if active_workers:
                     await asyncio.gather(*active_workers.keys(), return_exceptions=True)

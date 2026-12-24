@@ -1,0 +1,235 @@
+.wizard {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  min-height: 100dvh;
+  color: var(--ink);
+  background: var(--bg);
+  overflow-wrap: anywhere;
+}
+
+.wizard-width {
+  width: min(680px, calc(100% - 40px));
+  margin-inline: auto;
+}
+
+.wizard-top {
+  padding-top: env(safe-area-inset-top);
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.wizard-top .wizard-width,
+.wizard-field-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.wizard-top .wizard-width { min-height: 68px; }
+.wizard-top .icon-button { flex: none; font-size: 21px; }
+.wizard h1,
+.wizard h2 {
+  margin: 0;
+  font-size: 21px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+.wizard h1:focus { outline: none; }
+.wizard p { margin: 0; line-height: 1.6; }
+.wizard small { font-size: 13px; line-height: 1.5; }
+.wizard-body { flex: 1; padding-block: 26px 32px; }
+
+.wizard-steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 0 0 24px;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+}
+
+.wizard-steps li {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: 7px;
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.wizard-steps li + li::before {
+  position: absolute;
+  top: 14px;
+  right: calc(50% + 22px);
+  width: calc(100% - 44px);
+  height: 2px;
+  background: var(--line);
+  content: "";
+}
+
+.wizard-steps span {
+  display: grid;
+  place-items: center;
+  inline-size: 30px;
+  block-size: 30px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--surface);
+  font-weight: 600;
+}
+
+.wizard-steps .wizard-done span { color: var(--accent); border-color: currentColor; font-size: 18px; }
+.wizard-steps [aria-current] { color: var(--accent); font-weight: 650; }
+.wizard-steps [aria-current] span { color: var(--on-solid); border-color: var(--solid); background: var(--solid); }
+.wizard-steps li + .wizard-done::before,
+.wizard-steps li + [aria-current]::before { background: var(--accent); }
+
+.wizard-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 22px;
+  padding: 28px;
+  font-size: 15px;
+}
+.wizard-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.wizard-field label[for],
+.wizard-field legend { font-weight: 600; line-height: 1.5; }
+.wizard-field legend { padding: 0 0 8px; }
+.wizard-field .field {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  scroll-margin-block: 24px 140px;
+}
+.wizard-field textarea.field { line-height: 1.55; resize: vertical; }
+.wizard-field .field[aria-invalid="true"] { border-color: var(--danger); }
+
+.wizard-picker {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  min-height: 44px;
+  margin-block: -10px;
+  color: var(--accent);
+  font-size: 14px;
+  font-weight: 550;
+}
+.wizard-picker:hover { text-decoration: underline; }
+.wizard-picker:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.wizard-picker select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  font-size: 16px;
+  cursor: pointer;
+}
+
+.wizard-consent,
+.wizard-radio label {
+  display: flex;
+  gap: 10px;
+  min-height: 44px;
+  line-height: 1.55;
+  cursor: pointer;
+}
+.wizard-consent { align-items: flex-start; padding-block: 10px; margin-block: -10px; }
+.wizard-consent input,
+.wizard-radio input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--accent);
+  scroll-margin-block: 24px 140px;
+}
+.wizard-consent input { margin-top: 3px; }
+.wizard-consent:has([aria-invalid="true"]) { color: var(--danger); }
+.wizard-radio { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.wizard-radio label {
+  justify-content: center;
+  align-items: center;
+  padding: 12px 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.wizard-radio label:hover { border-color: var(--accent); }
+.wizard-radio label:has(:checked) { background: var(--tint); color: var(--accent); border-color: var(--accent); }
+
+.wizard-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 25%) minmax(0, 1fr);
+  gap: 16px;
+  margin: 0;
+  line-height: 1.6;
+}
+.wizard-summary dt { color: var(--muted); }
+.wizard-summary dd { margin: 0; }
+.wizard-summary summary { color: var(--accent); cursor: pointer; }
+.wizard-summary details div,
+.wizard-review-copy p {
+  margin-top: 6px;
+  white-space: pre-wrap;
+}
+.wizard-review-copy { padding-top: 18px; border-top: 1px solid var(--line); }
+.wizard-amount {
+  display: grid;
+  gap: 6px;
+  padding: 16px;
+  border-radius: 10px;
+  background: var(--tint);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.wizard-amount strong { color: var(--ink); font-size: 17px; font-variant-numeric: tabular-nums; }
+
+.wizard-footer {
+  position: sticky;
+  z-index: 1;
+  bottom: 0;
+  padding: 14px 0 calc(14px + env(safe-area-inset-bottom));
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+}
+.wizard-footer .error-text { margin-bottom: 8px; }
+.wizard-actions {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 12px;
+}
+.wizard-actions .button { min-height: 44px; justify-content: center; }
+.wizard-actions .primary { min-width: 128px; }
+
+@media (max-width: 600px) {
+  .wizard-width { width: calc(100% - 28px); }
+  .wizard-top .wizard-width { min-height: 56px; }
+  .wizard h1, .wizard h2 { font-size: 18px; }
+  .wizard-body { padding-block: 18px 22px; }
+  .wizard-steps { margin-bottom: 16px; }
+  .wizard-steps li { font-size: 13px; gap: 5px; }
+  .wizard-panel { padding: 18px 16px; gap: 18px; }
+  .wizard-field .field { font-size: 16px; }
+  .wizard-field-top { align-items: flex-start; }
+  .wizard-radio label { gap: 6px; font-size: 14px; }
+  .wizard-summary { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .wizard-summary dt:not(:first-child) { margin-top: 10px; }
+  .wizard-summary summary { padding-block: 10px; margin-block: -10px; }
+  .wizard-footer { padding-block: 10px calc(10px + env(safe-area-inset-bottom)); }
+  .wizard-actions { grid-template-columns: auto minmax(0, 1fr); gap: 8px 10px; }
+  .wizard-actions small { grid-column: 1 / -1; text-align: center; }
+}

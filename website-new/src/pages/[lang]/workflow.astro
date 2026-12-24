@@ -1,0 +1,45 @@
+---
+import BaseLayout from "@layouts/BaseLayout.astro";
+import { languages, getLangFromParams } from "@i18n/index";
+export function getStaticPaths() { return languages.map((lang) => ({ params: { lang } })); }
+const lang = getLangFromParams(Astro.params);
+const zh = lang === "zh";
+const steps = zh ? [
+  { no:"01", title:"准备资产", desc:"导入 Telegram 账号矩阵，配置多线路代理，建立知识库与业务人设。", image:"accounts.png", points:[["check_circle","账号矩阵合规化校验"],["shield","独立代理 IP 隔离（SOCKS5 / HTTP）"],["psychology","RAG 增强 AI 知识库配置"]] },
+  { no:"02", title:"发现线索", desc:"通过关键词监控、活跃用户采集，从海量群组中精准提取潜在客户。", image:"group-monitor.png", points:[["filter_alt","全域群组关键词实时监控"],["groups","活跃成员过滤与多维画像提取"],["speed","采集精度 98.5%"]] },
+  { no:"03", title:"触达互动", desc:"执行批量群发、AI 群组互动、批量加群与邀请任务，建立初步连接。", image:"group-message.png", points:[["smart_toy","AI 驱动的自然互动"],["schedule","频率、时段与节奏可配置"],["send","每天可完成 5,000+ 次触达"]] },
+  { no:"04", title:"承接转化", desc:"AI 自动续聊配合人工随时接管，基于知识库提供专业咨询。", image:"customers.png", points:[["forum","理解意图并自动回复"],["support_agent","高意向线索提醒人工接管"],["menu_book","客户上下文持续沉淀"]] },
+  { no:"05", title:"沉淀复盘", desc:"客户资产化管理，记录执行日志与转化来源，持续优化运营策略。", image:"console.png", points:[["analytics","ROI 与来源追踪"],["fact_check","完整行为审计"],["download","报表导出与策略迭代"]] }
+] : [
+  { no:"01", title:"Prepare assets", desc:"Import Telegram accounts, configure isolated proxy routes, and build knowledge bases and personas.", image:"accounts.png", points:[["check_circle","Account matrix validation"],["shield","Isolated SOCKS5 / HTTP routes"],["psychology","RAG-powered business knowledge"]] },
+  { no:"02", title:"Discover leads", desc:"Monitor keywords and collect active members to find qualified prospects across large group sets.", image:"group-monitor.png", points:[["filter_alt","Real-time keyword monitoring"],["groups","Activity filters and lead profiles"],["speed","98.5% collection accuracy"]] },
+  { no:"03", title:"Engage at scale", desc:"Run group messages, AI participation, bulk joins, and invitations with controlled pacing.", image:"group-message.png", points:[["smart_toy","AI-driven natural interactions"],["schedule","Configurable timing and pacing"],["send","5,000+ daily touchpoints"]] },
+  { no:"04", title:"Convert conversations", desc:"Let AI continue conversations from your knowledge base and hand high-intent leads to people.", image:"customers.png", points:[["forum","Intent-aware automated replies"],["support_agent","Human takeover alerts"],["menu_book","Persistent customer context"]] },
+  { no:"05", title:"Review and improve", desc:"Manage customer assets, audit every execution, and optimize strategy with source and ROI data.", image:"console.png", points:[["analytics","ROI and source tracking"],["fact_check","Complete behavior audit"],["download","Reports and strategy iteration"]] }
+];
+---
+<BaseLayout lang={lang} title={zh ? "全链路增长工作流" : "End-to-End Growth Workflow"} description={zh ? "从账号资产、线索监控到 AI 转化与数据复盘的 Telegram 自动化工作流。" : "A Telegram workflow from account assets and lead monitoring to AI conversion and analytics."} path="workflow">
+  <header class="border-b border-border-subtle bg-white px-5 pb-20 pt-32 text-center">
+    <span class="section-eyebrow"><span class="material-symbols-outlined text-lg">auto_graph</span>{zh ? "Telegram 增长自动化" : "Telegram growth automation"}</span>
+    <h1 class="mx-auto mt-5 max-w-4xl text-4xl font-bold leading-tight sm:text-5xl lg:text-6xl">{zh ? "全链路增长闭环：从资产管理到私域转化" : "A complete growth loop, from assets to customer conversion"}</h1>
+    <p class="mx-auto mt-6 max-w-3xl text-body-lg text-on-surface-variant">{zh ? "星核引擎提供工业级 Telegram 自动化工作流，帮助团队在海量群组中精准获客并实现 AI 智能转化。" : "StarCore Engine gives teams an industrial-grade Telegram workflow for precision lead generation and AI-assisted conversion."}</p>
+  </header>
+
+  <section class="mx-auto max-w-7xl px-5 py-16">
+    <div class="relative space-y-20 before:absolute before:bottom-8 before:left-5 before:top-8 before:hidden before:w-px before:bg-primary-fixed lg:before:left-1/2 lg:before:block">
+      {steps.map((step,index) => (
+        <article class:list={["relative grid gap-9 lg:grid-cols-2 lg:items-center lg:gap-20", index % 2 === 1 && "lg:[&_.step-copy]:order-2"]}>
+          <div class="step-copy">
+            <div class="mb-5 flex items-center gap-4"><span class="flex h-11 w-11 items-center justify-center rounded bg-primary font-mono-data font-bold text-white">{step.no}</span><span class="h-px w-12 bg-outline-variant"></span><span class="font-mono-data text-text-muted">WORKFLOW NODE</span></div>
+            <h2 class="text-3xl font-bold sm:text-4xl">{step.title}</h2>
+            <p class="mt-4 max-w-xl text-body-lg text-on-surface-variant">{step.desc}</p>
+            <div class="mt-7 space-y-3">{step.points.map(([icon,label]) => <div class="flex min-h-11 items-center gap-3 border-b border-border-subtle pb-3"><span class="material-symbols-outlined text-primary">{icon}</span><span>{label}</span></div>)}</div>
+          </div>
+          <div class="rounded-lg border border-border-subtle bg-surface-container-low p-4 sm:p-6"><div class="product-frame"><img class="aspect-[16/10] w-full object-cover object-top" src={`/assets/screenshots/${step.image}`} alt={step.title} loading={index === 0 ? "eager" : "lazy"} width="1600" height="1000" /></div><div class="mt-3 flex items-center justify-between font-mono-data text-[11px] text-text-muted"><span>STARCORE / {step.no}</span><span class="flex items-center gap-1 text-success-green"><span class="h-2 w-2 rounded-full bg-success-green"></span>{zh ? "节点就绪" : "Ready"}</span></div></div>
+        </article>
+      ))}
+    </div>
+  </section>
+
+  <section class="px-5 pb-20"><div class="mx-auto max-w-7xl rounded-lg bg-primary px-6 py-14 text-white sm:px-12"><div class="grid gap-8 lg:grid-cols-[1fr_auto] lg:items-center"><div><span class="font-mono-data text-white/65">05 / DEPLOY</span><h2 class="mt-3 text-3xl font-bold sm:text-4xl">{zh ? "准备好让增长引擎开始运行了吗？" : "Ready to put your growth engine to work?"}</h2><p class="mt-4 max-w-3xl text-white/80">{zh ? "立即下载星核引擎，体验真正自动化、可追踪的 Telegram 获客工作流。" : "Download StarCore Engine and experience a truly automated, traceable Telegram growth workflow."}</p></div><a class="site-download-link min-h-12 rounded bg-white px-7 font-bold text-primary hover:bg-primary-fixed" href="/download">{zh ? "立即免费下载" : "Download free"}</a></div></div></section>
+</BaseLayout>

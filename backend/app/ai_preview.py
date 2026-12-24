@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 from typing import Any
 from urllib import error
 from urllib import request
@@ -104,7 +105,14 @@ def _friendly_http_error(exc: error.HTTPError, provider_label: str) -> RuntimeEr
     return RuntimeError(message)
 
 
-def _post_json(url: str, headers: dict[str, str], payload: dict[str, Any], *, provider_label: str) -> dict[str, Any]:
+def _post_json(
+    url: str,
+    headers: dict[str, str],
+    payload: dict[str, Any],
+    *,
+    provider_label: str,
+    timeout_seconds: int = 60,
+) -> dict[str, Any]:
     req = request.Request(
         url,
         data=json.dumps(payload, ensure_ascii=True).encode("utf-8"),
@@ -112,16 +120,20 @@ def _post_json(url: str, headers: dict[str, str], payload: dict[str, Any], *, pr
         method="POST",
     )
     try:
-        with request.urlopen(req, timeout=30) as response:
+        with request.urlopen(req, timeout=max(5, min(int(timeout_seconds), 120))) as response:
             return json.loads(response.read().decode("utf-8"))
     except error.HTTPError as exc:
         raise _friendly_http_error(exc, provider_label) from exc
     except error.URLError as exc:
         reason = getattr(exc, "reason", exc)
+        if isinstance(reason, TimeoutError):
+            raise RuntimeError(f"{provider_label} 响应超时（{timeout_seconds} 秒），请重试或更换模型") from exc
         raise RuntimeError(f"{provider_label} 网络请求失败：{reason}") from exc
+    except TimeoutError as exc:
+        raise RuntimeError(f"{provider_label} 响应超时（{timeout_seconds} 秒），请重试或更换模型") from exc
 
 
-async def _remote_ai_text(prompt: str, *, scenario: str = "general", max_tokens: int = 500) -> str:
+async def _remote_ai_text(prompt: str, *, scenario: str = "general", max_tokens: int = 500, timeout_seconds: int = 60) -> str:
     identity = await fetch_license_identity()
     license_key = str(identity.get("license_key") or "").strip()
     device_id = str(identity.get("device_id") or "").strip()
@@ -134,7 +146,7 @@ async def _remote_ai_text(prompt: str, *, scenario: str = "general", max_tokens:
             "messages": [{"role": "user", "content": prompt}],
             "max_tokens": max_tokens,
         },
-        timeout=45,
+        timeout=max(5, min(int(timeout_seconds), 120)),
     )
     if data.get("license_blocked"):
         raise AiQuotaError(str(data.get("message") or "AI 请求额度已用完"), data.get("ai_usage") if isinstance(data.get("ai_usage"), dict) else None)
@@ -189,39 +201,78 @@ async def _remote_ai_vision(
     return str(text or "").strip()
 
 
-async def generate_ai_text(prompt: str, *, scenario: str = "general", max_tokens: int = 500) -> str:
+async def generate_ai_text(prompt: str, *, scenario: str = "general", max_tokens: int = 500, timeout_seconds: int | None = None) -> str:
+    from app.prompt_templates import render_prompt_for_scenario
+    prompt = await render_prompt_for_scenario(scenario, prompt)
     settings = await fetch_settings()
     ai_mode = str(settings.get("ai_mode") or "builtin").strip().lower()
     if ai_mode != "custom" and not LOCAL_AI_ENV_ENABLED:
-        return await _remote_ai_text(prompt, scenario=scenario, max_tokens=max_tokens)
+        return await _remote_ai_text(prompt, scenario=scenario, max_tokens=max_tokens, timeout_seconds=timeout_seconds or 60)
     provider_name = (settings.get("ai_provider") or "openai").strip().lower()
     api_key = str(settings.get("ai_api_key") or "").strip()
     model = (settings.get("ai_model_name") or DEFAULT_MODELS.get(provider_name) or DEFAULT_MODELS["openai"]).strip()
     base_url = (settings.get("ai_base_url") or DEFAULT_BASE_URLS.get(provider_name) or DEFAULT_BASE_URLS["openai"]).strip()
     if not api_key:
         raise RuntimeError("AI API Key 未配置")
+    custom_timeout = timeout_seconds or 60
     if provider_name == "gemini":
-        return await _gemini_preview(api_key=api_key, model=model, prompt=prompt)
-    return await _openai_preview(api_key=api_key, base_url=base_url, model=model, prompt=prompt)
+        return await _gemini_preview(api_key=api_key, model=model, prompt=prompt, timeout_seconds=custom_timeout)
+    return await _openai_preview(api_key=api_key, base_url=base_url, model=model, prompt=prompt, max_tokens=max_tokens, timeout_seconds=custom_timeout)
 
 
-async def _openai_preview(*, api_key: str, base_url: str, model: str, prompt: str) -> str:
+def _openai_chat_payload(*, model: str, prompt: str, max_tokens: int, minimal_request: bool) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+    }
+    if not minimal_request:
+        payload.update({"temperature": 0.9, "max_tokens": max_tokens})
+    return payload
+
+
+def _can_retry_without_optional_parameters(exc: RuntimeError) -> bool:
+    return re.search(r"(?:HTTP\s+|error code:\s*)5\d\d\b", str(exc), flags=re.IGNORECASE) is not None
+
+
+async def _openai_preview(
+    *,
+    api_key: str,
+    base_url: str,
+    model: str,
+    prompt: str,
+    max_tokens: int = 500,
+    minimal_request: bool = False,
+    timeout_seconds: int = 60,
+) -> str:
     provider_label = _provider_label_from_base_url(base_url)
-    data = await asyncio.to_thread(
-        _post_json,
-        f"{base_url.rstrip('/')}/chat/completions",
-        {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        },
-        {
-            "model": model,
-            "messages": [{"role": "user", "content": prompt}],
-            "temperature": 0.9,
-            "max_tokens": 500,
-        },
-        provider_label=provider_label,
+    endpoint = f"{base_url.rstrip('/')}/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    payload = _openai_chat_payload(
+        model=model,
+        prompt=prompt,
+        max_tokens=max_tokens,
+        minimal_request=minimal_request,
     )
+    minimal_payload = _openai_chat_payload(model=model, prompt=prompt, max_tokens=max_tokens, minimal_request=True)
+    attempts = [payload, minimal_payload, minimal_payload]
+    for index, attempt_payload in enumerate(attempts):
+        try:
+            data = await asyncio.to_thread(
+                _post_json,
+                endpoint,
+                headers,
+                attempt_payload,
+                provider_label=provider_label,
+                timeout_seconds=timeout_seconds,
+            )
+            break
+        except RuntimeError as exc:
+            if index == len(attempts) - 1 or not _can_retry_without_optional_parameters(exc):
+                raise
+            await asyncio.sleep(0.35 * (index + 1))
     return (data.get("choices") or [{}])[0].get("message", {}).get("content", "").strip()
 
 
@@ -253,7 +304,7 @@ async def _openai_vision(*, api_key: str, base_url: str, model: str, prompt: str
     return (data.get("choices") or [{}])[0].get("message", {}).get("content", "").strip()
 
 
-async def _gemini_preview(*, api_key: str, model: str, prompt: str) -> str:
+async def _gemini_preview(*, api_key: str, model: str, prompt: str, timeout_seconds: int = 60) -> str:
     data = await asyncio.to_thread(
         _post_json,
         f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}",
@@ -266,6 +317,7 @@ async def _gemini_preview(*, api_key: str, model: str, prompt: str) -> str:
             },
         },
         provider_label="Gemini",
+        timeout_seconds=timeout_seconds,
     )
     candidates = data.get("candidates") or []
     if not candidates:
@@ -348,15 +400,12 @@ async def suggest_group_tags(
     assigned_ids = {int(tag_id) for tag_id in current_tag_ids if isinstance(tag_id, int) and tag_id > 0}
     clean_messages = [" ".join(str(message or "").split())[:500] for message in messages[:30]]
     clean_messages = [message for message in clean_messages if message]
-    prompt = (
-        "You classify Telegram groups with concise resource tags. Infer tags from both the group name "
-        "and recent chat messages. Prefer an existing vocabulary name when it fits, but you may propose "
-        "a useful new name. Return ONLY one JSON object in the exact form {\"tags\":[\"name\"]}. "
-        "Return zero to three unique, non-empty tag names, with no reasons or Markdown.\n"
-        f"Group name: {str(group_name or '').strip()[:200]}\n"
-        f"Existing vocabulary: {json.dumps([tag['name'] for tag in normalized_vocabulary if not tag['is_system']], ensure_ascii=False)}\n"
-        f"Recent messages: {json.dumps(clean_messages, ensure_ascii=False)}"
-    )
+    prompt = "\n".join([
+        f"Group name: {str(group_name or '').strip()[:200]}",
+        f"Existing vocabulary: {json.dumps([tag['name'] for tag in normalized_vocabulary if not tag['is_system']], ensure_ascii=False)}",
+        f"Already assigned tag IDs: {json.dumps(sorted(assigned_ids), ensure_ascii=True)}",
+        f"Recent messages: {json.dumps(clean_messages, ensure_ascii=False)}",
+    ])
     response = await generate_ai_text(prompt, scenario="group_tag_suggestions", max_tokens=220)
     parsed = _parse_ai_json_object(response)
     raw_tags = parsed.get("tags")
@@ -396,13 +445,9 @@ async def solve_verification_captcha(*, image_data_url: str, candidate_buttons: 
         return {"ok": False, "reason": "missing_image_or_candidates"}
     settings = await fetch_settings()
     ai_mode = str(settings.get("ai_mode") or "builtin").strip().lower()
-    prompt = (
-        "You are solving a Telegram group verification captcha. "
-        "Read the image and choose exactly one candidate button that matches the captcha text. "
-        "Return ONLY JSON with keys: selected_text, confidence, reason. "
-        "confidence must be a number from 0 to 1. If unsure, selected_text must be empty and confidence below 0.5.\n"
-        f"Candidate buttons: {json.dumps(candidates, ensure_ascii=False)}"
-    )
+    prompt = f"Candidate buttons: {json.dumps(candidates, ensure_ascii=False)}"
+    from app.prompt_templates import render_prompt_for_scenario
+    prompt = await render_prompt_for_scenario("verification_captcha_vision", prompt)
     try:
         if ai_mode != "custom" and not LOCAL_AI_ENV_ENABLED:
             text = await _remote_ai_vision(prompt=prompt, image_data_url=image_data_url, candidate_buttons=candidates)
@@ -480,24 +525,9 @@ async def analyze_group_profile(messages: list[str], group_name: str) -> dict:
             "summary": ""
         }
 
-    prompt = f"""你是 Telegram 群组分析专家。请分析以下群聊天记录，识别群的风格画像。
-
-群名称：{str(group_name or '').strip()[:200]}
-
+    prompt = f"""群名称：{str(group_name or '').strip()[:200]}
 最近聊天记录（共 {len(sample_messages)} 条）：
-{chr(10).join(f"{i+1}. {msg}" for i, msg in enumerate(sample_messages))}
-
-请以 JSON 格式输出分析结果，包含以下字段：
-{{
-  "style": "群风格类型（技术讨论/灰产广告/跨境电商/资源对接/闲聊社交/项目推广/投资理财/其他）",
-  "tone": "群聊语气（专业严肃/轻松活泼/商务正式/随意自然）",
-  "topics": ["主要话题1", "主要话题2", "主要话题3"],
-  "ad_tolerance": "广告容忍度（高/中/低）",
-  "activity_level": "活跃度（高/中/低）",
-  "summary": "50字以内的群画像总结"
-}}
-
-只输出 JSON，不要其他解释。"""
+{chr(10).join(f"{i+1}. {msg}" for i, msg in enumerate(sample_messages))}"""
 
     response = await generate_ai_text(prompt, scenario="group_profile_analysis", max_tokens=500)
     profile = _parse_ai_json_object(response)
@@ -558,45 +588,7 @@ def _normalize_group_ai_category(value: object) -> str:
 
 def _build_batch_group_classification_prompt(groups: list[dict]) -> str:
     groups_json = json.dumps(groups, ensure_ascii=False, indent=2)
-    return f"""你是 Telegram 群组分类专家，擅长识别灰产黑话。请对以下群组进行批量分类。
-
-待分类群组 JSON：
-{groups_json}
-
-分类只能从以下 9 个名称中选择，不要自创新分类：
-1. 正常群组 - 技术讨论、兴趣爱好、社区交流、学习分享等
-2. 色情 - 涉及色情服务、成人内容
-3. 博彩 - 赌博、彩票、竞猜、网络赌场
-4. 诈骗 - 投资诈骗、杀猪盘、虚假理财、带单、币圈收割
-5. 灰产工具 - 接码、号商、代理IP、刷量、料子、社工库等工具/服务
-6. 资源交易 - 账号交易、数据买卖、引流推广、群发服务等
-7. 跨境电商 - COD、Shopify、独立站、电商相关合法业务
-8. 虚拟货币 - USDT、OTC、加密货币交易相关
-9. 可疑 - 黑话隐晦或信息不足，无法明确判断
-
-常见黑话参考：
-- 色情：修车/汽修/保养、外围/商务模特/模特/嫩模、约炮/约妹、楼凤、JN、FL/福利、SPA/养生/按摩/丝足/上门、喝茶/品茶、老司机/车友会（结合上下文）
-- 博彩：BC/菠菜、棋牌/德州/斗地主/捕鱼、竞猜、体育/足球/篮球投注、U购、真人荷官/AG、上分/下分/跑分、包赔/稳赚/回本
-- 诈骗：杀猪盘/养猪/收米、带单/喊单/老师/分析师、倍投/追损/回本计划、内幕消息/稳赚/躺赚/日入、拉盘/砸盘/收割、合约带单/量化机器人
-- 灰产工具：接码/验证码/实卡、号商/TG号、代理IP/住宅IP/SOCKS5、刷量/刷粉/刷阅读、料子/社工库/数据库、撞库/扫号/爆破
-- 资源交易：推广/引流/拉人/涨粉、群发/轰炸/私信、数据/精准客户/意向客户、出/收/贩/卖粉丝
-- 跨境电商：COD、货到付款、Shopify、独立站、站群、FB广告、谷歌广告、选品、物流、代发、dropshipping
-- 虚拟货币：USDT/BTC/ETH、OTC、场外交易、承兑商、U商、换U、买U、链上交易、钱包；出现黑U/冻卡时可判为可疑或诈骗
-
-判断规则：
-1. 结合 title 和 description 综合判断。
-2. 优先识别黑话，但不要把真实汽车维修群误判为色情；需要看上下文。
-3. 相同类型必须使用同一个一级分类。
-4. 不确定时选择“可疑”。
-5. 必须为每个输入 id 返回一条结果。
-
-严格只输出 JSON 数组，格式如下：
-[
-  {{"id": 1, "category": "色情", "reason": "群名包含修车黑话"}},
-  {{"id": 2, "category": "博彩", "reason": "BC菠菜博彩黑话"}}
-]
-
-要求：category 必须是上述 9 个分类之一；reason 控制在 30 个中文字符以内；不要输出解释、Markdown 或代码块。"""
+    return f"待分类群组 JSON：\n{groups_json}"
 
 
 async def classify_groups_by_name_batch(groups: list[dict]) -> list[dict]:
@@ -659,28 +651,18 @@ async def generate_first_reply_preview(*, keywords: list[str], prompt: str, coun
     if output_language == "English":
         keywords_text = ", ".join(keywords) if keywords else "not provided"
         user_prompt = (
-            f"Generate {count} Telegram direct-message opening line candidates from the information below.\n"
+            "Output language: English\n"
+            f"Candidate count: {count}\n"
             f"Keywords: {keywords_text}\n"
-            f"User's opening-line prompt/requirements:\n{prompt or 'not provided'}\n\n"
-            "Requirements:\n"
-            "1. Output in English only.\n"
-            "2. Each line should be natural, short, and sound like a real person starting a DM.\n"
-            "3. Do not include explanations outside the candidate lines.\n"
-            "4. Do not promise anything that cannot be verified.\n"
-            f"5. One candidate per line, up to {count} lines."
+            f"Administrator's opener requirements:\n{prompt or 'not provided'}"
         )
     else:
         keywords_text = "、".join(keywords) if keywords else "未填写"
         user_prompt = (
-            f"请根据下面的信息生成 {count} 条可用于 Telegram 私聊开场的首句候选。\n"
+            "输出语言：中文\n"
+            f"候选数量：{count}\n"
             f"关键词：{keywords_text}\n"
-            f"用户填写的首句提示词/要求：\n{prompt or '未填写'}\n\n"
-            "要求：\n"
-            "1. 输出中文。\n"
-            "2. 每条都要自然、简短、像真人主动私聊。\n"
-            "3. 不要输出编号之外的解释。\n"
-            "4. 不要承诺无法确认的信息。\n"
-            f"5. 一行一条，最多 {count} 条。"
+            f"管理员填写的首句要求：\n{prompt or '未填写'}"
         )
 
     text = await generate_ai_text(user_prompt, scenario="first_reply_preview", max_tokens=500)
@@ -713,99 +695,61 @@ async def test_ai_settings(settings: dict[str, Any]) -> dict[str, Any]:
         if provider_name == "gemini":
             text = await _gemini_preview(api_key=api_key, model=model, prompt=prompt)
         else:
-            text = await _openai_preview(api_key=api_key, base_url=base_url, model=model, prompt=prompt)
+            text = await _openai_preview(
+                api_key=api_key,
+                base_url=base_url,
+                model=model,
+                prompt=prompt,
+                max_tokens=32,
+                minimal_request=True,
+            )
         return {"ok": True, "message": "AI 配置测试成功", "provider": provider_name, "model": model, "base_url": base_url, "sample": text[:120]}
     except Exception as exc:
-        return {"ok": False, "message": str(exc).strip() or "AI 配置测试失败", "provider": provider_name, "model": model, "base_url": base_url}
+        message = str(exc).strip() or "AI 配置测试失败"
+        if isinstance(exc, RuntimeError) and _can_retry_without_optional_parameters(exc):
+            message = f"AI 中转站暂时不可用（已自动重试），这不表示 API Key 或模型配置错误：{message}"
+        return {"ok": False, "message": message, "provider": provider_name, "model": model, "base_url": base_url}
 
 
 def _group_message_prompt(*, user_prompt: str, task_name: str, group_name: str, group_link: str, account_name: str, count: int = 1, group_profile: dict | None = None, language: str = "zh-CN") -> str:
     today = __import__("datetime").datetime.now().strftime("%Y-%m-%d")
     now_time = __import__("datetime").datetime.now().strftime("%H:%M")
     output_language = _preview_language_name(language)
-    if output_language == "English":
-        line_rule = "Output only one final message that can be sent to the group. Do not explain or number it." if count <= 1 else f"Output {count} candidates, one per line. Do not explain."
-    else:
-        line_rule = "只输出一条最终可发送到群里的消息，不要解释，不要编号。" if count <= 1 else f"输出 {count} 条候选，每行一条，不要解释。"
-
-    # 构建群画像描述
-    profile_lines = []
+    profile: dict[str, Any] = {}
     if group_profile and group_profile.get("style"):
-        profile_lines.append("群画像分析：")
-        if group_profile.get("style"):
-            profile_lines.append(f"- 群风格：{group_profile.get('style')}")
-        if group_profile.get("tone"):
-            profile_lines.append(f"- 聊天语气：{group_profile.get('tone')}")
-        if group_profile.get("topics") and isinstance(group_profile.get("topics"), list):
-            topics_str = "、".join(group_profile.get("topics", [])[:5])
-            if topics_str:
-                profile_lines.append(f"- 主要话题：{topics_str}")
-        if group_profile.get("ad_tolerance"):
-            profile_lines.append(f"- 广告容忍度：{group_profile.get('ad_tolerance')}")
-        if group_profile.get("summary"):
-            profile_lines.append(f"- 群特征：{group_profile.get('summary')}")
+        profile = {
+            "style": str(group_profile.get("style") or ""),
+            "tone": str(group_profile.get("tone") or ""),
+            "topics": list(group_profile.get("topics") or [])[:5] if isinstance(group_profile.get("topics"), list) else [],
+            "ad_tolerance": str(group_profile.get("ad_tolerance") or ""),
+            "summary": str(group_profile.get("summary") or ""),
+        }
 
     if output_language == "English":
-        base_lines = [
-            "You are a Telegram group-operations copywriting assistant. Generate a natural, restrained group message that sounds like it was written by a real person.",
-            "Output language: English only.",
+        return "\n".join([
+            "Output language: English",
+            f"Candidate count: {max(1, count)}",
             f"Task name: {task_name or 'Untitled task'}",
             f"Target group name: {group_name or 'Unknown group'}",
             f"Target group link: {group_link or 'unknown'}",
             f"Sending account: {account_name or 'Unknown account'}",
             f"Date: {today}",
             f"Time: {now_time}",
-        ]
-    else:
-        base_lines = [
-            "你是 Telegram 群运营文案助手。请根据任务和目标群信息生成自然、克制、像真人发出的群消息。",
-            "输出语言：中文。",
-            f"任务名称：{task_name or '未命名任务'}",
-            f"目标群名称：{group_name or '未知群'}",
-            f"目标群链接：{group_link or '未知'}",
-            f"发送账号：{account_name or '未知账号'}",
-            f"日期：{today}",
-            f"时间：{now_time}",
-        ]
-
-    if profile_lines:
-        base_lines.extend(profile_lines)
-
-    if output_language == "English":
-        base_lines.extend([
-            "User requirements/prompt:",
-            user_prompt or "not provided",
-            "Requirements:",
-            "1. Output in English only.",
-            "2. The copy must be directly sendable to a Telegram group. Do not mention AI or limitations.",
-            "3. Do not invent unverifiable discounts, identities, group rules, or official endorsements.",
+            f"Group profile: {json.dumps(profile, ensure_ascii=False) if profile else 'not available'}",
+            f"Administrator requirements: {user_prompt or 'not provided'}",
         ])
-    else:
-        base_lines.extend([
-            "用户要求/提示词：",
-            user_prompt or "未填写",
-            "要求：",
-            "1. 输出中文。",
-            "2. 文案要能直接发送到 Telegram 群，不要出现\"作为AI\"\"我无法\"等说明。",
-            "3. 不要编造无法确认的优惠、身份、群规则或官方背书。",
-        ])
-
-    if output_language == "English":
-        base_lines.append("4. Avoid an obvious ad tone, excessive promises, and repeated punctuation.")
-        base_lines.append("5. If the user's prompt contains variables such as {group_name}, {account_name}, {date}, or {time}, use the real context above.")
-        base_lines.append(f"6. {line_rule}")
-    elif profile_lines:
-        base_lines.append("3. **重点：根据群画像调整文案风格、语气和内容，确保与群氛围高度契合。**")
-        base_lines.append("4. 如果群广告容忍度低，要更加克制和自然；如果是灰产群，可以更直接。")
-        base_lines.append("5. 融入群的主要话题和讨论风格，让消息看起来像群内老成员发的。")
-        base_lines.append("6. 如果用户提示词中包含 {group_name}、{account_name}、{date}、{time} 等变量含义，请结合上面的真实上下文生成。")
-        base_lines.append(f"7. {line_rule}")
-    else:
-        base_lines.append("3. 避免明显广告腔，避免过度承诺，避免重复堆砌标点。")
-        base_lines.append("4. 如果用户提示词中包含 {group_name}、{account_name}、{date}、{time} 等变量含义，请结合上面的真实上下文生成。")
-        base_lines.append(f"5. {line_rule}")
-
-    return "\n".join(base_lines)
+    return "\n".join([
+        "输出语言：中文",
+        f"候选数量：{max(1, count)}",
+        f"任务名称：{task_name or '未命名任务'}",
+        f"目标群名称：{group_name or '未知群'}",
+        f"目标群链接：{group_link or '未知'}",
+        f"发送账号：{account_name or '未知账号'}",
+        f"日期：{today}",
+        f"时间：{now_time}",
+        f"群画像：{json.dumps(profile, ensure_ascii=False) if profile else '未提供'}",
+        f"管理员任务要求：{user_prompt or '未填写'}",
+    ])
 
 
 async def generate_group_message_text(*, prompt: str, task_name: str = "", group_name: str = "", group_link: str = "", account_name: str = "", group_profile: dict | None = None, language: str = "zh-CN") -> str:

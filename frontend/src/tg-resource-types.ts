@@ -1,5 +1,18 @@
 export type TgResourceKind = "" | "group" | "supergroup" | "gigagroup" | "channel" | "other";
 
+export type TgResourcePolicy = {
+  id: number;
+  resource_id: number;
+  account_id?: number | null;
+  rule_key: string;
+  origin?: "auto" | "manual";
+  action: string;
+  params?: Record<string, unknown>;
+  note?: string;
+  expires_at?: string | null;
+  enabled?: boolean;
+};
+
 export type TgResource = {
   id: number;
   kind: TgResourceKind;
@@ -17,6 +30,7 @@ export type TgResource = {
   note?: string;
   availability: string;
   can_send_messages: boolean;
+  manual_policies?: TgResourcePolicy[];
   slow_mode_seconds: number;
   last_checked_at: string;
   channel_links_collected_at: string;

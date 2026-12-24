@@ -1,0 +1,66 @@
+---
+import BaseLayout from "@layouts/BaseLayout.astro";
+import { languages, getLangFromParams, localizedPath } from "@i18n/index";
+import { getSolution, solutionSlugs, solutions, type SolutionSlug } from "@i18n/solutions";
+
+export function getStaticPaths() {
+  return languages.flatMap((lang) => solutionSlugs.map((slug) => ({ params: { lang, slug } })));
+}
+
+const lang = getLangFromParams(Astro.params);
+const zh = lang === "zh";
+const slug = Astro.params.slug as SolutionSlug;
+const solution = solutions[slug];
+const copy = getSolution(slug, lang);
+const related = solutionSlugs.filter((item) => item !== slug).map((item) => ({ slug: item, copy: getSolution(item, lang) }));
+const pageUrl = new URL(`/${lang}/solutions/${slug}/`, Astro.site ?? Astro.url.origin).toString();
+const schema = [
+  {
+    "@type": "WebPage",
+    name: copy.seoTitle,
+    description: copy.description,
+    url: pageUrl,
+    inLanguage: lang === "zh" ? "zh-CN" : "en"
+  },
+  {
+    "@type": "BreadcrumbList",
+    itemListElement: [
+      { "@type": "ListItem", position: 1, name: zh ? "首页" : "Home", item: new URL(`/${lang}/`, Astro.site ?? Astro.url.origin).toString() },
+      { "@type": "ListItem", position: 2, name: zh ? "解决方案" : "Solutions", item: new URL(`/${lang}/solutions/`, Astro.site ?? Astro.url.origin).toString() },
+      { "@type": "ListItem", position: 3, name: copy.seoTitle, item: pageUrl }
+    ]
+  },
+  {
+    "@type": "FAQPage",
+    mainEntity: copy.faqs.map(([question, answer]) => ({ "@type": "Question", name: question, acceptedAnswer: { "@type": "Answer", text: answer } }))
+  }
+];
+---
+<BaseLayout lang={lang} title={copy.seoTitle} description={copy.description} keywords={copy.keywords} path={`solutions/${slug}`} schema={schema}>
+  <header class="border-b border-border-subtle bg-white px-5 pb-16 pt-28">
+    <div class="mx-auto max-w-7xl">
+      <nav class="mb-8 flex flex-wrap items-center gap-2 text-body-sm text-text-muted" aria-label={zh ? "面包屑" : "Breadcrumb"}><a class="hover:text-primary" href={localizedPath(lang)}>{zh ? "首页" : "Home"}</a><span>/</span><a class="hover:text-primary" href={localizedPath(lang,"solutions")}>{zh ? "解决方案" : "Solutions"}</a><span>/</span><span>{copy.seoTitle}</span></nav>
+      <div class="grid gap-12 lg:grid-cols-[1.05fr_.95fr] lg:items-center">
+        <div><span class="section-eyebrow">{copy.eyebrow}</span><h1 class="mt-5 text-4xl font-bold leading-tight sm:text-5xl">{copy.title}</h1><p class="mt-6 text-body-lg text-on-surface-variant">{copy.lead}</p><div class="mt-8 flex flex-wrap gap-3"><a class="site-download-link min-h-12 rounded bg-primary px-7 font-bold text-white hover:bg-primary-container" href="/download">{zh ? "免费下载" : "Download free"}</a><a class="inline-flex min-h-12 items-center rounded border border-outline-variant px-7 font-bold hover:border-primary" href={localizedPath(lang,"pricing")}>{zh ? "查看版本与价格" : "Plans and pricing"}</a></div></div>
+        <div class="product-frame"><img class="aspect-[16/10] w-full object-cover object-top" src={`/assets/screenshots/${solution.image}`} alt={copy.title} width="1600" height="1000" /></div>
+      </div>
+      <dl class="mt-12 grid gap-4 border-t border-border-subtle pt-8 sm:grid-cols-3">{copy.metrics.map(([value,label]) => <div><dt class="font-bold text-primary">{value}</dt><dd class="mt-1 text-body-sm text-text-muted">{label}</dd></div>)}</dl>
+    </div>
+  </header>
+
+  <section class="mx-auto max-w-5xl px-5 py-section-gap"><div class="space-y-5 text-body-lg leading-relaxed text-on-surface-variant">{copy.intro.map((paragraph) => <p>{paragraph}</p>)}</div></section>
+
+  <section class="bg-surface-container-low py-section-gap"><div class="mx-auto max-w-7xl px-5"><span class="section-eyebrow">01 · THE OPERATING GAP</span><h2 class="mt-3 max-w-3xl text-3xl font-bold">{zh ? "为什么常见做法很难稳定扩大" : "Why common approaches break at scale"}</h2><div class="mt-9 grid gap-5 md:grid-cols-3">{copy.challenges.map(([title,desc]) => <article class="control-panel p-6"><h3 class="text-xl font-bold">{title}</h3><p class="mt-3 text-body-sm text-on-surface-variant">{desc}</p></article>)}</div></div></section>
+
+  <section class="mx-auto max-w-7xl px-5 py-section-gap"><span class="section-eyebrow">02 · CAPABILITIES</span><h2 class="mt-3 text-3xl font-bold">{zh ? "星核引擎如何落地这套方案" : "How StarCore implements this workflow"}</h2><div class="mt-9 grid gap-x-10 gap-y-8 md:grid-cols-2">{copy.capabilities.map(([icon,title,desc]) => <article class="flex gap-4 border-b border-border-subtle pb-7"><div class="flex h-11 w-11 shrink-0 items-center justify-center rounded bg-primary-fixed text-primary"><span class="material-symbols-outlined">{icon}</span></div><div><h3 class="text-xl font-bold">{title}</h3><p class="mt-2 text-body-sm text-on-surface-variant">{desc}</p></div></article>)}</div></section>
+
+  <section class="bg-surface-container-low py-section-gap"><div class="mx-auto max-w-5xl px-5"><span class="section-eyebrow">03 · IMPLEMENTATION</span><h2 class="mt-3 text-3xl font-bold">{zh ? "四步建立可观察的运行流程" : "Four steps to an observable workflow"}</h2><ol class="mt-9 space-y-5">{copy.workflow.map(([title,desc],index) => <li class="grid gap-4 border-b border-border-subtle pb-5 sm:grid-cols-[64px_1fr]"><span class="font-mono-data text-2xl font-bold text-primary">{String(index+1).padStart(2,"0")}</span><div><h3 class="text-xl font-bold">{title}</h3><p class="mt-2 text-body-sm text-on-surface-variant">{desc}</p></div></li>)}</ol></div></section>
+
+  <section class="mx-auto grid max-w-7xl gap-12 px-5 py-section-gap lg:grid-cols-[.9fr_1.1fr]"><div><span class="section-eyebrow">04 · PRACTICAL GUIDANCE</span><h2 class="mt-3 text-3xl font-bold">{copy.guidanceTitle}</h2></div><ul class="space-y-4">{copy.guidance.map((item) => <li class="flex gap-3 border-b border-border-subtle pb-4"><span class="material-symbols-outlined text-success-green">check_circle</span><span class="text-on-surface-variant">{item}</span></li>)}</ul></section>
+
+  <section class="bg-surface-container-low py-section-gap"><div class="mx-auto max-w-4xl px-5"><h2 class="text-center text-3xl font-bold">{zh ? "常见问题" : "Frequently asked questions"}</h2><div class="mt-8 divide-y divide-border-subtle border-y border-border-subtle">{copy.faqs.map(([question,answer]) => <details class="faq-item py-5"><summary class="flex min-h-8 items-center justify-between gap-4 font-bold">{question}<span class="faq-icon material-symbols-outlined text-primary">expand_more</span></summary><p class="mt-3 max-w-3xl pr-8 text-body-sm leading-relaxed text-on-surface-variant">{answer}</p></details>)}</div></div></section>
+
+  <section class="mx-auto max-w-7xl px-5 py-section-gap"><h2 class="text-3xl font-bold">{zh ? "继续了解相关方案" : "Explore related solutions"}</h2><div class="mt-7 grid gap-5 md:grid-cols-2">{related.map((item) => <a class="control-panel block p-6 transition-colors hover:border-primary" href={localizedPath(lang,`solutions/${item.slug}`)}><span class="font-mono-data text-[11px] text-primary">{item.copy.eyebrow}</span><h3 class="mt-2 text-xl font-bold">{item.copy.seoTitle}</h3><p class="mt-3 text-body-sm text-on-surface-variant">{item.copy.description}</p></a>)}</div></section>
+
+  <section class="bg-on-surface px-5 py-20 text-center text-white"><h2 class="text-3xl font-bold">{zh ? "用少量真实资源验证方案" : "Validate the workflow with a small real-world set"}</h2><p class="mx-auto mt-4 max-w-2xl text-white/70">{zh ? "先确认账号、线路、目标群和任务节奏，再决定是否扩大规模。" : "Confirm account health, routes, target groups, and task pacing before scaling."}</p><a class="site-download-link mt-8 min-h-12 rounded bg-primary px-8 font-bold text-white" href="/download">{zh ? "免费下载星核引擎" : "Download StarCore Engine"}</a></section>
+</BaseLayout>

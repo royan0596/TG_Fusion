@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-2.md`
-- **Total Sessions**: 76
-- **Last Active**: 2026-07-09
+- **Total Sessions**: 91
+- **Last Active**: 2026-07-14
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-2.md` | ~538 | Active |
+| `journal-2.md` | ~1035 | Active |
 | `journal-1.md` | ~1998 | Archived |
 <!-- @@@/auto:active-documents -->
 
@@ -30,6 +30,21 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 91 | 2026-07-14 | Monitor task account picker search | `32518b5` | `main` |
+| 90 | 2026-07-14 | Monitor account identity single-line display | `5d11e57` | `main` |
+| 89 | 2026-07-13 | 调整新建任务菜单名称 | `fe84c8e` | `main` |
+| 88 | 2026-07-13 | 同步群聊抽屉标签到目标列表 | `882b925` | `main` |
+| 87 | 2026-07-13 | 移除旧批量群组信息菜单 | `279b40f` | `main` |
+| 86 | 2026-07-13 | 目标群列表展示群标签 | `fbb8c11` | `main` |
+| 85 | 2026-07-13 | 拆分群画像与广告文案生成 | `a0d6eea` | `main` |
+| 84 | 2026-07-12 | Add inline AI tag suggestions to group preview | `bd560f2` | `main` |
+| 83 | 2026-07-11 | Add Grok and AI connectivity test | `9602ad1` | `main` |
+| 82 | 2026-07-11 | Auto-save drawer resource tags | `45d23f9` | `main` |
+| 81 | 2026-07-10 | Refresh group metadata and compact drawer tags | `eb5b278` | `main` |
+| 80 | 2026-07-10 | Bulk group chat preview drawer | `6214b9a`, `5c8ec22`, `ba05867` | `main` |
+| 79 | 2026-07-10 | Best effort asset membership sync | `c0a1069` | `main` |
+| 78 | 2026-07-10 | Sync bulk group info resource availability | `22a08bf` | `main` |
+| 77 | 2026-07-09 | 修复批量群组信息任务卡片统计数据不一致 | `e53e154` | `main` |
 | 76 | 2026-07-09 | Improve asset group message task panel UX and fix progress display | `c8258ee` | `main` |
 | 75 | 2026-07-09 | Add proxy port display to account list and fix stale proxy dropdown | - | `main` |
 | 74 | 2026-07-09 | Fix browser verification button with API fallback | `bb6811b` | `main` |

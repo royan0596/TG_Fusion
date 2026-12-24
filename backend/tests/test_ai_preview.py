@@ -4,6 +4,152 @@ from app import ai_preview
 from app import api
 
 
+class OpenAiCompatibilityTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.original_post_json = ai_preview._post_json
+        self.original_openai_preview = ai_preview._openai_preview
+
+    async def asyncTearDown(self):
+        ai_preview._post_json = self.original_post_json
+        ai_preview._openai_preview = self.original_openai_preview
+
+    async def test_retries_5xx_without_optional_parameters(self):
+        payloads = []
+        timeouts = []
+
+        def fake_post_json(url, headers, payload, *, provider_label, timeout_seconds=30):
+            payloads.append(payload)
+            timeouts.append(timeout_seconds)
+            if len(payloads) == 1:
+                raise RuntimeError("AI 提供商 请求失败（HTTP 502）")
+            return {"choices": [{"message": {"content": "OK"}}]}
+
+        ai_preview._post_json = fake_post_json
+
+        text = await ai_preview._openai_preview(
+            api_key="test-key",
+            base_url="https://relay.example/v1",
+            model="grok-4.5",
+            prompt="Reply only OK.",
+            max_tokens=123,
+            timeout_seconds=60,
+        )
+
+        self.assertEqual(text, "OK")
+        self.assertEqual(payloads[0]["temperature"], 0.9)
+        self.assertEqual(payloads[0]["max_tokens"], 123)
+        self.assertEqual(set(payloads[1]), {"model", "messages"})
+        self.assertEqual(timeouts, [60, 60])
+
+    async def test_read_timeout_has_friendly_message(self):
+        original_urlopen = ai_preview.request.urlopen
+
+        def timeout_urlopen(_request, *, timeout):
+            self.assertEqual(timeout, 60)
+            raise TimeoutError("The read operation timed out")
+
+        ai_preview.request.urlopen = timeout_urlopen
+        try:
+            with self.assertRaisesRegex(RuntimeError, r"响应超时（60 秒）"):
+                ai_preview._post_json(
+                    "https://relay.example/v1/chat/completions",
+                    {},
+                    {"model": "grok-4.5"},
+                    provider_label="AI 中转站",
+                    timeout_seconds=60,
+                )
+        finally:
+            ai_preview.request.urlopen = original_urlopen
+
+    async def test_connection_test_uses_minimal_request(self):
+        captured = {}
+
+        async def fake_openai_preview(**kwargs):
+            captured.update(kwargs)
+            return "OK"
+
+        ai_preview._openai_preview = fake_openai_preview
+
+        result = await ai_preview.test_ai_settings({
+            "ai_mode": "custom",
+            "ai_provider": "custom",
+            "ai_api_key": "test-key",
+            "ai_model_name": "grok-4.5",
+            "ai_base_url": "https://relay.example/v1",
+        })
+
+        self.assertTrue(result["ok"])
+        self.assertTrue(captured["minimal_request"])
+        self.assertEqual(captured["max_tokens"], 32)
+
+    async def test_generate_ai_text_uses_60_seconds_by_default_for_custom_provider(self):
+        captured = {}
+
+        async def fake_fetch_settings():
+            return {
+                "ai_mode": "custom",
+                "ai_provider": "custom",
+                "ai_api_key": "test-key",
+                "ai_model_name": "grok-4.5",
+                "ai_base_url": "https://relay.example/v1",
+            }
+
+        async def fake_openai_preview(**kwargs):
+            captured.update(kwargs)
+            return "OK"
+
+        original_fetch_settings = ai_preview.fetch_settings
+        ai_preview.fetch_settings = fake_fetch_settings
+        ai_preview._openai_preview = fake_openai_preview
+        try:
+            self.assertEqual(await ai_preview.generate_ai_text("Reply only OK."), "OK")
+        finally:
+            ai_preview.fetch_settings = original_fetch_settings
+
+        self.assertEqual(captured["timeout_seconds"], 60)
+
+    async def test_minimal_request_retries_transient_5xx(self):
+        payloads = []
+
+        def fake_post_json(url, headers, payload, *, provider_label, timeout_seconds=30):
+            payloads.append(payload)
+            if len(payloads) < 3:
+                raise RuntimeError("AI 提供商 请求失败（HTTP 503）")
+            return {"choices": [{"message": {"content": "OK"}}]}
+
+        ai_preview._post_json = fake_post_json
+
+        text = await ai_preview._openai_preview(
+            api_key="test-key",
+            base_url="https://relay.example/v1",
+            model="grok-4.5",
+            prompt="Reply only OK.",
+            minimal_request=True,
+        )
+
+        self.assertEqual(text, "OK")
+        self.assertEqual(len(payloads), 3)
+        self.assertTrue(all(set(payload) == {"model", "messages"} for payload in payloads))
+
+    async def test_connection_test_identifies_exhausted_upstream_retries(self):
+        async def fake_openai_preview(**kwargs):
+            raise RuntimeError("AI 提供商 请求失败（HTTP 502）")
+
+        ai_preview._openai_preview = fake_openai_preview
+
+        result = await ai_preview.test_ai_settings({
+            "ai_mode": "custom",
+            "ai_provider": "custom",
+            "ai_api_key": "test-key",
+            "ai_model_name": "grok-4.5",
+            "ai_base_url": "https://relay.example/v1",
+        })
+
+        self.assertFalse(result["ok"])
+        self.assertIn("中转站暂时不可用", result["message"])
+        self.assertIn("不表示 API Key 或模型配置错误", result["message"])
+
+
 class AiPreviewCaptchaVisionTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.original_fetch_settings = ai_preview.fetch_settings

@@ -536,3 +536,500 @@ Completed two frontend fixes: (1) Added port display to account list proxy colum
 ### Next Steps
 
 - None - task complete
+
+
+## Session 77: 修复批量群组信息任务卡片统计数据不一致
+
+**Date**: 2026-07-09
+**Task**: 修复批量群组信息任务卡片统计数据不一致
+**Branch**: `main`
+
+### Summary
+
+统一任务卡片和详细界面的数据源，改为从 group_message_send_records 表统计，解决显示不一致问题
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `e53e154` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
+
+
+## Session 78: Sync bulk group info resource availability
+
+**Date**: 2026-07-10
+**Task**: Sync bulk group info resource availability
+**Branch**: `main`
+
+### Summary
+
+Implemented bulk group info execution feedback so group-level send errors update tg_resources availability, preserved account-level restriction boundaries, updated backend spec, verified with targeted pytest and py_compile, committed 22a08bf, and archived task 07-09-bulk-group-info-execution-status-feedback-to-group-data.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `22a08bf` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
+
+
+## Session 79: Best effort asset membership sync
+
+**Date**: 2026-07-10
+**Task**: Best effort asset membership sync
+**Branch**: `main`
+
+### Summary
+
+Implemented best-effort runtime marking of stale asset group membership as left for asset group message tasks, added backend tests, updated local account group asset spec, committed code, and archived the Trellis task.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `c0a1069` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
+
+
+## Session 80: Bulk group chat preview drawer
+
+**Date**: 2026-07-10
+**Task**: Bulk group chat preview drawer
+**Branch**: `main`
+
+### Summary
+
+Added a read-only group chat preview drawer for bulk group info targets, improved chat-style message rendering, and added best-effort real Telegram sender avatars with deterministic fallback.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `6214b9a` | (see git log) |
+| `5c8ec22` | (see git log) |
+| `ba05867` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
+
+
+## Session 81: Refresh group metadata and compact drawer tags
+
+**Date**: 2026-07-10
+**Task**: Refresh group metadata and compact drawer tags
+**Branch**: `main`
+
+### Summary
+
+Refreshed group metadata through the successful Telegram preview account, added atomic protected tag management and quick-create, compacted the drawer summary and live stage UI, and verified focused backend tests plus the frontend production build.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `eb5b278` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
+
+
+## Session 82: Auto-save drawer resource tags
+
+**Date**: 2026-07-11
+**Task**: Auto-save drawer resource tags
+**Branch**: `main`
+
+### Summary
+
+Changed drawer resource tag selection to persist immediately, added failure rollback and overlap guards, fixed Fluent tag control layout, and documented the grid shrink convention.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `45d23f9` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
+
+
+## Session 83: Add Grok and AI connectivity test
+
+**Date**: 2026-07-11
+**Task**: Add Grok and AI connectivity test
+**Branch**: `main`
+
+### Summary
+
+Added Grok to the license Worker AI providers, implemented an authenticated non-persistent AI connectivity test, documented its contracts, and deployed Cloudflare Worker version dee46988-6565-4d4c-a2e0-8f29a2f0b18f.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `9602ad1` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
+
+
+## Session 84: Add inline AI tag suggestions to group preview
+
+**Date**: 2026-07-12
+**Task**: Add inline AI tag suggestions to group preview
+**Branch**: `main`
+
+### Summary
+
+Added AI tag suggestions based on group names and recent chat content, reused configured built-in/custom AI dispatch, required inline selectable confirmation, and applied existing/new tags atomically without replacing current tags. Added backend tests, responsive accessible drawer UI, and executable code-spec contracts.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `bd560f2` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
+
+
+## Session 85: 拆分群画像与广告文案生成
+
+**Date**: 2026-07-13
+**Task**: 拆分群画像与广告文案生成
+**Branch**: `main`
+
+### Summary
+
+移除内容设置中的重复 AI 预览，并将群聊抽屉的画像分析与广告文案生成拆成两个显式步骤；补充两阶段 API、边界校验、测试与规范。
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `a0d6eea` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
+
+
+## Session 86: 目标群列表展示群标签
+
+**Date**: 2026-07-13
+**Task**: 目标群列表展示群标签
+**Branch**: `main`
+
+### Summary
+
+用群标签列替换目标群列表的聊天 ID 和独立预览列，保留整行预览交互，并补充资源身份隔离、稳定标签排序和跨层测试规范。
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `fbb8c11` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
+
+
+## Session 87: 移除旧批量群组信息菜单
+
+**Date**: 2026-07-13
+**Task**: 移除旧批量群组信息菜单
+**Branch**: `main`
+
+### Summary
+
+从新建任务菜单移除旧版批量群组信息入口及专用 prop 透传，保留历史 group_message 任务的展示、编辑和运行兼容；通过 TypeScript 检查与前端生产构建。
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `279b40f` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
+
+
+## Session 88: 同步群聊抽屉标签到目标列表
+
+**Date**: 2026-07-13
+**Task**: 同步群聊抽屉标签到目标列表
+**Branch**: `main`
+
+### Summary
+
+群聊预览抽屉的多选保存、快速新建绑定和 AI 标签应用成功后，按 tg_resource_id 将服务端确认标签同步到批量群组信息目标列表及抽屉状态，并保留未保存草稿和旧响应隔离。
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `882b925` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
+
+
+## Session 89: 调整新建任务菜单名称
+
+**Date**: 2026-07-13
+**Task**: 调整新建任务菜单名称
+**Branch**: `main`
+
+### Summary
+
+将新建任务菜单中文名称统一为群组信息监控、采集用户、批量群组信息、批量邀请、批量加群、账号养号，保持英文翻译、菜单顺序和点击行为不变。
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `fe84c8e` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
+
+
+## Session 90: Monitor account identity single-line display
+
+**Date**: 2026-07-14
+**Task**: Monitor account identity single-line display
+**Branch**: `main`
+
+### Summary
+
+Made monitor task account phone and display name selectable on one line, suppressing duplicate phone-like display names.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `5d11e57` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
+
+
+## Session 91: Monitor task account picker search
+
+**Date**: 2026-07-14
+**Task**: Monitor task account picker search
+**Branch**: `main`
+
+### Summary
+
+Added combined account picker search across phone, display name, raw status, and localized status while preserving group filters and pagination.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `32518b5` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete

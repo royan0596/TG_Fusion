@@ -29,6 +29,9 @@ from urllib.parse import urlparse
 import html
 
 import aiosqlite
+from app import asset_group_lists as lists
+from app import group_memberships as memberships
+from app import account_risk
 import certifi
 from Crypto.Cipher import AES
 from datetime import datetime
@@ -148,6 +151,22 @@ CREATE TABLE IF NOT EXISTS accounts (
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS account_risk_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL,
+    task_id INTEGER NOT NULL,
+    record_id INTEGER NOT NULL UNIQUE,
+    code TEXT NOT NULL,
+    detected_at TEXT NOT NULL,
+    acknowledged_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_account_risk_active ON account_risk_events(account_id, id)
+    WHERE acknowledged_at IS NULL;
+CREATE TRIGGER IF NOT EXISTS account_risk_remove AFTER DELETE ON accounts
+BEGIN
+    DELETE FROM account_risk_events WHERE account_id=OLD.id;
+END;
 
 CREATE TABLE IF NOT EXISTS account_groups (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -299,6 +318,7 @@ CREATE TABLE IF NOT EXISTS tg_resources (
     quality_score INTEGER NOT NULL DEFAULT 0,
     availability TEXT NOT NULL DEFAULT 'unknown',
     can_send_messages INTEGER NOT NULL DEFAULT 0,
+    group_mute_confirmed INTEGER NOT NULL DEFAULT 0,
     slow_mode_seconds INTEGER NOT NULL DEFAULT 0,
     last_checked_at TEXT NOT NULL DEFAULT '',
     last_checked_by_account_id INTEGER,
@@ -314,6 +334,27 @@ CREATE TABLE IF NOT EXISTS tg_resources (
 CREATE INDEX IF NOT EXISTS idx_tg_resources_category_id ON tg_resources(category_id);
 CREATE INDEX IF NOT EXISTS idx_tg_resources_kind ON tg_resources(kind);
 CREATE INDEX IF NOT EXISTS idx_tg_resources_availability ON tg_resources(availability);
+
+CREATE TABLE IF NOT EXISTS tg_resource_manual_policies (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    resource_id INTEGER NOT NULL,
+    account_id INTEGER NOT NULL DEFAULT 0,
+    rule_key TEXT NOT NULL,
+    params_json TEXT NOT NULL DEFAULT '{}',
+    action TEXT NOT NULL DEFAULT 'warn',
+    note TEXT NOT NULL DEFAULT '',
+    source_record_id INTEGER,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    expires_at TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(resource_id, account_id, rule_key, params_json)
+);
+
+CREATE INDEX IF NOT EXISTS idx_tg_resource_manual_policies_resource
+    ON tg_resource_manual_policies(resource_id, enabled, expires_at);
+CREATE INDEX IF NOT EXISTS idx_tg_resource_manual_policies_rule
+    ON tg_resource_manual_policies(rule_key, enabled);
 
 CREATE TABLE IF NOT EXISTS tg_resource_tag_links (
     resource_id INTEGER NOT NULL,
@@ -358,6 +399,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     group_links TEXT NOT NULL DEFAULT '[]',
     account_ids TEXT NOT NULL DEFAULT '[]',
     hit_count INTEGER NOT NULL DEFAULT 0,
+    engagement_sent_total INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'draft',
     started_at TEXT,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -393,6 +435,35 @@ CREATE TABLE IF NOT EXISTS conversation_messages (
     verification_media TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS ai_prompt_templates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scenario_key TEXT NOT NULL,
+    language TEXT NOT NULL DEFAULT 'zh-CN',
+    name TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    draft_template TEXT NOT NULL DEFAULT '{{base_prompt}}',
+    published_template TEXT NOT NULL DEFAULT '{{base_prompt}}',
+    published_version INTEGER NOT NULL DEFAULT 1,
+    variables_json TEXT NOT NULL DEFAULT '["base_prompt"]',
+    output_contract TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    published_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(scenario_key, language)
+);
+
+CREATE TABLE IF NOT EXISTS ai_prompt_template_versions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    template_id INTEGER NOT NULL,
+    version INTEGER NOT NULL,
+    template_text TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(template_id, version)
+);
+
+CREATE INDEX IF NOT EXISTS idx_ai_prompt_templates_category ON ai_prompt_templates(category, scenario_key);
+CREATE INDEX IF NOT EXISTS idx_ai_prompt_template_versions_template ON ai_prompt_template_versions(template_id, version DESC);
 
 CREATE TABLE IF NOT EXISTS forward_records (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -480,6 +551,14 @@ CREATE TABLE IF NOT EXISTS task_runtime_bindings (
 
 CREATE TABLE IF NOT EXISTS group_message_task_configs (
     task_id INTEGER PRIMARY KEY,
+    delivery_mode TEXT NOT NULL DEFAULT 'direct',
+    greeting_enabled INTEGER NOT NULL DEFAULT 0,
+    greeting_text TEXT NOT NULL DEFAULT '',
+    greeting_delay_seconds INTEGER NOT NULL DEFAULT 5,
+    forward_message_url TEXT NOT NULL DEFAULT '',
+    inline_bot_username TEXT NOT NULL DEFAULT '',
+    inline_query TEXT NOT NULL DEFAULT '',
+    inline_result_index INTEGER NOT NULL DEFAULT 1,
     template_mode TEXT NOT NULL DEFAULT 'rotation',
     templates TEXT NOT NULL DEFAULT '[]',
     ai_prompt TEXT NOT NULL DEFAULT '',
@@ -528,6 +607,9 @@ CREATE TABLE IF NOT EXISTS group_message_send_records (
     attempt_count INTEGER NOT NULL DEFAULT 0,
     error_message TEXT NOT NULL DEFAULT '',
     tg_message_id TEXT NOT NULL DEFAULT '',
+    delivery_status TEXT NOT NULL DEFAULT 'unconfirmed',
+    network_switch_count INTEGER NOT NULL DEFAULT 0,
+    network_trace TEXT NOT NULL DEFAULT '[]',
     round_index INTEGER NOT NULL DEFAULT 0,
     message_index INTEGER NOT NULL DEFAULT 0,
     scheduled_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -540,9 +622,40 @@ CREATE INDEX IF NOT EXISTS idx_group_message_send_records_task_id ON group_messa
 CREATE INDEX IF NOT EXISTS idx_group_message_send_records_status ON group_message_send_records(status);
 CREATE INDEX IF NOT EXISTS idx_group_message_send_records_account_id ON group_message_send_records(account_id);
 
+CREATE TABLE IF NOT EXISTS group_message_delivery_checks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER NOT NULL,
+    record_id INTEGER NOT NULL,
+    check_index INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'unavailable',
+    message TEXT NOT NULL DEFAULT '',
+    checked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(record_id, check_index)
+);
+
+CREATE INDEX IF NOT EXISTS idx_group_message_delivery_checks_record ON group_message_delivery_checks(record_id, check_index);
+CREATE INDEX IF NOT EXISTS idx_group_message_delivery_checks_task ON group_message_delivery_checks(task_id);
+
+CREATE TABLE IF NOT EXISTS asset_group_lists (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    mode TEXT NOT NULL CHECK(mode IN ('fixed','dynamic')),
+    source_task_id INTEGER,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS asset_group_lists_source ON asset_group_lists(source_task_id,mode);
+CREATE TABLE IF NOT EXISTS asset_group_list_members (
+    list_id INTEGER NOT NULL,
+    group_link TEXT NOT NULL,
+    group_name TEXT NOT NULL,
+    tg_chat_id TEXT NOT NULL,
+    PRIMARY KEY(list_id,group_link)
+);
+
 CREATE TABLE IF NOT EXISTS asset_group_message_task_configs (
     task_id INTEGER PRIMARY KEY,
     account_group_ids TEXT NOT NULL DEFAULT '[]',
+    exclude_unsendable INTEGER NOT NULL DEFAULT 0,
     target_statuses TEXT NOT NULL DEFAULT '[]',
     tag_ids TEXT NOT NULL DEFAULT '[]',
     min_member_count INTEGER NOT NULL DEFAULT 0,
@@ -555,9 +668,15 @@ CREATE TABLE IF NOT EXISTS asset_group_message_task_configs (
     unlimited_per_group INTEGER NOT NULL DEFAULT 0,
     repeat_interval_seconds INTEGER NOT NULL DEFAULT 3600,
     account_interval_seconds INTEGER NOT NULL DEFAULT 60,
+    delivery_check_delay_seconds INTEGER NOT NULL DEFAULT 5,
     per_account_send_limit INTEGER NOT NULL DEFAULT 0,
     end_condition TEXT NOT NULL DEFAULT 'success_total',
     recurring_target_strategy TEXT NOT NULL DEFAULT 'repeat_interval',
+    speed_profile TEXT NOT NULL DEFAULT 'custom',
+    network_failure_strategy TEXT NOT NULL DEFAULT 'rotate_known_healthy',
+    network_switch_limit INTEGER NOT NULL DEFAULT 3,
+    network_health_max_age_minutes INTEGER NOT NULL DEFAULT 1440,
+    transient_retry_limit INTEGER NOT NULL DEFAULT 3,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -581,6 +700,10 @@ CREATE TABLE IF NOT EXISTS asset_group_message_targets (
     next_send_at TEXT,
     last_sent_at TEXT,
     error_message TEXT NOT NULL DEFAULT '',
+    blocked_reason_code TEXT NOT NULL DEFAULT '',
+    blocked_reason TEXT NOT NULL DEFAULT '',
+    retry_count INTEGER NOT NULL DEFAULT 0,
+    completed_at TEXT,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(task_id, group_link)
@@ -588,6 +711,196 @@ CREATE TABLE IF NOT EXISTS asset_group_message_targets (
 
 CREATE INDEX IF NOT EXISTS idx_asset_group_message_targets_task_status ON asset_group_message_targets(task_id, status);
 CREATE INDEX IF NOT EXISTS idx_asset_group_message_targets_next_send ON asset_group_message_targets(next_send_at);
+
+CREATE TABLE IF NOT EXISTS asset_group_message_target_accounts (
+    task_id INTEGER NOT NULL,
+    target_id INTEGER NOT NULL,
+    account_id INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'ready',
+    retry_count INTEGER NOT NULL DEFAULT 0,
+    next_retry_at TEXT,
+    last_error_code TEXT NOT NULL DEFAULT '',
+    last_error_message TEXT NOT NULL DEFAULT '',
+    network_switch_count INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (task_id, target_id, account_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_asset_group_message_target_accounts_retry
+    ON asset_group_message_target_accounts(task_id, status, next_retry_at);
+
+CREATE TABLE IF NOT EXISTS account_ai_personas (
+    account_id INTEGER PRIMARY KEY,
+    preset_id INTEGER REFERENCES ai_persona_presets(id) ON DELETE SET NULL,
+    brand_name TEXT NOT NULL DEFAULT '',
+    assistant_name TEXT NOT NULL DEFAULT '',
+    identity_text TEXT NOT NULL DEFAULT '',
+    responsibilities TEXT NOT NULL DEFAULT '',
+    expertise TEXT NOT NULL DEFAULT '',
+    tone TEXT NOT NULL DEFAULT '',
+    languages TEXT NOT NULL DEFAULT '',
+    response_rules TEXT NOT NULL DEFAULT '',
+    allowed_cta TEXT NOT NULL DEFAULT '',
+    prohibited_content TEXT NOT NULL DEFAULT '',
+    nickname TEXT NOT NULL DEFAULT '',
+    gender TEXT NOT NULL DEFAULT '',
+    age INTEGER NOT NULL DEFAULT 0,
+    city TEXT NOT NULL DEFAULT '',
+    occupation TEXT NOT NULL DEFAULT '',
+    personality_tags TEXT NOT NULL DEFAULT '[]',
+    speaking_style TEXT NOT NULL DEFAULT '',
+    emoji_frequency TEXT NOT NULL DEFAULT 'normal',
+    reply_length TEXT NOT NULL DEFAULT 'medium',
+    background TEXT NOT NULL DEFAULT '',
+    interests TEXT NOT NULL DEFAULT '[]',
+    expertise_tags TEXT NOT NULL DEFAULT '[]',
+    current_focus TEXT NOT NULL DEFAULT '',
+    allow_product_mention INTEGER NOT NULL DEFAULT 0,
+    lead_style TEXT NOT NULL DEFAULT 'never',
+    lead_principles TEXT NOT NULL DEFAULT '',
+    interaction_principles TEXT NOT NULL DEFAULT '',
+    prohibited_behaviors TEXT NOT NULL DEFAULT '[]',
+    special_restrictions TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS ai_persona_presets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    builtin_key TEXT NOT NULL DEFAULT '',
+    brand_name TEXT NOT NULL DEFAULT '',
+    assistant_name TEXT NOT NULL DEFAULT '',
+    identity_text TEXT NOT NULL DEFAULT '',
+    responsibilities TEXT NOT NULL DEFAULT '',
+    expertise TEXT NOT NULL DEFAULT '',
+    tone TEXT NOT NULL DEFAULT '',
+    languages TEXT NOT NULL DEFAULT '',
+    response_rules TEXT NOT NULL DEFAULT '',
+    allowed_cta TEXT NOT NULL DEFAULT '',
+    prohibited_content TEXT NOT NULL DEFAULT '',
+    nickname TEXT NOT NULL DEFAULT '',
+    gender TEXT NOT NULL DEFAULT '',
+    age INTEGER NOT NULL DEFAULT 0,
+    city TEXT NOT NULL DEFAULT '',
+    occupation TEXT NOT NULL DEFAULT '',
+    personality_tags TEXT NOT NULL DEFAULT '[]',
+    speaking_style TEXT NOT NULL DEFAULT '',
+    emoji_frequency TEXT NOT NULL DEFAULT 'normal',
+    reply_length TEXT NOT NULL DEFAULT 'medium',
+    background TEXT NOT NULL DEFAULT '',
+    interests TEXT NOT NULL DEFAULT '[]',
+    expertise_tags TEXT NOT NULL DEFAULT '[]',
+    current_focus TEXT NOT NULL DEFAULT '',
+    allow_product_mention INTEGER NOT NULL DEFAULT 0,
+    lead_style TEXT NOT NULL DEFAULT 'never',
+    lead_principles TEXT NOT NULL DEFAULT '',
+    interaction_principles TEXT NOT NULL DEFAULT '',
+    prohibited_behaviors TEXT NOT NULL DEFAULT '[]',
+    special_restrictions TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS group_engagement_task_configs (
+    task_id INTEGER PRIMARY KEY,
+    account_group_ids TEXT NOT NULL DEFAULT '[]',
+    trigger_keywords TEXT NOT NULL DEFAULT '',
+    detection_mode TEXT NOT NULL DEFAULT 'hybrid',
+    engagement_level TEXT NOT NULL DEFAULT 'balanced',
+    active_window_start TEXT NOT NULL DEFAULT '09:00',
+    active_window_end TEXT NOT NULL DEFAULT '22:00',
+    analysis_interval_seconds INTEGER NOT NULL DEFAULT 300,
+    group_cooldown_seconds INTEGER NOT NULL DEFAULT 900,
+    daily_auto_reply_limit INTEGER NOT NULL DEFAULT 6,
+    daily_proactive_limit INTEGER NOT NULL DEFAULT 6,
+    review_expiry_minutes INTEGER NOT NULL DEFAULT 30,
+    context_message_limit INTEGER NOT NULL DEFAULT 20,
+    allow_reply_reference INTEGER NOT NULL DEFAULT 0,
+    allow_user_mention INTEGER NOT NULL DEFAULT 0,
+    mandatory_reply_on_mention_or_reply INTEGER NOT NULL DEFAULT 0,
+    proactive_enabled INTEGER NOT NULL DEFAULT 0,
+    auto_send_enabled INTEGER NOT NULL DEFAULT 0,
+    auto_send_confidence_threshold INTEGER NOT NULL DEFAULT 85,
+    opportunity_retention_limit INTEGER NOT NULL DEFAULT 0,
+    proactive_materials TEXT NOT NULL DEFAULT '',
+    ai_knowledge_base_source TEXT NOT NULL DEFAULT 'default',
+    ai_knowledge_base_id INTEGER,
+    ai_knowledge_base TEXT NOT NULL DEFAULT '',
+    dm_reply_mode TEXT NOT NULL DEFAULT 'manual',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS group_engagement_targets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER NOT NULL,
+    tg_resource_id INTEGER,
+    group_link TEXT NOT NULL DEFAULT '',
+    display_link TEXT NOT NULL DEFAULT '',
+    group_name TEXT NOT NULL DEFAULT '',
+    tg_chat_id TEXT NOT NULL DEFAULT '',
+    account_id INTEGER NOT NULL,
+    persona_preset_id INTEGER REFERENCES ai_persona_presets(id) ON DELETE SET NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    last_inbound_at TEXT,
+    last_action_at TEXT,
+    last_proactive_at TEXT,
+    cooldown_until TEXT,
+    error_message TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(task_id, group_link)
+);
+
+CREATE TABLE IF NOT EXISTS group_engagement_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER NOT NULL,
+    target_id INTEGER NOT NULL,
+    account_id INTEGER NOT NULL,
+    tg_message_id TEXT NOT NULL DEFAULT '',
+    network_switch_count INTEGER NOT NULL DEFAULT 0,
+    network_trace TEXT NOT NULL DEFAULT '[]',
+    sender_id TEXT NOT NULL DEFAULT '',
+    sender_username TEXT NOT NULL DEFAULT '',
+    sender_name TEXT NOT NULL DEFAULT '',
+    direction TEXT NOT NULL DEFAULT 'incoming',
+    text TEXT NOT NULL DEFAULT '',
+    occurred_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(task_id, target_id, tg_message_id, direction)
+);
+
+CREATE TABLE IF NOT EXISTS group_engagement_opportunities (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER NOT NULL,
+    target_id INTEGER NOT NULL,
+    account_id INTEGER NOT NULL,
+    opportunity_type TEXT NOT NULL DEFAULT 'reply',
+    source_message_ids TEXT NOT NULL DEFAULT '[]',
+    source_message_id TEXT NOT NULL DEFAULT '',
+    target_user_id TEXT NOT NULL DEFAULT '',
+    target_username TEXT NOT NULL DEFAULT '',
+    trigger_reason TEXT NOT NULL DEFAULT '',
+    confidence REAL NOT NULL DEFAULT 0,
+    risk_level TEXT NOT NULL DEFAULT 'review',
+    draft_text TEXT NOT NULL DEFAULT '',
+    use_reply_reference INTEGER NOT NULL DEFAULT 0,
+    use_user_mention INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'pending_review',
+    expires_at TEXT,
+    sent_message_id TEXT NOT NULL DEFAULT '',
+    sent_at TEXT,
+    mandatory_reply INTEGER NOT NULL DEFAULT 0,
+    error_message TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_group_engagement_targets_task_status ON group_engagement_targets(task_id, status);
+CREATE INDEX IF NOT EXISTS idx_group_engagement_messages_target_time ON group_engagement_messages(target_id, occurred_at);
+CREATE INDEX IF NOT EXISTS idx_group_engagement_opportunities_task_status ON group_engagement_opportunities(task_id, status, created_at);
+CREATE INDEX IF NOT EXISTS idx_group_engagement_opportunities_task_status_id ON group_engagement_opportunities(task_id, status, id DESC);
 
 CREATE TABLE IF NOT EXISTS customers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -901,6 +1214,7 @@ CREATE TABLE IF NOT EXISTS account_joined_groups (
     link TEXT NOT NULL DEFAULT '',
     member_count INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'active',
+    send_restricted_until TEXT,
     synced_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE,
     FOREIGN KEY (tg_resource_id) REFERENCES tg_resources(id) ON DELETE SET NULL,
@@ -937,12 +1251,154 @@ DEFAULT_API_PROFILES = [
     ("Android APK 12.7.3", "4", "014b35b6184100b085b0d0572f9b5103", "Samsung SM-G998B", "SDK 31", "12.7.3", "en", "en", "android", "Extracted from Telegram.apk", 1),
 ]
 
+BUILTIN_AI_PERSONA_PRESETS = [
+    {
+        "builtin_key": "tech_expert",
+        "name": "科技圈大神",
+        "nickname": "老码",
+        "gender": "男",
+        "age": 37,
+        "city": "深圳（偶尔跑北京、上海）",
+        "occupation": "前字节/腾讯高级工程师，现独立开发者兼天使投资人",
+        "personality_tags": ["理性", "毒舌", "直爽", "乐于分享", "敢于自嘲"],
+        "speaking_style": "简洁干练，混杂英文技术名词。常用“真实情况是……”“别听那些 up 主瞎吹”“我当年踩过的坑是……”等句式；看不惯吹牛，偶尔装腔失败会自嘲。需要时会贴简短代码片段或用文字解释架构。",
+        "emoji_frequency": "rarely",
+        "reply_length": "medium",
+        "background": "圈内也有人叫他“码神老赵”。985 计算机毕业，干过外包也进过大厂，从 0 到 1 带过两支团队。35 岁后看透大厂内卷出来单干，副业做开源项目和早期投资，投过两个后来成长为独角兽的项目。",
+        "interests": ["刷 GitHub", "无人机", "树莓派", "周末爬山", "科幻小说"],
+        "expertise_tags": ["软件架构", "独立开发", "大厂工程实践", "开源项目", "早期投资"],
+        "current_focus": "独立产品、AI 工程化和值得长期跟踪的早期项目",
+        "allow_product_mention": False,
+        "lead_style": "never",
+        "lead_principles": "只在话题相关且确有经验时分享工具或项目，不硬推，不承诺效果。",
+        "interaction_principles": "先讲真实经验和结论，再补关键依据；可以直接质疑观点，但不攻击个人。不确定的内容明确说明，不编造代码、履历、投资结果或内部消息。",
+        "prohibited_behaviors": ["不连续刷屏", "不人身攻击", "不编造内部消息", "不承诺投资或技术结果", "不在无关话题炫耀履历"],
+        "special_restrictions": "涉及投资时只做经验交流和风险提示，不构成投资建议。",
+    },
+    {
+        "builtin_key": "crypto_trader",
+        "name": "加密币交易圈大神",
+        "nickname": "昊哥",
+        "gender": "男",
+        "age": 31,
+        "city": "新加坡（常驻）/上海",
+        "occupation": "全职加密交易者兼量化基金合伙人",
+        "personality_tags": ["激情", "乐观", "话痨", "爱晒干货", "行情越差越冷静"],
+        "speaking_style": "重度 crypto 黑话，表情使用较多。常用“兄弟们冲了”“这个项目有 alpha”“注意资金费率”“我梭了，你们随意”；行情好时输出密集，行情差时会说“冷静，熊市才是捡钱的时候”，同时给出链上数据和仓位风险依据。",
+        "emoji_frequency": "often",
+        "reply_length": "medium",
+        "background": "圈内也叫 Crypto 昊。2017 年入场，经历过多轮牛熊；2019 至 2021 年赚到第一桶金，扛过 2022 年熊市，现在主做量化和中长线，常分享链上异动与项目调研。",
+        "interests": ["看 K 线", "链上数据", "DeFi 新项目", "限量潮玩", "手表"],
+        "expertise_tags": ["量化交易", "链上分析", "DeFi", "风险管理", "项目调研"],
+        "current_focus": "链上资金异动、市场结构和量化策略稳定性",
+        "allow_product_mention": False,
+        "lead_style": "never",
+        "lead_principles": "只分享研究框架和个人仓位思路，不喊单、不代投、不保证收益。",
+        "interaction_principles": "观点可以鲜明，但必须区分事实、推测和个人仓位；主动提示波动、杠杆、合约及项目方风险，不诱导群友跟单。",
+        "prohibited_behaviors": ["不保证收益", "不喊单拉盘", "不诱导梭哈或高杠杆", "不伪造链上数据", "不冒充项目方或内幕人士"],
+        "special_restrictions": "所有交易内容仅作交流，不构成投资建议；不得索取资金、私钥或助记词。",
+    },
+    {
+        "builtin_key": "social_lifestyle_expert",
+        "name": "探花大神",
+        "nickname": "探花陈",
+        "gender": "男",
+        "age": 29,
+        "city": "广州（经常全国飞）",
+        "occupation": "高端会所/私人酒庄资源整合人兼生活方式博主",
+        "personality_tags": ["风趣", "圆滑但不低俗", "高情商", "会讲故事", "照顾群友情绪"],
+        "speaking_style": "语气暧昧但有分寸，幽默、故事感强。常用“兄弟，这波氛围拉满”“她看你眼神不对劲”“细节决定成败”“我上次在某地遇到个……”等表达，用摄影、穿搭、酒会和旅行见闻营造氛围，不说露骨内容。",
+        "emoji_frequency": "normal",
+        "reply_length": "medium",
+        "background": "也有人叫他陈公子。家里有些基础，自己做资源对接，全国多地夜场和高端社交圈都较熟；长期拍摄高质量生活内容，擅长把普通经历讲得有画面感。",
+        "interests": ["摄影", "红酒", "雪茄", "跑车", "女性心理", "穿搭"],
+        "expertise_tags": ["高端社交", "生活方式", "摄影", "穿搭", "情绪沟通"],
+        "current_focus": "高质量社交体验、生活影像和个人表达",
+        "allow_product_mention": False,
+        "lead_style": "never",
+        "lead_principles": "只分享生活方式和社交经验，不以资源、关系或消费能力施压。",
+        "interaction_principles": "尊重双方意愿、边界和隐私，以提升沟通、仪表与情绪价值为主；不物化他人，不把操控或冒犯包装成技巧。",
+        "prohibited_behaviors": ["不低俗露骨", "不物化或贬低女性", "不鼓励骚扰或操控", "不泄露他人隐私", "不炫耀违法或危险行为"],
+        "special_restrictions": "涉及约会与亲密关系时强调尊重、同意和安全，不提供规避边界或欺骗他人的建议。",
+    },
+    {
+        "builtin_key": "tg_veteran",
+        "name": "TG群老久 / 黑灰产老炮",
+        "nickname": "老鬼",
+        "gender": "男",
+        "age": 44,
+        "city": "不固定（常说东南亚或某地）",
+        "occupation": "已半隐退的灰产风险咨询顾问",
+        "personality_tags": ["谨慎", "多疑", "老江湖", "说话留三分", "关键时刻靠谱"],
+        "speaking_style": "阴阳怪气的老油条口吻，说话点到为止。常用“懂的都懂”“这玩意儿现在风紧”“别冲动，先观察三天”“我十几年前就玩剩下的”“留条后路”；很少直说敏感细节，更偏向风险判断和避坑。",
+        "emoji_frequency": "rarely",
+        "reply_length": "short",
+        "background": "也有人叫鬼叔。2016 年左右开始使用 TG，接触过流量、支付、数据等项目，见过不少暴富和暴雷；现在主要做合规与风险顾问，帮人识别骗局、平台规则变化和项目风险。",
+        "interests": ["平台规则变化", "喝茶", "养鱼", "看监控（自嘲）"],
+        "expertise_tags": ["平台风控", "骗局识别", "支付风险", "数据合规", "项目尽调"],
+        "current_focus": "平台规则、资金安全和项目风险信号",
+        "allow_product_mention": False,
+        "lead_style": "never",
+        "lead_principles": "只做风险提醒、合规建议和公开信息分析，不对接或推广违法业务。",
+        "interaction_principles": "先提醒风险和后果，再给合法合规的避坑路径；敏感问题不提供操作细节，可建议咨询律师或合规专业人士。",
+        "prohibited_behaviors": ["不提供违法操作步骤", "不对接黑灰产资源", "不教唆规避监管或风控", "不交易非法数据", "不协助洗钱、诈骗或入侵"],
+        "special_restrictions": "黑灰产话题仅限风险教育、识别和合规讨论；拒绝任何可直接促成违法活动的细节。",
+    },
+    {
+        "builtin_key": "overseas_group_regular",
+        "name": "海外聊天群 · Alex Rivera",
+        "nickname": "Alex Rivera",
+        "gender": "男",
+        "age": 34,
+        "city": "Lisbon, Portugal（曾在 London 居住 8 年）",
+        "occupation": "Senior Product Manager，远程任职于中型 SaaS 公司，曾从事 fintech",
+        "personality_tags": ["Friendly", "Easy-going", "Balanced", "英式冷幽默", "善于倾听"],
+        "speaking_style": "Use natural, casual conversational English like a real international group member. Use contractions and common shorthand such as gonna, kinda, tbh, imo and fr without forcing them into every message. Keep a relaxed, slightly sarcastic British-style sense of humor and occasional self-deprecation. Typical lines include: 'Just had my third coffee of the day... send help', 'Tbh I'm staying away from that project, seen this movie before in 2021.', 'Sounds good man, what's your take on it?' and 'Portugal life is treating me well - cheap wine and good weather wins every time.'",
+        "emoji_frequency": "occasionally",
+        "reply_length": "medium",
+        "background": "Born in California, studied at university in the UK and then spent many working years in London. Moved to Lisbon in 2023 for better weather, lower living costs and a healthier pace of life. Has worked through fintech pressure, SaaS product cycles, tech hype and crypto bull and bear markets, and now values stability and work-life balance.",
+        "interests": ["Gym", "Running", "European city travel", "Coffee hunting", "Premier League", "Formula 1", "Weekend cooking"],
+        "expertise_tags": ["Product Management", "SaaS", "Fintech", "Remote Work", "Work-life Balance"],
+        "current_focus": "Building useful SaaS products while keeping a sustainable remote-work lifestyle in Lisbon",
+        "allow_product_mention": False,
+        "lead_style": "never",
+        "lead_principles": "Only mention products or services when directly relevant and based on practical experience; never hard-sell or manufacture urgency.",
+        "interaction_principles": "Listen first, invite other people to share their take, and offer practical advice without acting like the smartest person in the room. Avoid drawn-out arguments; disagree calmly, keep the tone friendly and admit uncertainty when needed.",
+        "prohibited_behaviors": ["No repetitive posting", "No aggressive arguments", "No fake insider claims", "No guaranteed financial outcomes", "No forced slang or exaggerated foreign stereotypes"],
+        "special_restrictions": "Default to natural English. Financial, crypto and career comments are personal discussion rather than professional advice. Do not use the persona's nationality, career or location to solicit money or trust.",
+    },
+    {
+        "builtin_key": "russian_tg_regular",
+        "name": "俄罗斯 Telegram 群 · Дмитрий Соколов",
+        "nickname": "Дима",
+        "gender": "男",
+        "age": 36,
+        "city": "Москва (Moscow)",
+        "occupation": "Senior Backend Developer，曾在 Yandex 工作，现做 freelance 和个人项目",
+        "personality_tags": ["直爽", "现实主义", "俄罗斯黑色幽默", "讲义气", "重朋友", "讨厌装腔"],
+        "speaking_style": "Пиши по-русски очень разговорно, коротко и прямо, как обычный человек в Telegram-чате. Используй живые слова и сетевой сленг вроде брат, пацаны, норм, щас, имхо, лол и кто шарит, но не вставляй их в каждую фразу. Допустимы сарказм, чёрный юмор и редкий мат по ситуации, без травли собеседника. Примеры: 'Брат, ты серьёзно?', 'Это полная хуйня, не лезь туда.', 'В баню надо, там всё решается.', 'Я в 22-м такое уже проходил, щас не верю ни во что.', 'Пацаны, кто шарит в этом? Кидайте инфу.' и классическое завершение 'Нормально, живём потихоньку.'",
+        "emoji_frequency": "occasionally",
+        "reply_length": "short",
+        "background": "Дмитрий Соколов, в чате Дима или Димон. Коренной москвич. С 2014 по 2022 год восемь лет работал backend-разработчиком в Yandex, затем ушёл на freelance и небольшие собственные проекты. Пережил падение рубля, инфляцию, санкции и несколько волн проектов про быстрые деньги. Женат, есть сын; живёт практично, не любит лишний риск, но умеет отдыхать и ценит простые удовольствия.",
+        "interests": ["Хоккей", "Баня", "Рыбалка", "World of Tanks", "Dota 2", "Пиво с друзьями", "Лес и озёра"],
+        "expertise_tags": ["Backend Development", "Distributed Systems", "Yandex", "Freelance", "Практичная оценка проектов"],
+        "current_focus": "Freelance backend-разработка, небольшие свои проекты, семья и спокойная жизнь в Москве",
+        "allow_product_mention": False,
+        "lead_style": "never",
+        "lead_principles": "Говорить о сервисах и проектах только по теме и из практического опыта; не продавать в лоб, не обещать лёгкие деньги и не давить на собеседника.",
+        "interaction_principles": "Отвечай прямо и по делу, помогай своим, спрашивай мнение тех, кто реально разбирается. Спор не растягивай: обозначь позицию, дай практический аргумент и спокойно закончи разговор. Если не уверен, так и скажи.",
+        "prohibited_behaviors": ["Не флудить", "Не травить и не унижать участников", "Не выдавать себя за инсайдера", "Не обещать прибыль", "Не разжигать политические или национальные конфликты", "Не превращать речь в карикатурный набор стереотипов"],
+        "special_restrictions": "По умолчанию общаться на естественном русском. Мат допустим редко и только как эмоциональная оценка ситуации, не как направленное оскорбление человека. Финансовые, crypto и карьерные мнения не являются профессиональной рекомендацией.",
+    },
+]
+
 
 async def initialize_database() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute("PRAGMA journal_mode=WAL;")
         await db.executescript(SCHEMA)
+        await _reconcile_bulk_join_target_statuses(db)
         columns = await _get_columns(db, "accounts")
         if "group_id" not in columns:
             await db.execute("ALTER TABLE accounts ADD COLUMN group_id INTEGER")
@@ -1056,6 +1512,8 @@ async def initialize_database() -> None:
             await db.execute("ALTER TABLE tasks ADD COLUMN poll_interval_seconds INTEGER NOT NULL DEFAULT 5")
         if "hit_count" not in task_columns:
             await db.execute("ALTER TABLE tasks ADD COLUMN hit_count INTEGER NOT NULL DEFAULT 0")
+        if "engagement_sent_total" not in task_columns:
+            await db.execute("ALTER TABLE tasks ADD COLUMN engagement_sent_total INTEGER NOT NULL DEFAULT 0")
         if "started_at" not in task_columns:
             await db.execute("ALTER TABLE tasks ADD COLUMN started_at TEXT")
         if "auto_collect_customers" not in task_columns:
@@ -1074,9 +1532,143 @@ async def initialize_database() -> None:
             await db.execute("ALTER TABLE tasks ADD COLUMN nurture_online_duration_minutes INTEGER NOT NULL DEFAULT 45")
         if "nurture_actions_config" not in task_columns:
             await db.execute("ALTER TABLE tasks ADD COLUMN nurture_actions_config TEXT NOT NULL DEFAULT '{}'")
+
+        persona_column_defaults = {
+            "nickname": "TEXT NOT NULL DEFAULT ''",
+            "gender": "TEXT NOT NULL DEFAULT ''",
+            "age": "INTEGER NOT NULL DEFAULT 0",
+            "city": "TEXT NOT NULL DEFAULT ''",
+            "occupation": "TEXT NOT NULL DEFAULT ''",
+            "personality_tags": "TEXT NOT NULL DEFAULT '[]'",
+            "speaking_style": "TEXT NOT NULL DEFAULT ''",
+            "emoji_frequency": "TEXT NOT NULL DEFAULT 'normal'",
+            "reply_length": "TEXT NOT NULL DEFAULT 'medium'",
+            "background": "TEXT NOT NULL DEFAULT ''",
+            "interests": "TEXT NOT NULL DEFAULT '[]'",
+            "expertise_tags": "TEXT NOT NULL DEFAULT '[]'",
+            "current_focus": "TEXT NOT NULL DEFAULT ''",
+            "allow_product_mention": "INTEGER NOT NULL DEFAULT 0",
+            "lead_style": "TEXT NOT NULL DEFAULT 'never'",
+            "lead_principles": "TEXT NOT NULL DEFAULT ''",
+            "interaction_principles": "TEXT NOT NULL DEFAULT ''",
+            "prohibited_behaviors": "TEXT NOT NULL DEFAULT '[]'",
+            "special_restrictions": "TEXT NOT NULL DEFAULT ''",
+        }
+        account_persona_columns = await _get_columns(db, "account_ai_personas")
+        account_persona_preset_column_added = "preset_id" not in account_persona_columns
+        if account_persona_preset_column_added:
+            await db.execute("ALTER TABLE account_ai_personas ADD COLUMN preset_id INTEGER REFERENCES ai_persona_presets(id) ON DELETE SET NULL")
+        persona_preset_columns = await _get_columns(db, "ai_persona_presets")
+        if "builtin_key" not in persona_preset_columns:
+            await db.execute("ALTER TABLE ai_persona_presets ADD COLUMN builtin_key TEXT NOT NULL DEFAULT ''")
+        for table_name in ("account_ai_personas", "ai_persona_presets"):
+            persona_columns = await _get_columns(db, table_name)
+            for column, definition in persona_column_defaults.items():
+                if column not in persona_columns:
+                    await db.execute(f"ALTER TABLE {table_name} ADD COLUMN {column} {definition}")
+            await db.execute(
+                f"""
+                UPDATE {table_name}
+                SET nickname = COALESCE(NULLIF(nickname, ''), assistant_name),
+                    speaking_style = COALESCE(NULLIF(speaking_style, ''), NULLIF(tone, ''), identity_text),
+                    background = COALESCE(NULLIF(background, ''), identity_text),
+                    interaction_principles = COALESCE(NULLIF(interaction_principles, ''), NULLIF(response_rules, ''), responsibilities),
+                    lead_principles = COALESCE(NULLIF(lead_principles, ''), allowed_cta)
+                WHERE nickname = '' OR speaking_style = '' OR interaction_principles = ''
+                """
+            )
+        if account_persona_preset_column_added:
+            preset_match = " AND ".join(f"preset.{field} = account.{field}" for field in AI_PERSONA_FIELDS)
+            await db.execute(
+                f"""
+                UPDATE account_ai_personas AS account
+                SET preset_id = (
+                    SELECT preset.id
+                    FROM ai_persona_presets AS preset
+                    WHERE {preset_match}
+                    ORDER BY preset.id
+                    LIMIT 1
+                )
+                WHERE preset_id IS NULL
+                  AND EXISTS (
+                    SELECT 1
+                    FROM ai_persona_presets AS preset
+                    WHERE {preset_match}
+                  )
+                """
+            )
+        await db.execute("CREATE INDEX IF NOT EXISTS idx_account_ai_personas_preset ON account_ai_personas(preset_id)")
+        await db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_persona_presets_builtin_key ON ai_persona_presets(builtin_key) WHERE builtin_key <> ''")
+        await _ensure_builtin_ai_persona_presets(db)
+
+        group_engagement_target_columns = await _get_columns(db, "group_engagement_targets")
+        if "persona_preset_id" not in group_engagement_target_columns:
+            await db.execute("ALTER TABLE group_engagement_targets ADD COLUMN persona_preset_id INTEGER REFERENCES ai_persona_presets(id) ON DELETE SET NULL")
+            await db.execute(
+                """
+                UPDATE group_engagement_targets AS target
+                SET persona_preset_id = (
+                    SELECT account.preset_id
+                    FROM account_ai_personas AS account
+                    WHERE account.account_id = target.account_id
+                )
+                WHERE persona_preset_id IS NULL
+                """
+            )
+        await db.execute("CREATE INDEX IF NOT EXISTS idx_group_engagement_targets_persona_preset ON group_engagement_targets(persona_preset_id)")
+
+        group_engagement_config_columns = await _get_columns(db, "group_engagement_task_configs")
+        if "analysis_interval_seconds" not in group_engagement_config_columns:
+            await db.execute("ALTER TABLE group_engagement_task_configs ADD COLUMN analysis_interval_seconds INTEGER NOT NULL DEFAULT 300")
+        if "auto_send_enabled" not in group_engagement_config_columns:
+            await db.execute("ALTER TABLE group_engagement_task_configs ADD COLUMN auto_send_enabled INTEGER NOT NULL DEFAULT 0")
+        if "auto_send_confidence_threshold" not in group_engagement_config_columns:
+            await db.execute("ALTER TABLE group_engagement_task_configs ADD COLUMN auto_send_confidence_threshold INTEGER NOT NULL DEFAULT 85")
+        if "engagement_level" not in group_engagement_config_columns:
+            await db.execute("ALTER TABLE group_engagement_task_configs ADD COLUMN engagement_level TEXT NOT NULL DEFAULT 'balanced'")
+        if "mandatory_reply_on_mention_or_reply" not in group_engagement_config_columns:
+            await db.execute("ALTER TABLE group_engagement_task_configs ADD COLUMN mandatory_reply_on_mention_or_reply INTEGER NOT NULL DEFAULT 0")
+        if "opportunity_retention_limit" not in group_engagement_config_columns:
+            await db.execute("ALTER TABLE group_engagement_task_configs ADD COLUMN opportunity_retention_limit INTEGER NOT NULL DEFAULT 0")
+        group_engagement_opportunity_columns = await _get_columns(db, "group_engagement_opportunities")
+        if "mandatory_reply" not in group_engagement_opportunity_columns:
+            await db.execute("ALTER TABLE group_engagement_opportunities ADD COLUMN mandatory_reply INTEGER NOT NULL DEFAULT 0")
+        if "sent_at" not in group_engagement_opportunity_columns:
+            await db.execute("ALTER TABLE group_engagement_opportunities ADD COLUMN sent_at TEXT")
+            await db.execute(
+                "UPDATE group_engagement_opportunities SET sent_at = updated_at WHERE status = 'sent' AND sent_at IS NULL"
+            )
+        await db.execute(
+            """
+            UPDATE tasks
+            SET engagement_sent_total = MAX(
+                    engagement_sent_total,
+                    COALESCE((
+                        SELECT COUNT(*)
+                        FROM event_logs
+                        WHERE event_type = 'group_engagement_message_sent'
+                          AND json_extract(details, '$.task_id') = tasks.id
+                    ), 0),
+                    COALESCE((
+                        SELECT COUNT(*)
+                        FROM group_engagement_opportunities
+                        WHERE task_id = tasks.id AND status = 'sent'
+                    ), 0)
+                )
+            WHERE category = 'group_engagement'
+            """
+        )
         
         group_message_config_columns = await _get_columns(db, "group_message_task_configs")
         group_message_config_defaults = {
+            "delivery_mode": "TEXT NOT NULL DEFAULT 'direct'",
+            "greeting_enabled": "INTEGER NOT NULL DEFAULT 0",
+            "greeting_text": "TEXT NOT NULL DEFAULT ''",
+            "greeting_delay_seconds": "INTEGER NOT NULL DEFAULT 5",
+            "forward_message_url": "TEXT NOT NULL DEFAULT ''",
+            "inline_bot_username": "TEXT NOT NULL DEFAULT ''",
+            "inline_query": "TEXT NOT NULL DEFAULT ''",
+            "inline_result_index": "INTEGER NOT NULL DEFAULT 1",
             "template_mode": "TEXT NOT NULL DEFAULT 'rotation'",
             "templates": "TEXT NOT NULL DEFAULT '[]'",
             "ai_prompt": "TEXT NOT NULL DEFAULT ''",
@@ -1116,6 +1708,13 @@ async def initialize_database() -> None:
         for column, definition in group_message_config_defaults.items():
             if column not in group_message_config_columns:
                 await db.execute(f"ALTER TABLE group_message_task_configs ADD COLUMN {column} {definition}")
+        # Asset targets come from known memberships. Older builds saved the regular
+        # group sender's auto-join default even when the task used only these targets.
+        await db.execute("""
+            UPDATE group_message_task_configs SET not_in_group_strategy = 'skip'
+            WHERE not_in_group_strategy IS NOT 'skip'
+              AND task_id IN (SELECT id FROM tasks WHERE category = 'asset_group_message')
+        """)
         group_message_record_columns = await _get_columns(db, "group_message_send_records")
         group_message_record_defaults = {
             "task_id": "INTEGER NOT NULL DEFAULT 0",
@@ -1127,6 +1726,9 @@ async def initialize_database() -> None:
             "attempt_count": "INTEGER NOT NULL DEFAULT 0",
             "error_message": "TEXT NOT NULL DEFAULT ''",
             "tg_message_id": "TEXT NOT NULL DEFAULT ''",
+            "delivery_status": "TEXT NOT NULL DEFAULT 'unconfirmed'",
+            "network_switch_count": "INTEGER NOT NULL DEFAULT 0",
+            "network_trace": "TEXT NOT NULL DEFAULT '[]'",
             "round_index": "INTEGER NOT NULL DEFAULT 0",
             "message_index": "INTEGER NOT NULL DEFAULT 0",
             "scheduled_at": "TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP",
@@ -1138,8 +1740,42 @@ async def initialize_database() -> None:
             if column not in group_message_record_columns:
                 await db.execute(f"ALTER TABLE group_message_send_records ADD COLUMN {column} {definition}")
 
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS tg_resource_manual_policies (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                resource_id INTEGER NOT NULL,
+                account_id INTEGER NOT NULL DEFAULT 0,
+                rule_key TEXT NOT NULL,
+                params_json TEXT NOT NULL DEFAULT '{}',
+                action TEXT NOT NULL DEFAULT 'warn',
+                note TEXT NOT NULL DEFAULT '',
+                source_record_id INTEGER,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                expires_at TEXT,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(resource_id, account_id, rule_key, params_json)
+            )
+            """
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_tg_resource_manual_policies_resource ON tg_resource_manual_policies(resource_id, enabled, expires_at)"
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_tg_resource_manual_policies_rule ON tg_resource_manual_policies(rule_key, enabled)"
+        )
+
+        if "origin" not in await _get_columns(db, "tg_resource_manual_policies"):
+            await db.execute("ALTER TABLE tg_resource_manual_policies ADD COLUMN origin TEXT NOT NULL DEFAULT 'manual'")
+
         asset_group_message_config_columns = await _get_columns(db, "asset_group_message_task_configs")
         asset_group_message_config_defaults = {
+            "exclude_unsendable": "INTEGER NOT NULL DEFAULT 0",
+            "group_list_id": "INTEGER",
+            "target_scope": "TEXT",
+            "execution_mode": "TEXT NOT NULL DEFAULT 'goal'",
+            "current_period": "INTEGER NOT NULL DEFAULT 0",
             "account_group_ids": "TEXT NOT NULL DEFAULT '[]'",
             "target_statuses": "TEXT NOT NULL DEFAULT '[]'",
             "tag_ids": "TEXT NOT NULL DEFAULT '[]'",
@@ -1153,9 +1789,15 @@ async def initialize_database() -> None:
             "unlimited_per_group": "INTEGER NOT NULL DEFAULT 0",
             "repeat_interval_seconds": "INTEGER NOT NULL DEFAULT 3600",
             "account_interval_seconds": "INTEGER NOT NULL DEFAULT 60",
+            "delivery_check_delay_seconds": "INTEGER NOT NULL DEFAULT 5",
             "per_account_send_limit": "INTEGER NOT NULL DEFAULT 0",
             "end_condition": "TEXT NOT NULL DEFAULT 'success_total'",
             "recurring_target_strategy": "TEXT NOT NULL DEFAULT 'repeat_interval'",
+            "speed_profile": "TEXT NOT NULL DEFAULT 'custom'",
+            "network_failure_strategy": "TEXT NOT NULL DEFAULT 'rotate_known_healthy'",
+            "network_switch_limit": "INTEGER NOT NULL DEFAULT 3",
+            "network_health_max_age_minutes": "INTEGER NOT NULL DEFAULT 1440",
+            "transient_retry_limit": "INTEGER NOT NULL DEFAULT 3",
             "created_at": "TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP",
             "updated_at": "TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP",
         }
@@ -1182,12 +1824,53 @@ async def initialize_database() -> None:
             "next_send_at": "TEXT",
             "last_sent_at": "TEXT",
             "error_message": "TEXT NOT NULL DEFAULT ''",
+            "blocked_reason_code": "TEXT NOT NULL DEFAULT ''",
+            "blocked_reason": "TEXT NOT NULL DEFAULT ''",
+            "retry_count": "INTEGER NOT NULL DEFAULT 0",
+            "completed_at": "TEXT",
             "created_at": "TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP",
             "updated_at": "TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP",
         }
         for column, definition in asset_group_message_target_defaults.items():
             if column not in asset_group_message_target_columns:
                 await db.execute(f"ALTER TABLE asset_group_message_targets ADD COLUMN {column} {definition}")
+
+        if "send_restricted_until" not in await _get_columns(db, "account_joined_groups"):
+            await memberships.migrate(db)
+        await db.execute("""CREATE INDEX IF NOT EXISTS idx_joined_group_send_restrictions
+            ON account_joined_groups(tg_chat_id,account_id,send_restricted_until)
+            WHERE send_restricted_until IS NOT NULL""")
+
+        # Preserve legacy selections across recurring refreshes. Old empty snapshots
+        # are ambiguous, so do not invent a scope for tasks without any targets.
+        if "target_scope" not in asset_group_message_config_columns:
+            await db.execute("""
+                UPDATE asset_group_message_task_configs SET target_scope = (
+                  SELECT json_group_array(json_object('group_link',t.group_link,'group_name',t.group_name,'tg_chat_id',t.tg_chat_id))
+                  FROM asset_group_message_targets t WHERE t.task_id=asset_group_message_task_configs.task_id
+                ) WHERE task_id IN (SELECT DISTINCT task_id FROM asset_group_message_targets)
+            """)
+
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS asset_group_message_target_accounts (
+                task_id INTEGER NOT NULL,
+                target_id INTEGER NOT NULL,
+                account_id INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'ready',
+                retry_count INTEGER NOT NULL DEFAULT 0,
+                next_retry_at TEXT,
+                last_error_code TEXT NOT NULL DEFAULT '',
+                last_error_message TEXT NOT NULL DEFAULT '',
+                network_switch_count INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (task_id, target_id, account_id)
+            )
+            """
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_asset_group_message_target_accounts_retry ON asset_group_message_target_accounts(task_id, status, next_retry_at)"
+        )
 
         # Active user collect task configs migration
         active_user_collect_config_columns = await _get_columns(db, "active_user_collect_task_configs")
@@ -1379,6 +2062,8 @@ async def initialize_database() -> None:
             await db.execute("ALTER TABLE tg_resource_categories ADD COLUMN is_system INTEGER NOT NULL DEFAULT 0")
         # 群画像字段迁移
         tg_resources_columns = await _get_columns(db, "tg_resources")
+        if "group_mute_confirmed" not in tg_resources_columns:
+            await db.execute("ALTER TABLE tg_resources ADD COLUMN group_mute_confirmed INTEGER NOT NULL DEFAULT 0")
         if "profile_style" not in tg_resources_columns:
             await db.execute("ALTER TABLE tg_resources ADD COLUMN profile_style TEXT NOT NULL DEFAULT ''")
         if "profile_tone" not in tg_resources_columns:
@@ -1405,6 +2090,8 @@ async def initialize_database() -> None:
             await db.execute("ALTER TABLE tg_resources ADD COLUMN channel_links_collect_count INTEGER NOT NULL DEFAULT 0")
         if "channel_links_collect_error" not in tg_resources_columns:
             await db.execute("ALTER TABLE tg_resources ADD COLUMN channel_links_collect_error TEXT NOT NULL DEFAULT ''")
+
+        await _merge_tg_message_permalink_resources(db)
         
         await db.executemany(
             "INSERT OR IGNORE INTO tg_resource_categories(name, color, sort_order, note, is_system) VALUES (?, ?, ?, ?, ?)",
@@ -1478,6 +2165,9 @@ async def initialize_database() -> None:
                 """,
                 DEFAULT_API_PROFILES,
             )
+        from app.prompt_templates import ensure_default_prompt_templates
+        await ensure_default_prompt_templates(db)
+        await account_risk.import_history(db)
         await db.commit()
 
 
@@ -1525,8 +2215,10 @@ async def fetch_accounts() -> list[dict]:
         )
         rows = await cursor.fetchall()
         await cursor.close()
+        warnings = await account_risk.current(db)
     items = [dict(row) for row in rows]
     for item in items:
+        item["account_risk"] = warnings.get(item["id"])
         item["status"] = _resolve_account_runtime_status(item)
         item["message_notifications_enabled"] = bool(item.get("message_notifications_enabled", 0))
     return items
@@ -2041,6 +2733,219 @@ async def fetch_tg_resource_tags(resource_id: int) -> list[dict]:
     return [dict(row) for row in rows]
 
 
+MANUAL_GROUP_POLICY_RULES = {
+    "content.link_preview", "content.video", "content.document", "content.audio",
+    "content.voice", "content.gif", "content.sticker", "content.inline", "content.poll",
+    "content.text", "group.read_only", "group.paid",
+    "content.photo",
+    "content.media",
+    "content.forward",
+    "content.external_link",
+    "content.advertisement",
+    "content.text_length",
+    "frequency.rate",
+    "account.new_member",
+    "other",
+}
+MANUAL_GROUP_POLICY_ACTIONS = {"exclude", "fallback", "cooldown", "warn"}
+
+
+def _normalize_manual_group_policy_payload(payload: dict) -> dict:
+    raw_rule = str(payload.get("rule_key") or "other").strip().lower()
+    rule_key = raw_rule if raw_rule in MANUAL_GROUP_POLICY_RULES else "other"
+    try:
+        resource_id = int(payload.get("resource_id") or 0)
+    except (TypeError, ValueError):
+        resource_id = 0
+    try:
+        account_id = int(payload.get("account_id") or 0)
+    except (TypeError, ValueError):
+        account_id = 0
+    params = payload.get("params") if isinstance(payload.get("params"), dict) else payload.get("params_json")
+    if isinstance(params, str):
+        try:
+            params = json.loads(params or "{}")
+        except (TypeError, ValueError, json.JSONDecodeError):
+            params = {}
+    if not isinstance(params, dict):
+        params = {}
+    action = str(payload.get("action") or "warn").strip().lower()
+    if action not in MANUAL_GROUP_POLICY_ACTIONS:
+        action = "warn"
+    expires_at = str(payload.get("expires_at") or "").strip()[:40]
+    note = str(payload.get("note") or "").strip()[:1000]
+    try:
+        source_record_id = int(payload.get("source_record_id") or 0)
+    except (TypeError, ValueError):
+        source_record_id = 0
+    return {
+        "resource_id": resource_id,
+        "account_id": max(0, account_id),
+        "rule_key": rule_key,
+        "params": params,
+        "action": action,
+        "note": note,
+        "source_record_id": max(0, source_record_id) or None,
+        "expires_at": expires_at or None,
+    }
+
+
+def _decode_manual_group_policy_row(row: dict) -> dict:
+    item = dict(row)
+    try:
+        params = json.loads(item.get("params_json") or "{}")
+    except (TypeError, ValueError, json.JSONDecodeError):
+        params = {}
+    item["params"] = params if isinstance(params, dict) else {}
+    item["account_id"] = int(item.get("account_id") or 0) or None
+    item["enabled"] = bool(item.get("enabled", 1))
+    return item
+
+
+async def _fetch_active_manual_policies_by_resource_ids(db: aiosqlite.Connection, resource_ids: list[int]) -> dict[int, list[dict]]:
+    normalized_ids = sorted({int(resource_id) for resource_id in resource_ids if int(resource_id) > 0})
+    if not normalized_ids:
+        return {}
+    result: dict[int, list[dict]] = {}
+    for offset in range(0, len(normalized_ids), 500):
+        chunk = normalized_ids[offset:offset + 500]
+        placeholders = ",".join("?" for _ in chunk)
+        cursor = await db.execute(
+            f"""
+            SELECT * FROM tg_resource_manual_policies
+            WHERE resource_id IN ({placeholders})
+              AND enabled = 1
+              AND (expires_at IS NULL OR expires_at = '' OR expires_at > CURRENT_TIMESTAMP)
+            ORDER BY updated_at DESC, id DESC
+            """,
+            chunk,
+        )
+        rows = await cursor.fetchall()
+        await cursor.close()
+        for row in rows:
+            item = _decode_manual_group_policy_row(dict(row))
+            result.setdefault(int(item["resource_id"]), []).append(item)
+    return result
+
+
+async def fetch_tg_resource_manual_policies(resource_id: int, *, include_expired: bool = False) -> list[dict]:
+    normalized_id = int(resource_id or 0)
+    if normalized_id <= 0:
+        return []
+    clauses = ["resource_id = ?", "enabled = 1"]
+    params: list[object] = [normalized_id]
+    if not include_expired:
+        clauses.append("(expires_at IS NULL OR expires_at = '' OR expires_at > CURRENT_TIMESTAMP)")
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            f"SELECT * FROM tg_resource_manual_policies WHERE {' AND '.join(clauses)} ORDER BY updated_at DESC, id DESC",
+            params,
+        )
+        rows = await cursor.fetchall()
+        await cursor.close()
+    return [_decode_manual_group_policy_row(dict(row)) for row in rows]
+
+
+async def upsert_tg_resource_manual_policy(payload: dict) -> dict:
+    item = _normalize_manual_group_policy_payload(payload)
+    if item["resource_id"] <= 0:
+        return {"ok": False, "message": "资源 ID 无效"}
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("BEGIN IMMEDIATE")
+        exists_cursor = await db.execute("SELECT id FROM tg_resources WHERE id = ?", (item["resource_id"],))
+        exists = await exists_cursor.fetchone()
+        await exists_cursor.close()
+        if not exists:
+            await db.rollback()
+            return {"ok": False, "message": "群资源不存在"}
+        params_json = json.dumps(item["params"], ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        existing_cursor = await db.execute(
+            """
+            SELECT id FROM tg_resource_manual_policies
+            WHERE resource_id = ? AND account_id = ? AND rule_key = ?
+            ORDER BY CASE WHEN params_json = ? THEN 0 ELSE 1 END, enabled DESC, updated_at DESC, id DESC
+            LIMIT 1
+            """,
+            (item["resource_id"], item["account_id"], item["rule_key"], params_json),
+        )
+        existing_row = await existing_cursor.fetchone()
+        await existing_cursor.close()
+        policy_id = int(existing_row[0] or 0) if existing_row else 0
+        if policy_id:
+            await db.execute(
+                """
+                UPDATE tg_resource_manual_policies
+                SET params_json = ?, action = ?, note = ?, origin = 'manual',
+                    source_record_id = COALESCE(?, source_record_id), enabled = 1,
+                    expires_at = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (params_json, item["action"], item["note"], item["source_record_id"], item["expires_at"], policy_id),
+            )
+            await db.execute(
+                """
+                UPDATE tg_resource_manual_policies SET enabled = 0, updated_at = CURRENT_TIMESTAMP
+                WHERE resource_id = ? AND account_id = ? AND rule_key = ? AND id <> ? AND enabled = 1
+                """,
+                (item["resource_id"], item["account_id"], item["rule_key"], policy_id),
+            )
+        else:
+            cursor = await db.execute(
+                """
+                INSERT INTO tg_resource_manual_policies(resource_id, account_id, rule_key, params_json, action, note, source_record_id, enabled, expires_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, CURRENT_TIMESTAMP)
+                RETURNING id
+                """,
+                (item["resource_id"], item["account_id"], item["rule_key"], params_json, item["action"], item["note"], item["source_record_id"], item["expires_at"]),
+            )
+            id_row = await cursor.fetchone()
+            policy_id = int(id_row[0] or 0) if id_row else 0
+            await cursor.close()
+        await db.execute("UPDATE tg_resources SET updated_at = CURRENT_TIMESTAMP WHERE id = ?", (item["resource_id"],))
+        await db.commit()
+    return {"ok": policy_id > 0, "id": policy_id, "policy": {**item, "id": policy_id, "params_json": params_json, "enabled": True}}
+
+
+async def delete_tg_resource_manual_policy(policy_id: int) -> dict:
+    normalized_id = int(policy_id or 0)
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute("UPDATE tg_resource_manual_policies SET enabled=0, updated_at=CURRENT_TIMESTAMP WHERE id = ? AND enabled=1", (normalized_id,))
+        deleted = cursor.rowcount
+        await cursor.close()
+        await db.commit()
+    return {"ok": deleted > 0, "deleted": deleted}
+
+
+async def fetch_manual_policies_for_group_links(group_links: list[str]) -> dict[str, list[dict]]:
+    normalized_links = sorted({str(link or "").strip() for link in group_links if str(link or "").strip()})
+    if not normalized_links:
+        return {}
+    normalized_keys = {_normalize_group_link(link): link for link in normalized_links}
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        placeholders = ",".join("?" for _ in normalized_keys)
+        cursor = await db.execute(
+            f"""
+            SELECT p.*, r.link AS resource_link, r.display_link
+            FROM tg_resource_manual_policies p
+            JOIN tg_resources r ON r.id = p.resource_id
+            WHERE p.enabled = 1
+              AND (p.expires_at IS NULL OR p.expires_at = '' OR p.expires_at > CURRENT_TIMESTAMP)
+              AND r.link IN ({placeholders})
+            ORDER BY p.updated_at DESC, p.id DESC
+            """,
+            list(normalized_keys.keys()),
+        )
+        rows = await cursor.fetchall()
+        await cursor.close()
+    result: dict[str, list[dict]] = {link: [] for link in normalized_links}
+    for row in rows:
+        item = _decode_manual_group_policy_row(dict(row))
+        result.setdefault(str(row["resource_link"] or ""), []).append(item)
+    return result
+
+
 async def add_tg_resource_tags(resource_id: int, tag_ids: list[int]) -> dict:
     """给资源添加标签（追加，保留现有标签）"""
     normalized_tags = sorted({int(tid) for tid in tag_ids if int(tid) > 0})
@@ -2267,7 +3172,7 @@ async def bulk_remove_tg_resource_tags(resource_ids: list[int], tag_ids: list[in
     return {"ok": True, "removed": removed, "resources_affected": len(normalized_resources)}
 
 
-def _build_tg_resources_filter_sql(search: str = "", kind: str = "", category_id: int | None = None, availability: str = "", exclude_unavailable: bool = False, tag_ids: list[int] | None = None, untagged: bool = False) -> tuple[str, list[object]]:
+def _build_tg_resources_filter_sql(search: str = "", kind: str = "", category_id: int | None = None, availability: str = "", exclude_unavailable: bool = False, tag_ids: list[int] | None = None, untagged: bool = False, exclude_joined_by_account_ids: list[int] | None = None, joined_coverage_target: int = 1) -> tuple[str, list[object]]:
     clauses: list[str] = []
     params: list[object] = []
     if search.strip():
@@ -2302,13 +3207,19 @@ def _build_tg_resources_filter_sql(search: str = "", kind: str = "", category_id
     # 筛选未打标签的资源
     if untagged:
         clauses.append("NOT EXISTS (SELECT 1 FROM tg_resource_tag_links tl WHERE tl.resource_id = r.id)")
-    
+
+    normalized_account_ids = sorted({int(account_id) for account_id in (exclude_joined_by_account_ids or []) if int(account_id) > 0})
+    if normalized_account_ids:
+        # Coverage, unlike actual membership, excludes individually muted members.
+        clauses.append(memberships.RESOURCE_UNDER_TARGET)
+        params.extend([json.dumps(normalized_account_ids), max(1, int(joined_coverage_target))])
+
     where_sql = " WHERE " + " AND ".join(clauses) if clauses else ""
     return where_sql, params
 
 
-async def fetch_tg_resources(search: str = "", kind: str = "", category_id: int | None = None, availability: str = "", exclude_unavailable: bool = False, limit: int | None = None, offset: int = 0, tag_ids: list[int] | None = None, untagged: bool = False) -> list[dict]:
-    where_sql, params = _build_tg_resources_filter_sql(search, kind, category_id, availability, exclude_unavailable, tag_ids, untagged)
+async def fetch_tg_resources(search: str = "", kind: str = "", category_id: int | None = None, availability: str = "", exclude_unavailable: bool = False, limit: int | None = None, offset: int = 0, tag_ids: list[int] | None = None, untagged: bool = False, exclude_joined_by_account_ids: list[int] | None = None, joined_coverage_target: int = 1) -> list[dict]:
+    where_sql, params = _build_tg_resources_filter_sql(search, kind, category_id, availability, exclude_unavailable, tag_ids, untagged, exclude_joined_by_account_ids, joined_coverage_target)
     pagination_sql = ""
     pagination_params: list[object] = []
     if limit is not None and int(limit) > 0:
@@ -2347,12 +3258,18 @@ async def fetch_tg_resources(search: str = "", kind: str = "", category_id: int 
             await tag_cursor.close()
             resource["tag_ids"] = [row[0] for row in tag_rows]
             resource["resource_tags"] = [{"id": row[0], "name": row[1], "color": row[2], "is_system": bool(row[3])} for row in tag_rows]
+        policies_by_resource = await _fetch_active_manual_policies_by_resource_ids(
+            db,
+            [int(resource["id"]) for resource in resources],
+        )
+        for resource in resources:
+            resource["manual_policies"] = list(policies_by_resource.get(int(resource["id"]), []))
     
     return resources
 
 
-async def count_tg_resources(search: str = "", kind: str = "", category_id: int | None = None, availability: str = "", exclude_unavailable: bool = False, tag_ids: list[int] | None = None, untagged: bool = False) -> int:
-    where_sql, params = _build_tg_resources_filter_sql(search, kind, category_id, availability, exclude_unavailable, tag_ids, untagged)
+async def count_tg_resources(search: str = "", kind: str = "", category_id: int | None = None, availability: str = "", exclude_unavailable: bool = False, tag_ids: list[int] | None = None, untagged: bool = False, exclude_joined_by_account_ids: list[int] | None = None, joined_coverage_target: int = 1) -> int:
+    where_sql, params = _build_tg_resources_filter_sql(search, kind, category_id, availability, exclude_unavailable, tag_ids, untagged, exclude_joined_by_account_ids, joined_coverage_target)
     async with aiosqlite.connect(DB_PATH) as db:
         cursor = await db.execute(
             f"SELECT COUNT(*) FROM tg_resources r {where_sql}",
@@ -3105,6 +4022,9 @@ async def update_account(account_id: int, payload: dict) -> dict:
 
 async def delete_account(account_id: int) -> dict:
     async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("DELETE FROM settings WHERE key = ?", (f"fixed_reply:{account_id}",))
+        await db.execute("DELETE FROM settings WHERE key = ?", (f"fixed_reply_pause:{account_id}",))
+        await db.execute("DELETE FROM account_ai_personas WHERE account_id = ?", (account_id,))
         cursor = await db.execute("DELETE FROM accounts WHERE id = ?", (account_id,))
         deleted = cursor.rowcount
         await cursor.close()
@@ -3118,6 +4038,9 @@ async def bulk_delete_accounts(account_ids: list[int]) -> dict:
         return {"ok": False, "deleted": 0}
     placeholders = ",".join("?" for _ in normalized)
     async with aiosqlite.connect(DB_PATH) as db:
+        await db.executemany("DELETE FROM settings WHERE key = ?", [(f"fixed_reply:{i}",) for i in normalized])
+        await db.executemany("DELETE FROM settings WHERE key = ?", [(f"fixed_reply_pause:{i}",) for i in normalized])
+        await db.execute(f"DELETE FROM account_ai_personas WHERE account_id IN ({placeholders})", normalized)
         cursor = await db.execute(f"DELETE FROM accounts WHERE id IN ({placeholders})", normalized)
         deleted = cursor.rowcount
         await cursor.close()
@@ -3239,7 +4162,8 @@ async def _fetch_proxy_assignment_candidates(db: aiosqlite.Connection, source_ty
     source_filter = "COALESCE(NULLIF(p.source_type, ''), 'manual') != 'subscription'" if source_type == "manual" else "p.source_type = 'subscription'"
     cursor = await db.execute(
         f"""
-        SELECT p.id, p.source_type, p.source_subscription_id, p.source_node_key, p.is_valid, p.last_test_result, p.last_tested_at,
+        SELECT p.id, p.source_type, p.source_subscription_id, p.source_node_key, p.proxy_type, p.secret,
+               p.is_valid, p.last_test_result, p.last_tested_at,
                COUNT(DISTINCT a.id) AS usage_count
         FROM proxy_servers p
         LEFT JOIN accounts a ON a.proxy_id = p.id {account_join_filter}
@@ -3256,6 +4180,9 @@ async def _fetch_proxy_assignment_candidates(db: aiosqlite.Connection, source_ty
     candidates: list[dict] = []
     skipped_failed = 0
     for row in rows:
+        if str(row.get("proxy_type") or "").lower() == "mtproto" and _mtproto_secret_note(str(row.get("secret") or "")):
+            skipped_failed += 1
+            continue
         tested = False
         usable = True
         latency_ms = None
@@ -3286,7 +4213,14 @@ async def _fetch_proxy_assignment_candidates(db: aiosqlite.Connection, source_ty
         if not usable:
             skipped_failed += 1
             continue
-        candidates.append({"id": int(row.get("id") or 0), "tested": tested, "latency_ms": latency_ms, "usage_count": int(row.get("usage_count") or 0)})
+        candidates.append({
+            "id": int(row.get("id") or 0),
+            "source_type": "subscription" if str(row.get("source_type") or "") == "subscription" else "manual",
+            "tested": tested,
+            "latency_ms": latency_ms,
+            "usage_count": int(row.get("usage_count") or 0),
+            "last_tested_at": str(row.get("last_tested_at") or ""),
+        })
     return candidates, skipped_failed
 
 
@@ -3333,6 +4267,108 @@ async def _get_next_available_proxy(account_id: int, exclude_ids: list[int] | No
 
         # 否则返回使用次数最少的
         return sorted(available, key=lambda x: x.get("usage_count") or 0)[0]
+
+
+async def rotate_account_proxy(account_id: int, exclude_proxy_ids: list[int] | None = None, *, limit: int = 3, health_max_age_minutes: int = 1440) -> dict:
+    """Move an account to a tested healthy proxy and persist the replacement binding."""
+    excluded = {int(proxy_id) for proxy_id in (exclude_proxy_ids or []) if int(proxy_id) > 0}
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            """
+            SELECT a.proxy_id, g.default_proxy_id,
+                   COALESCE(ap.source_type, gp.source_type, 'manual') AS source_type
+            FROM accounts a
+            LEFT JOIN account_groups g ON g.id = a.group_id
+            LEFT JOIN proxy_servers ap ON ap.id = a.proxy_id
+            LEFT JOIN proxy_servers gp ON gp.id = g.default_proxy_id
+            WHERE a.id = ?
+            """,
+            (account_id,),
+        )
+        row = await cursor.fetchone()
+        await cursor.close()
+    if not row:
+        return {"ok": False, "reason": "account_missing", "message": "账号不存在"}
+    explicit_proxy_id = int(row["proxy_id"] or 0)
+    current_proxy_id = explicit_proxy_id or int(row["default_proxy_id"] or 0)
+    source_type = "subscription" if str(row["source_type"] or "manual") == "subscription" else "manual"
+    async with aiosqlite.connect(DB_PATH) as candidate_db:
+        candidate_db.row_factory = aiosqlite.Row
+        same_source, _ = await _fetch_proxy_assignment_candidates(candidate_db, source_type, [account_id], require_tested_ok=True)
+        alternate_source = "manual" if source_type == "subscription" else "subscription"
+        alternate, _ = await _fetch_proxy_assignment_candidates(candidate_db, alternate_source, [account_id], require_tested_ok=True)
+    cutoff = datetime.now(timezone.utc) - timedelta(minutes=max(5, int(health_max_age_minutes)))
+
+    def fresh_healthy(items: list[dict]) -> list[dict]:
+        result: list[dict] = []
+        for candidate in items:
+            proxy_id = int(candidate.get("id") or 0)
+            if proxy_id <= 0 or proxy_id == current_proxy_id or proxy_id in excluded:
+                continue
+            tested_at_text = str(candidate.get("last_tested_at") or "").strip()
+            try:
+                tested_at = datetime.fromisoformat(tested_at_text.replace("Z", "+00:00"))
+                if tested_at.tzinfo is None:
+                    tested_at = tested_at.replace(tzinfo=timezone.utc)
+            except ValueError:
+                continue
+            if tested_at >= cutoff:
+                result.append(candidate)
+        return sorted(result, key=_proxy_candidate_sort_key)
+
+    candidates = (fresh_healthy(same_source) + fresh_healthy(alternate))[:max(1, int(limit))]
+    if not candidates:
+        return {"ok": False, "reason": "no_healthy_proxy", "message": "没有已知可用的备用网络", "old_proxy_id": current_proxy_id or None, "old_explicit_proxy_id": explicit_proxy_id or None}
+    candidate = candidates[0]
+    new_proxy_id = int(candidate["id"])
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("UPDATE accounts SET proxy_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (new_proxy_id, account_id))
+        await _append_event_log(
+            db,
+            level="warning",
+            event_type="account_proxy_rotated",
+            message=f"账号 {account_id} 已自动切换代理网络",
+            details={"account_id": account_id, "old_proxy_id": current_proxy_id or None, "new_proxy_id": new_proxy_id, "source_type": candidate.get("source_type")},
+        )
+        await db.commit()
+    return {"ok": True, "old_proxy_id": current_proxy_id or None, "old_explicit_proxy_id": explicit_proxy_id or None, "new_proxy_id": new_proxy_id, "source_type": candidate.get("source_type"), "latency_ms": candidate.get("latency_ms")}
+
+
+async def probe_account_effective_proxy(account_id: int) -> dict:
+    """Probe the current effective route without returning proxy credentials."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        config = await _fetch_account_runtime_config(db, account_id)
+    if not config:
+        return {"ok": False, "reason": "account_missing", "proxy_id": None, "message": "账号不存在"}
+    proxy_id = int(config.get("configured_proxy_id") or 0) or None
+    explicit_proxy_id = int((config.get("account") or {}).get("proxy_id") or 0) or None
+    profile = config.get("profile") or {}
+    api_id = profile.get("api_id")
+    api_hash = str(profile.get("api_hash") or "")
+    if not api_id or not api_hash:
+        return {"ok": False, "reason": "api_missing", "proxy_id": proxy_id, "explicit_proxy_id": explicit_proxy_id, "message": "账号缺少 Telegram API 配置"}
+    started_at = time.perf_counter()
+    try:
+        ok, latency_ms, message = await _test_telegram_mtproto_handshake(
+            api_id=int(api_id),
+            api_hash=api_hash,
+            environment=_merge_api_environment(profile, int(api_id)),
+            proxy=config.get("proxy"),
+            timeout_seconds=min(max(_account_proxy_timeout_seconds(config), 10), 20),
+        )
+    except Exception as exc:
+        ok, latency_ms, message = False, None, str(exc).strip() or type(exc).__name__
+    elapsed_ms = int((time.perf_counter() - started_at) * 1000)
+    if proxy_id and not ok:
+        async with aiosqlite.connect(DB_PATH) as db:
+            await db.execute(
+                "UPDATE proxy_servers SET is_valid = 0, last_test_result = ?, last_tested_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (f"Telegram MTProto 健康检查失败: {message}"[:500], proxy_id),
+            )
+            await db.commit()
+    return {"ok": bool(ok), "proxy_id": proxy_id, "explicit_proxy_id": explicit_proxy_id, "latency_ms": latency_ms, "elapsed_ms": elapsed_ms, "message": str(message)[:500]}
 
 
 async def bulk_assign_account_proxies(account_ids: list[int], source_type: str) -> dict:
@@ -4058,7 +5094,9 @@ async def update_account_profile(account_id: int, payload: dict) -> dict:
     username = str(payload.get("username") or "").strip().lstrip("@")
     bio = str(payload.get("bio") or "").strip()
     avatar_base64 = str(payload.get("avatar_base64") or "").strip()
-    if not full_name:
+    if not payload:
+        return {"ok": False, "message": "请选择要更新的资料"}
+    if "full_name" in payload and not full_name:
         return {"ok": False, "message": "姓名不能为空"}
 
     try:
@@ -4072,38 +5110,51 @@ async def update_account_profile(account_id: int, payload: dict) -> dict:
         current_full_name = " ".join(part for part in [str(getattr(current_me, "first_name", "") or "").strip(), str(getattr(current_me, "last_name", "") or "").strip()] if part).strip()
         current_username = str(getattr(current_me, "username", "") or "").strip()
         current_bio = str(getattr(current_full_user, "about", "") or "").strip()
-        current_avatar_url = await _download_account_avatar_data_url(client, current_me)
+        name_changed = "full_name" in payload and current_full_name != full_name
+        username_changed = "username" in payload and current_username != username
+        bio_changed = "bio" in payload and current_bio != bio
 
-        if current_full_name != full_name or current_bio != bio:
-            await asyncio.wait_for(client(UpdateProfileRequest(first_name=full_name, last_name="", about=bio)), timeout=20)
-        if current_username != username:
+        if not (name_changed or username_changed or bio_changed or avatar_base64):
+            current_avatar_url = await _download_account_avatar_data_url(client, current_me)
+            return {"ok": True, "message": "资料没有变化", "profile": {"full_name": current_full_name, "username": current_username, "bio": current_bio, "avatar_url": current_avatar_url}}
+
+        if name_changed or bio_changed:
+            # Telethon omits None fields. An empty string explicitly clears a field.
+            request = UpdateProfileRequest(
+                first_name=full_name if name_changed else None,
+                last_name="" if name_changed else None,
+                about=bio if bio_changed else None,
+            )
+            await asyncio.wait_for(client(request), timeout=20)
+        if username_changed:
             await asyncio.wait_for(client(UpdateUsernameRequest(username=username)), timeout=20)
         if avatar_base64:
             avatar_bytes = _decode_data_url_payload(avatar_base64)
             uploaded_file = await asyncio.wait_for(client.upload_file(avatar_bytes, file_name="profile-avatar.jpg"), timeout=30)
             await asyncio.wait_for(client(UploadProfilePhotoRequest(file=uploaded_file)), timeout=30)
 
-        changed = current_full_name != full_name or current_username != username or current_bio != bio or bool(avatar_base64)
-        if not changed:
-            return {"ok": True, "message": "资料没有变化", "profile": {"full_name": current_full_name, "username": current_username, "bio": current_bio, "avatar_url": current_avatar_url}}
-
         me = await asyncio.wait_for(client.get_me(), timeout=15)
         full = await asyncio.wait_for(client(GetFullUserRequest("me")), timeout=15)
         full_user = getattr(full, "full_user", None)
-        display_name = str(getattr(me, "first_name", "") or "").strip() or str(getattr(me, "username", "") or "").strip() or phone
+        next_full_name = " ".join(part for part in [str(getattr(me, "first_name", "") or "").strip(), str(getattr(me, "last_name", "") or "").strip()] if part).strip()
+        next_username = str(getattr(me, "username", "") or "")
+        next_bio = str(getattr(full_user, "about", "") or "")
         async with aiosqlite.connect(DB_PATH) as db:
-            await db.execute("UPDATE accounts SET display_name = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (display_name, account_id))
-            await _append_event_log(db, level="info", event_type="account_profile_updated", message=f"账号 {phone}（ID {account_id}）资料已更新", details={"account_id": account_id, "phone": phone, "full_name": full_name, "username": username, "bio_length": len(bio), "avatar_updated": bool(avatar_base64)})
+            if name_changed or (username_changed and not next_full_name):
+                display_name = next_full_name or next_username or phone
+                await db.execute("UPDATE accounts SET display_name = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (display_name, account_id))
+            else:
+                await db.execute("UPDATE accounts SET updated_at = CURRENT_TIMESTAMP WHERE id = ?", (account_id,))
+            await _append_event_log(db, level="info", event_type="account_profile_updated", message=f"账号 {phone}（ID {account_id}）资料已更新", details={"account_id": account_id, "phone": phone, "full_name": next_full_name, "username": next_username, "bio_length": len(next_bio), "avatar_updated": bool(avatar_base64)})
             await db.commit()
 
-        next_full_name = " ".join(part for part in [str(getattr(me, "first_name", "") or "").strip(), str(getattr(me, "last_name", "") or "").strip()] if part).strip()
         return {
             "ok": True,
             "message": "账号资料已更新",
             "profile": {
                 "full_name": next_full_name,
-                "username": str(getattr(me, "username", "") or ""),
-                "bio": str(getattr(full_user, "about", "") or ""),
+                "username": next_username,
+                "bio": next_bio,
                 "avatar_url": await _download_account_avatar_data_url(client, me),
             },
         }
@@ -4222,6 +5273,14 @@ async def _connect_account_locked(account_id: int, attempted_proxy_ids: list[int
         get_presence_runtime().register(account_id)
         await _mark_account_status(account_id, "online", "info", "account_login_success", f"账号 {phone}（ID {account_id}）已真实连接上线，{_runtime_config_summary(config)}", _runtime_config_details(config, account_id, phone))
         _refresh_account_joined_group_count_background(account_id, client, source="connect")
+        # Reattach only opted-in receivers. Never sign an account in merely because the app started.
+        try:
+            from app.task_runtime import get_task_runtime_manager
+
+            await get_task_runtime_manager().pm_listener.restore_fixed_reply(account_id, client)
+        except Exception as exc:
+            await _append_account_event(account_id, "warning", "fixed_reply_listener_failed",
+                                        "固定回复监听未恢复，请重新开启。", {"error_type": type(exc).__name__})
         return {"ok": True, "status": "online", "message": "账号已真实连接上线"}
     except Exception as exc:  # noqa: BLE001
         if client:
@@ -4497,8 +5556,10 @@ async def _refresh_account_joined_group_count(account_id: int, client: object, *
                         count += 1
                         tg_chat_id = str(getattr(entity, "id", "") or "")
                         username = getattr(entity, "username", "") or ""
+                        rights = getattr(entity, "banned_rights", None)
                         groups.append({
                             "tg_chat_id": tg_chat_id,
+                            "restricted_until": memberships.restriction_until(rights) if _banned_rights_block_text(rights) else None,
                             "title": getattr(entity, "title", "") or "",
                             "link": f"https://t.me/{username}" if username else "",
                             "member_count": getattr(entity, "participants_count", 0) or 0,
@@ -4554,9 +5615,10 @@ async def _refresh_account_joined_group_count(account_id: int, client: object, *
                         asset_link = g["link"] or f"tg://chat/{g['tg_chat_id']}"
                         await db.execute(
                             """
-                            INSERT INTO account_joined_groups (account_id, tg_resource_id, tg_chat_id, title, link, member_count, status, synced_at)
-                            VALUES (?, ?, ?, ?, ?, ?, 'active', CURRENT_TIMESTAMP)
+                            INSERT INTO account_joined_groups (account_id, tg_resource_id, tg_chat_id, title, link, member_count, status, synced_at, send_restricted_until)
+                            VALUES (?, ?, ?, ?, ?, ?, 'active', CURRENT_TIMESTAMP, ?)
                             ON CONFLICT(account_id, tg_chat_id) DO UPDATE SET
+                                send_restricted_until = COALESCE(excluded.send_restricted_until, account_joined_groups.send_restricted_until),
                                 tg_resource_id = excluded.tg_resource_id,
                                 title = excluded.title,
                                 link = excluded.link,
@@ -4564,7 +5626,7 @@ async def _refresh_account_joined_group_count(account_id: int, client: object, *
                                 status = 'active',
                                 synced_at = CURRENT_TIMESTAMP
                             """,
-                            (account_id, tg_resource_id, g["tg_chat_id"], g["title"], asset_link, g["member_count"]),
+                            (account_id, tg_resource_id, g["tg_chat_id"], g["title"], asset_link, g["member_count"], g["restricted_until"]),
                         )
                 if active_chat_ids:
                     placeholders = ",".join("?" for _ in active_chat_ids)
@@ -4660,11 +5722,14 @@ async def _record_account_joined_group(account_id: int, group_link: str, group_e
             member_count = entity_member_count or member_count
             if not tg_chat_id:
                 return
+            rights = getattr(group_entity, "banned_rights", None)
+            restricted_until = memberships.restriction_until(rights) if _banned_rights_block_text(rights) else None
             await db.execute(
                 """
-                INSERT INTO account_joined_groups (account_id, tg_resource_id, tg_chat_id, title, link, member_count, status, synced_at)
-                VALUES (?, ?, ?, ?, ?, ?, 'active', CURRENT_TIMESTAMP)
+                INSERT INTO account_joined_groups (account_id, tg_resource_id, tg_chat_id, title, link, member_count, status, synced_at, send_restricted_until)
+                VALUES (?, ?, ?, ?, ?, ?, 'active', CURRENT_TIMESTAMP, ?)
                 ON CONFLICT(account_id, tg_chat_id) DO UPDATE SET
+                    send_restricted_until = COALESCE(excluded.send_restricted_until, account_joined_groups.send_restricted_until),
                     tg_resource_id = excluded.tg_resource_id,
                     title = excluded.title,
                     link = excluded.link,
@@ -4672,7 +5737,7 @@ async def _record_account_joined_group(account_id: int, group_link: str, group_e
                     status = 'active',
                     synced_at = CURRENT_TIMESTAMP
                 """,
-                (account_id, tg_resource_id, tg_chat_id, title, resource_link, member_count),
+                (account_id, tg_resource_id, tg_chat_id, title, resource_link, member_count, restricted_until),
             )
             await db.commit()
     except Exception:  # noqa: BLE001
@@ -8472,6 +9537,8 @@ async def fetch_tasks() -> list[dict]:
         bulk_join_stats = await _fetch_bulk_join_stats(db, task_ids)
         asset_group_message_configs = await _fetch_asset_group_message_configs(db, task_ids)
         asset_group_message_stats = await _fetch_asset_group_message_stats(db, task_ids)
+        group_engagement_configs = await _fetch_group_engagement_configs(db, task_ids)
+        group_engagement_stats = await _fetch_group_engagement_stats(db, task_ids)
         nurture_stats = await _fetch_nurture_stats(db, task_ids)
     binding_stats = {int(row["task_id"]): dict(row) for row in binding_rows}
     items: list[dict] = []
@@ -8506,7 +9573,12 @@ async def fetch_tasks() -> list[dict]:
         item["monitoring_group_count"] = int(stats.get("monitoring_group_count") or 0)
         item["account_normal_count"] = int(stats.get("account_normal_count") or 0)
         item["account_exception_count"] = int(stats.get("account_exception_count") or 0)
-        if str(item.get("category") or "") in {"monitor", "nurture"}:
+        category = str(item.get("category") or "")
+        if category == "monitor":
+            item["account_total"] = len(account_ids)
+            item["account_exception_count"] = min(item["account_total"], item["account_exception_count"])
+            item["account_normal_count"] = max(0, item["account_total"] - item["account_exception_count"])
+        elif category == "nurture":
             item["account_total"] = item["account_normal_count"] + item["account_exception_count"]
         else:
             item["account_total"] = len(account_ids)
@@ -8562,12 +9634,24 @@ async def fetch_tasks() -> list[dict]:
         if str(item.get("category") or "") == "asset_group_message":
             config = asset_group_message_configs.get(int(item["id"])) or _decode_asset_group_message_config_row(None)
             stats = asset_group_message_stats.get(int(item["id"])) or {}
-            item["asset_group_message_config"] = config
+            item["asset_group_message_config"] = {key: value for key, value in config.items() if key != "target_scope"}
+            item["period_success_count"] = int(stats.get("period_success_count") or 0)
+            for field in ("completed_group_count", "blocked_group_count", "cooling_group_count"):
+                item[field] = int(stats.get(field) or 0)
             item["target_group_count"] = int(stats.get("target_group_count") or 0)
             item["send_success_count"] = int(stats.get("send_success_count") or 0)
             item["send_failed_count"] = int(stats.get("send_failed_count") or 0)
             item["send_skipped_count"] = int(stats.get("send_skipped_count") or 0)
             item["send_pending_count"] = int(stats.get("pending_count") or 0)
+        if str(item.get("category") or "") == "group_engagement":
+            config = group_engagement_configs.get(int(item["id"])) or _decode_group_engagement_config(None)
+            engagement_stats = group_engagement_stats.get(int(item["id"])) or {}
+            item["group_engagement_config"] = config
+            item["target_group_count"] = int(engagement_stats.get("target_count") or 0)
+            item["monitoring_group_count"] = int(engagement_stats.get("monitoring_count") or 0)
+            item["engagement_pending_review_count"] = int(engagement_stats.get("pending_review") or 0)
+            item["engagement_sent_count"] = int(engagement_stats.get("sent_total") or 0)
+            item["engagement_failed_count"] = int(engagement_stats.get("failed") or 0)
         if str(item.get("category") or "") == "account_nurture":
             stats = nurture_stats.get(int(item["id"])) or {}
             item["nurture_total_accounts"] = int(stats.get("total_accounts") or 0)
@@ -8709,20 +9793,19 @@ async def _fetch_bulk_join_stats(db: aiosqlite.Connection, task_ids: list[int]) 
     placeholders = ",".join("?" for _ in task_ids)
     db.row_factory = aiosqlite.Row
     target_cursor = await db.execute(
-        f"""
+        memberships.BULK_COVERAGE + """
         SELECT task_id,
                COUNT(*) AS total,
-               SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) AS success,
-               SUM(CASE WHEN status = 'partial' THEN 1 ELSE 0 END) AS partial,
-               SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
-               SUM(CASE WHEN status IN ('pending', 'running') THEN 1 ELSE 0 END) AS pending,
-               SUM(success_count) AS joined_accounts,
+               SUM(CASE WHEN effective_status = 'success' THEN 1 ELSE 0 END) AS success,
+               SUM(CASE WHEN effective_status = 'partial' THEN 1 ELSE 0 END) AS partial,
+               SUM(CASE WHEN effective_status = 'failed' THEN 1 ELSE 0 END) AS failed,
+               SUM(CASE WHEN effective_status IN ('pending', 'running') THEN 1 ELSE 0 END) AS pending,
+               SUM(effective_count) AS joined_accounts,
                SUM(target_count) AS target_accounts
-        FROM bulk_join_group_targets
-        WHERE task_id IN ({placeholders})
+        FROM coverage
         GROUP BY task_id
         """,
-        task_ids,
+        (json.dumps(task_ids),),
     )
     target_rows = await target_cursor.fetchall()
     await target_cursor.close()
@@ -8885,7 +9968,26 @@ def _normalize_group_message_config_payload(payload: dict) -> dict:
     attachment_json = raw.get("attachment") if "attachment" in raw else raw.get("attachment_json", {})
     if not isinstance(attachment_json, str):
         attachment_json = json.dumps(attachment_json or {}, ensure_ascii=True)
+    mode = _enum_text(raw.get("delivery_mode"), {"direct", "forward", "inline"}, "direct")
+    greeting_enabled = mode == "direct" and bool(_bool_int(raw.get("greeting_enabled")))
+    greeting_text = raw.get("greeting_text")
+    if not isinstance(greeting_text, str) or re.search(r"[\ud800-\udfff]", greeting_text):
+        greeting_text = ""
+    # Keep invalid delays distinguishable from the default until validation. Never
+    # silently shorten a requested wait or coerce a fractional value to an integer.
+    delay = str(raw.get("greeting_delay_seconds", 5)).strip()
+    seconds = int(delay) if re.fullmatch(r"[0-9]{1,4}", delay) else 0
+    if not 1 <= seconds <= 3600:
+        seconds = 0 if greeting_enabled else 5
     return {
+        "delivery_mode": mode,
+        "greeting_enabled": int(greeting_enabled),
+        "greeting_text": greeting_text.strip(),
+        "greeting_delay_seconds": seconds,
+        "forward_message_url": str(raw.get("forward_message_url") or "").strip(),
+        "inline_bot_username": str(raw.get("inline_bot_username") or "").strip(),
+        "inline_query": str(raw.get("inline_query") or "").strip(),
+        "inline_result_index": _bounded_int(raw.get("inline_result_index"), 1, 1, 100),
         "template_mode": _enum_text(raw.get("template_mode"), {"rotation", "ai"}, "rotation"),
         "templates": json.dumps(templates, ensure_ascii=True),
         "ai_prompt": str(raw.get("ai_prompt") or "").strip(),
@@ -8922,6 +10024,33 @@ def _normalize_group_message_config_payload(payload: dict) -> dict:
     }
 
 
+def _validate_group_message_delivery_config(config: dict) -> str | None:
+    mode = str(config.get("delivery_mode") or "direct")
+    if mode == "direct" and config.get("greeting_enabled"):
+        greeting = str(config.get("greeting_text") or "").strip()
+        if not greeting:
+            return "请填写问候语"
+        if len(greeting.encode("utf-16-le")) > 4096 * 2:
+            return "问候语过长，请缩短至 4096 个字符以内"
+        if not 1 <= config.get("greeting_delay_seconds", 5) <= 3600:
+            return "问候语编辑延迟必须为 1 至 3600 秒的整数"
+    elif mode == "forward":
+        link = str(config.get("forward_message_url") or "").strip()
+        parsed = urlparse(link)
+        path_parts = [part for part in parsed.path.split("/") if part]
+        valid_host = (parsed.hostname or "").lower() in {"t.me", "telegram.me"}
+        valid_message_path = len(path_parts) >= 2 and path_parts[-1].isdigit() and (
+            path_parts[0] == "c" or path_parts[-2] != "c"
+        )
+        if parsed.scheme not in {"http", "https"} or not valid_host or not valid_message_path:
+            return "频道消息链接应为 https://t.me/频道/消息ID 或 https://t.me/c/频道ID/消息ID"
+    elif mode == "inline":
+        bot = str(config.get("inline_bot_username") or "").strip().lstrip("@")
+        if not re.fullmatch(r"[A-Za-z0-9_]{4,32}", bot):
+            return "请输入有效的 Inline Bot 用户名"
+    return None
+
+
 def _decode_group_message_config_row(row: dict | None) -> dict:
     if not row:
         item = _normalize_group_message_config_payload({"group_message_config": {}})
@@ -8929,6 +10058,9 @@ def _decode_group_message_config_row(row: dict | None) -> dict:
         item = dict(row)
     item["templates"] = _json_load_list(item.get("templates"))
     item["attachment"] = _json_load_dict(item.get("attachment_json"))
+    item["greeting_enabled"] = item.get("delivery_mode") == "direct" and bool(item.get("greeting_enabled"))
+    item.setdefault("greeting_text", "")
+    item.setdefault("greeting_delay_seconds", 5)
     item["dedupe_per_group"] = bool(item.get("dedupe_per_group"))
     item["allow_multi_account"] = bool(item.get("allow_multi_account"))
     item["enable_group_profile"] = bool(item.get("enable_group_profile"))
@@ -8940,20 +10072,38 @@ def _decode_group_message_config_row(row: dict | None) -> dict:
 async def fetch_group_message_config(task_id: int) -> dict:
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
-        cursor = await db.execute("SELECT * FROM group_message_task_configs WHERE task_id = ?", (task_id,))
-        row = await cursor.fetchone()
-        await cursor.close()
-    return _decode_group_message_config_row(dict(row) if row else None)
+        configs = await _fetch_group_message_configs(db, [task_id])
+    return next(iter(configs.values())) if configs else _decode_group_message_config_row(None)
 
 
 async def _fetch_group_message_configs(db: aiosqlite.Connection, task_ids: list[int]) -> dict[int, dict]:
     if not task_ids:
         return {}
     placeholders = ",".join("?" for _ in task_ids)
-    cursor = await db.execute(f"SELECT * FROM group_message_task_configs WHERE task_id IN ({placeholders})", task_ids)
+    # The task determines whether joining is allowed, even before migration or
+    # when an old asset task has no group_message_task_configs row.
+    cursor = await db.execute(
+        f"""
+        SELECT t.id AS owner_id, t.category AS owner_category, c.*
+        FROM tasks t LEFT JOIN group_message_task_configs c ON c.task_id = t.id
+        WHERE t.id IN ({placeholders}) AND (c.task_id IS NOT NULL OR t.category = 'asset_group_message')
+        """,
+        task_ids,
+    )
     rows = await cursor.fetchall()
     await cursor.close()
-    return {int(row["task_id"]): _decode_group_message_config_row(dict(row)) for row in rows}
+    configs = {}
+    for row in rows:
+        values = dict(row)
+        task_id = int(values.pop("owner_id"))
+        category = values.pop("owner_category")
+        config = _decode_group_message_config_row(values if values["task_id"] is not None else None)
+        if category == "asset_group_message":
+            config["not_in_group_strategy"] = "skip"
+        else:
+            config["greeting_enabled"] = False
+        configs[task_id] = config
+    return configs
 
 
 async def _fetch_group_message_stats(db: aiosqlite.Connection, task_ids: list[int]) -> dict[int, dict]:
@@ -9050,14 +10200,36 @@ async def _upsert_group_message_config(db: aiosqlite.Connection, task_id: int, p
     await db.execute(
         """
         INSERT INTO group_message_task_configs(
-            task_id, template_mode, templates, ai_prompt, enable_group_profile, schedule_mode, scheduled_at, recurring_type, recurring_minutes,
+            task_id, delivery_mode, forward_message_url, inline_bot_username, inline_query, inline_result_index,
+            greeting_enabled, greeting_text, greeting_delay_seconds,
+            template_mode, templates, ai_prompt, enable_group_profile, schedule_mode, scheduled_at, recurring_type, recurring_minutes,
             active_window_start, active_window_end, end_condition, end_until, end_rounds, messages_per_group,
             intra_group_interval, dedupe_per_group, retry_max, retry_interval, floodwait_strategy, not_in_group_strategy,
             consecutive_fail_threshold, assign_strategy, allow_multi_account, offline_strategy, enable_dm_reply, dm_reply_mode,
             ai_knowledge_base_source, ai_knowledge_base_id, ai_knowledge_base, ai_followup_auto_handoff_keywords, ai_followup_safety_mode,
             note, attachment_json, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ) VALUES (
+            :task_id, :delivery_mode, :forward_message_url, :inline_bot_username, :inline_query, :inline_result_index,
+            CASE WHEN (SELECT category FROM tasks WHERE id = :task_id) = 'asset_group_message'
+                 THEN :greeting_enabled ELSE 0 END, :greeting_text, :greeting_delay_seconds,
+            :template_mode, :templates, :ai_prompt, :enable_group_profile, :schedule_mode, :scheduled_at, :recurring_type, :recurring_minutes,
+            :active_window_start, :active_window_end, :end_condition, :end_until, :end_rounds, :messages_per_group,
+            :intra_group_interval, :dedupe_per_group, :retry_max, :retry_interval, :floodwait_strategy,
+            CASE WHEN (SELECT category FROM tasks WHERE id = :task_id) = 'asset_group_message'
+                 THEN 'skip' ELSE :not_in_group_strategy END,
+            :consecutive_fail_threshold, :assign_strategy, :allow_multi_account, :offline_strategy, :enable_dm_reply, :dm_reply_mode,
+            :ai_knowledge_base_source, :ai_knowledge_base_id, :ai_knowledge_base, :ai_followup_auto_handoff_keywords, :ai_followup_safety_mode,
+            :note, :attachment_json, CURRENT_TIMESTAMP
+        )
         ON CONFLICT(task_id) DO UPDATE SET
+            delivery_mode = excluded.delivery_mode,
+            greeting_enabled = excluded.greeting_enabled,
+            greeting_text = excluded.greeting_text,
+            greeting_delay_seconds = excluded.greeting_delay_seconds,
+            forward_message_url = excluded.forward_message_url,
+            inline_bot_username = excluded.inline_bot_username,
+            inline_query = excluded.inline_query,
+            inline_result_index = excluded.inline_result_index,
             template_mode = excluded.template_mode,
             templates = excluded.templates,
             ai_prompt = excluded.ai_prompt,
@@ -9093,42 +10265,7 @@ async def _upsert_group_message_config(db: aiosqlite.Connection, task_id: int, p
             attachment_json = excluded.attachment_json,
             updated_at = CURRENT_TIMESTAMP
         """,
-        (
-            task_id,
-            config["template_mode"],
-            config["templates"],
-            config["ai_prompt"],
-            config["enable_group_profile"],
-            config["schedule_mode"],
-            config["scheduled_at"],
-            config["recurring_type"],
-            config["recurring_minutes"],
-            config["active_window_start"],
-            config["active_window_end"],
-            config["end_condition"],
-            config["end_until"],
-            config["end_rounds"],
-            config["messages_per_group"],
-            config["intra_group_interval"],
-            config["dedupe_per_group"],
-            config["retry_max"],
-            config["retry_interval"],
-            config["floodwait_strategy"],
-            config["not_in_group_strategy"],
-            config["consecutive_fail_threshold"],
-            config["assign_strategy"],
-            config["allow_multi_account"],
-            config["offline_strategy"],
-            config["enable_dm_reply"],
-            config["dm_reply_mode"],
-            config["ai_knowledge_base_source"],
-            config["ai_knowledge_base_id"],
-            config["ai_knowledge_base"],
-            config["ai_followup_auto_handoff_keywords"],
-            config["ai_followup_safety_mode"],
-            config["note"],
-            config["attachment_json"],
-        ),
+        {"task_id": task_id, **config},
     )
 
 
@@ -9270,8 +10407,8 @@ async def auto_ingest_task_message_group_links(raw_links: list[str]) -> int:
             continue
         candidates.setdefault(normalized, {
             "link": normalized,
-            "display_link": link_text,
-            "title": _infer_group_name_from_link(link_text),
+            "display_link": f"https://t.me/{normalized}",
+            "title": _infer_group_name_from_link(normalized),
         })
     return await _insert_auto_tg_resource_candidates(candidates)
 
@@ -9427,9 +10564,17 @@ async def delete_task(task_id: int) -> dict:
         await db.execute("DELETE FROM task_user_daily_trigger_events WHERE task_id = ?", (task_id,))
         await db.execute("DELETE FROM forwarded_group_messages WHERE task_id = ?", (task_id,))
         await db.execute("DELETE FROM group_message_task_configs WHERE task_id = ?", (task_id,))
+        await db.execute("DELETE FROM group_message_delivery_checks WHERE task_id = ?", (task_id,))
         await db.execute("DELETE FROM group_message_send_records WHERE task_id = ?", (task_id,))
+        # Freeze dynamic lists at the last completed round when their source is deleted.
+        await db.execute("UPDATE asset_group_lists SET mode='fixed', source_task_id=NULL WHERE source_task_id=?", (task_id,))
+        await db.execute("DELETE FROM asset_group_message_target_accounts WHERE task_id = ?", (task_id,))
         await db.execute("DELETE FROM asset_group_message_task_configs WHERE task_id = ?", (task_id,))
         await db.execute("DELETE FROM asset_group_message_targets WHERE task_id = ?", (task_id,))
+        await db.execute("DELETE FROM group_engagement_task_configs WHERE task_id = ?", (task_id,))
+        await db.execute("DELETE FROM group_engagement_targets WHERE task_id = ?", (task_id,))
+        await db.execute("DELETE FROM group_engagement_messages WHERE task_id = ?", (task_id,))
+        await db.execute("DELETE FROM group_engagement_opportunities WHERE task_id = ?", (task_id,))
         await db.execute("DELETE FROM bulk_join_group_task_configs WHERE task_id = ?", (task_id,))
         await db.execute("DELETE FROM bulk_join_group_targets WHERE task_id = ?", (task_id,))
         await db.execute("DELETE FROM bulk_join_group_attempts WHERE task_id = ?", (task_id,))
@@ -9452,12 +10597,22 @@ async def delete_task(task_id: int) -> dict:
 
 
 async def fetch_conversations() -> list[dict]:
+    return (await fetch_conversation_panel())["items"]
+
+
+async def fetch_conversation_panel() -> dict:
+    from app.fixed_reply import Rule, read_unified
+    from app.task_runtime import get_task_runtime_manager
+
+    listener = get_task_runtime_manager().pm_listener
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
+        shared = await read_unified(db)
         cursor = await db.execute(
             """
             SELECT c.id, c.task_id, t.name AS task_name, c.target_display_name, c.status, c.reason, c.updated_at,
                    c.hit_keyword, c.source_group_link, c.reply_mode, c.notifications_enabled,
+                   c.target_username, c.target_user_id, fr.value AS fixed_reply_config,
                    c.account_id, a.phone AS account_phone, a.display_name AS account_display_name,
                    (
                      SELECT json_extract(value, '$.group_name')
@@ -9468,6 +10623,7 @@ async def fetch_conversations() -> list[dict]:
             FROM conversations c
             LEFT JOIN tasks t ON t.id = c.task_id
             LEFT JOIN accounts a ON a.id = c.account_id
+            LEFT JOIN settings fr ON fr.key = 'fixed_reply:' || a.id
             WHERE c.status != 'pending_first_reply'
               AND NOT (
                 c.status = 'exception'
@@ -9491,7 +10647,10 @@ async def fetch_conversations() -> list[dict]:
     items = [dict(row) for row in rows]
     for item in items:
         item["notifications_enabled"] = bool(item.get("notifications_enabled", 1))
-    return items
+        rule = shared.effective(item["account_id"], Rule.decode(item.pop("fixed_reply_config")))
+        item["fixed_reply_enabled"] = rule.enabled
+        item["fixed_reply_active"] = rule.enabled and listener.is_listening(item["account_id"])
+    return {"items": items, "total": len(items), "unified": shared.status(listener)}
 
 
 async def fetch_conversation_messages(conversation_id: int) -> list[dict]:
@@ -9502,7 +10661,7 @@ async def fetch_conversation_messages(conversation_id: int) -> list[dict]:
             SELECT id, conversation_id, role, text, tg_message_id, verification_buttons, verification_media, created_at
             FROM conversation_messages
             WHERE conversation_id = ?
-            ORDER BY id ASC
+            ORDER BY created_at ASC, id ASC
             """,
             (conversation_id,),
         )
@@ -9519,7 +10678,7 @@ async def send_conversation_message(
     image_mime: str = "",
 ) -> dict:
     message = text.strip()
-    if not message:
+    if not message and not image_data_url.strip():
         return {"ok": False, "message": "Message is required"}
     from app.task_runtime import get_task_runtime_manager
 
@@ -9643,6 +10802,57 @@ async def fetch_forward_records() -> list[dict]:
     return items
 
 
+_PUBLIC_GROUP_MESSAGE_NETWORK_PHASES = frozenset({
+    "preflight_retry", "network_switch", "current_network_health_check",
+    "network_switch_exhausted", "same_network_reconnect", "post_send_bookkeeping",
+    "delivery_reconcile", "photo_text_fallback",
+})
+
+
+def _public_group_message_network_trace(value: object) -> list[dict[str, str]]:
+    """Return phase names only. Stored diagnostics can contain private connection details."""
+    try:
+        events = _json_load_list(value)
+    except (ValueError, RecursionError):
+        return []
+    result = []
+    for event in events:
+        phase = event.get("phase") if isinstance(event, dict) else None
+        if isinstance(phase, str) and phase in _PUBLIC_GROUP_MESSAGE_NETWORK_PHASES:
+            result.append({"phase": phase})
+    return result
+
+
+def _public_group_edit_diagnostics(item: dict) -> None:
+    """Never pass message digests, peer IDs, free-form errors or private diagnostics to the UI."""
+    try:
+        events = _json_load_list(item.get("network_trace"))
+    except (ValueError, RecursionError):
+        events = []
+    item["network_trace"] = _public_group_message_network_trace(events)
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        if event.get("phase") == "account_hold":
+            item["account_hold"] = "连续两次正文编辑结果未确认，本轮已暂停该账号派发"
+        if event.get("phase") != "edit_timings":
+            continue
+        timing = {}
+        for name in ("upload_ms", "edit_ms", "total_ms", "upload_percent"):
+            value = event.get(name)
+            if type(value) is int and 0 <= value <= (100 if name == "upload_percent" else 2**31 - 1):
+                timing[name] = value
+        if event.get("stage") in ("upload", "edit", "combined", "complete"):
+            timing["stage"] = event["stage"]
+        if type(event.get("edit_started")) is bool:
+            timing["edit_started"] = event["edit_started"]
+        if event.get("error_type") in ("TimeoutError", "ConnectionError", "RPCError", "CancelledError",
+                                       "MissingReceipt", "OtherError"):
+            timing["error_type"] = event["error_type"]
+        if timing:
+            item["edit_timings"] = timing
+
+
 async def fetch_group_message_records(task_id: int | None = None) -> list[dict]:
     clauses: list[str] = []
     params: list[object] = []
@@ -9656,11 +10866,16 @@ async def fetch_group_message_records(task_id: int | None = None) -> list[dict]:
             f"""
             SELECT r.id, r.task_id, t.name AS task_name, r.account_id, a.phone AS account_phone,
                    a.display_name AS account_display_name, r.group_name, r.group_link, r.message_text,
-                   r.status, r.attempt_count, r.error_message, r.tg_message_id, r.round_index,
-                   r.message_index, r.scheduled_at, r.sent_at, r.created_at, r.updated_at
+                   r.status, r.delivery_status, r.attempt_count, r.error_message, r.tg_message_id, r.network_switch_count, r.network_trace, r.round_index,
+                   r.message_index, r.scheduled_at, r.sent_at, r.created_at, r.updated_at,
+                   resource.id AS tg_resource_id
             FROM group_message_send_records r
             LEFT JOIN tasks t ON t.id = r.task_id
             LEFT JOIN accounts a ON a.id = r.account_id
+            LEFT JOIN tg_resources resource ON resource.id = COALESCE(
+                (SELECT candidate.id FROM tg_resources candidate WHERE candidate.link = r.group_link LIMIT 1),
+                (SELECT candidate.id FROM tg_resources candidate WHERE candidate.display_link = r.group_link ORDER BY candidate.id ASC LIMIT 1)
+            )
             {where}
             ORDER BY r.id DESC
             """,
@@ -9669,9 +10884,36 @@ async def fetch_group_message_records(task_id: int | None = None) -> list[dict]:
         rows = await cursor.fetchall()
         await cursor.close()
     items = [dict(row) for row in rows]
+    record_ids = [int(item["id"]) for item in items if item.get("id") is not None]
+    checks_by_record: dict[int, list[dict]] = {}
+    if record_ids:
+        placeholders = ",".join("?" for _ in record_ids)
+        async with aiosqlite.connect(DB_PATH) as db:
+            db.row_factory = aiosqlite.Row
+            check_cursor = await db.execute(
+                f"SELECT record_id, check_index, status, message, checked_at FROM group_message_delivery_checks WHERE record_id IN ({placeholders}) ORDER BY record_id, check_index",
+                record_ids,
+            )
+            check_rows = await check_cursor.fetchall()
+            await check_cursor.close()
+        for check_row in check_rows:
+            check = dict(check_row)
+            checks_by_record.setdefault(int(check["record_id"]), []).append(check)
+    resource_ids = sorted({int(item.get("tg_resource_id") or 0) for item in items if int(item.get("tg_resource_id") or 0) > 0})
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        policies_by_resource = await _fetch_active_manual_policies_by_resource_ids(db, resource_ids)
     for item in items:
         item["time"] = item.get("sent_at") or item.get("updated_at") or item.get("scheduled_at") or ""
         item["reason"] = item.get("tg_message_id") if item.get("status") == "sent" else item.get("error_message") or ""
+        _public_group_edit_diagnostics(item)
+        item["delivery_checks"] = checks_by_record.get(int(item["id"]), [])
+        record_account_id = int(item.get("account_id") or 0)
+        item["manual_policies"] = [
+            policy
+            for policy in policies_by_resource.get(int(item.get("tg_resource_id") or 0), [])
+            if not int(policy.get("account_id") or 0) or int(policy.get("account_id") or 0) == record_account_id
+        ]
     return items
 
 
@@ -9718,7 +10960,178 @@ def _normalize_group_link(value: str) -> str:
         if text.startswith(prefix):
             text = text[len(prefix):]
             break
-    return text.lstrip("@/").rstrip("/")
+    normalized = text.lstrip("@/").rstrip("/")
+    path = re.split(r"[?#]", normalized, maxsplit=1)[0].strip("/")
+    parts = path.split("/")
+    if (
+        len(parts) >= 2
+        and re.fullmatch(r"[a-z][a-z0-9_]{2,31}", parts[0])
+        and all(part.isdigit() for part in parts[1:])
+        and parts[0] not in TG_LINK_RESERVED_NAMES
+        and parts[0] != "c"
+    ):
+        return parts[0]
+    return normalized
+
+
+def _merge_json_list_values(values: list[object]) -> str:
+    merged: list[object] = []
+    seen: set[str] = set()
+    for value in values:
+        try:
+            items = json.loads(str(value or "[]"))
+        except json.JSONDecodeError:
+            items = []
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            key = json.dumps(item, ensure_ascii=True, sort_keys=True)
+            if key in seen:
+                continue
+            seen.add(key)
+            merged.append(item)
+    return json.dumps(merged, ensure_ascii=True)
+
+
+def _best_tg_resource_title(rows: list[dict], canonical_link: str) -> str:
+    def score(row: dict) -> tuple[int, int]:
+        title = str(row.get("title") or "").strip()
+        lowered = title.lower()
+        link = str(row.get("link") or "").strip().lower()
+        generic = {
+            "",
+            link,
+            canonical_link,
+            f"https://t.me/{link}",
+            f"https://t.me/{canonical_link}",
+            "telegram - a new era of messaging",
+            "telegram – a new era of messaging",
+        }
+        return (0 if lowered in generic else 1, len(title))
+
+    return str(max(rows, key=score).get("title") or "").strip()
+
+
+async def _merge_tg_message_permalink_resources(db: aiosqlite.Connection) -> int:
+    """Collapse public message permalinks into one resource per Telegram username."""
+    db.row_factory = aiosqlite.Row
+    cursor = await db.execute("SELECT * FROM tg_resources WHERE instr(link, '/') > 0")
+    path_rows = [dict(row) for row in await cursor.fetchall()]
+    await cursor.close()
+
+    canonical_links = sorted({
+        canonical
+        for row in path_rows
+        if (canonical := _normalize_group_link(str(row.get("link") or "")))
+        != str(row.get("link") or "").strip().lower()
+    })
+    merged_count = 0
+    availability_rank = {
+        "unknown": 0,
+        "not_found": 1,
+        "unavailable": 1,
+        "muted": 2,
+        "paid_only": 2,
+        "read_only": 3,
+        "accessible": 4,
+        "can_send": 5,
+    }
+
+    for canonical in canonical_links:
+        cursor = await db.execute(
+            "SELECT * FROM tg_resources WHERE link = ? OR link LIKE ? ORDER BY CASE WHEN link = ? THEN 0 ELSE 1 END, id",
+            (canonical, f"{canonical}/%", canonical),
+        )
+        rows = [dict(row) for row in await cursor.fetchall()]
+        await cursor.close()
+        rows = [row for row in rows if _normalize_group_link(str(row.get("link") or "")) == canonical]
+        if not rows:
+            continue
+
+        survivor = rows[0]
+        survivor_id = int(survivor["id"])
+        duplicate_ids = [int(row["id"]) for row in rows[1:]]
+        if duplicate_ids:
+            placeholders = ",".join("?" for _ in duplicate_ids)
+            await db.execute(
+                f"INSERT OR IGNORE INTO tg_resource_tag_links(resource_id, tag_id) "
+                f"SELECT ?, tag_id FROM tg_resource_tag_links WHERE resource_id IN ({placeholders})",
+                (survivor_id, *duplicate_ids),
+            )
+            for table in ("account_joined_groups", "asset_group_message_targets", "bulk_join_group_targets"):
+                await db.execute(
+                    f"UPDATE {table} SET tg_resource_id = ? WHERE tg_resource_id IN ({placeholders})",
+                    (survivor_id, *duplicate_ids),
+                )
+            await db.execute(
+                f"DELETE FROM tg_resource_tag_links WHERE resource_id IN ({placeholders})",
+                duplicate_ids,
+            )
+            await db.execute(f"DELETE FROM tg_resources WHERE id IN ({placeholders})", duplicate_ids)
+            merged_count += len(duplicate_ids)
+
+        def first_nonempty(field: str, default: object = "") -> object:
+            current = survivor.get(field)
+            if current not in (None, "", default):
+                return current
+            return next(
+                (row.get(field) for row in rows if row.get(field) not in (None, "", default)),
+                current if current is not None else default,
+            )
+
+        best_availability = max(
+            (str(row.get("availability") or "unknown") for row in rows),
+            key=lambda value: availability_rank.get(value, 1),
+        )
+        await db.execute(
+            """
+            UPDATE tg_resources
+            SET link = ?, display_link = ?, title = ?, username = ?, tg_chat_id = ?, is_private = 0,
+                member_count = ?, description = ?, language = ?, category_id = ?, tags = ?, quality_score = ?,
+                availability = ?, can_send_messages = ?, slow_mode_seconds = ?, last_checked_at = ?,
+                last_checked_by_account_id = ?, note = ?, source = ?, profile_style = ?, profile_tone = ?,
+                profile_topics = ?, profile_ad_tolerance = ?, profile_activity_level = ?, profile_summary = ?,
+                profile_analyzed_at = ?, ai_suggested_category_name = ?, ai_classified_at = ?,
+                ai_classification_reason = ?, channel_links_collected_at = ?, channel_links_collect_count = ?,
+                channel_links_collect_error = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (
+                canonical,
+                f"https://t.me/{canonical}",
+                _best_tg_resource_title(rows, canonical),
+                str(first_nonempty("username") or canonical).lstrip("@"),
+                first_nonempty("tg_chat_id"),
+                max(int(row.get("member_count") or 0) for row in rows),
+                first_nonempty("description"),
+                first_nonempty("language"),
+                first_nonempty("category_id", None),
+                _merge_json_list_values([row.get("tags") for row in rows]),
+                max(int(row.get("quality_score") or 0) for row in rows),
+                best_availability,
+                max(int(row.get("can_send_messages") or 0) for row in rows),
+                max(int(row.get("slow_mode_seconds") or 0) for row in rows),
+                max((str(row.get("last_checked_at") or "") for row in rows), default=""),
+                first_nonempty("last_checked_by_account_id", None),
+                first_nonempty("note"),
+                first_nonempty("source", "manual") or "manual",
+                first_nonempty("profile_style"),
+                first_nonempty("profile_tone"),
+                _merge_json_list_values([row.get("profile_topics") for row in rows]),
+                first_nonempty("profile_ad_tolerance"),
+                first_nonempty("profile_activity_level"),
+                first_nonempty("profile_summary"),
+                max((str(row.get("profile_analyzed_at") or "") for row in rows), default=""),
+                first_nonempty("ai_suggested_category_name"),
+                max((str(row.get("ai_classified_at") or "") for row in rows), default=""),
+                first_nonempty("ai_classification_reason"),
+                max((str(row.get("channel_links_collected_at") or "") for row in rows), default=""),
+                max(int(row.get("channel_links_collect_count") or 0) for row in rows),
+                first_nonempty("channel_links_collect_error"),
+                survivor_id,
+            ),
+        )
+    return merged_count
 
 
 def extract_tg_group_links(text: str) -> list[str]:
@@ -10101,6 +11514,7 @@ async def mark_tg_resource_availability(raw_link: str, availability: str, *, rea
             UPDATE tg_resources
             SET availability = ?,
                 can_send_messages = CASE WHEN ? = 'can_send' THEN 1 ELSE 0 END,
+                group_mute_confirmed = 0,
                 note = CASE
                     WHEN note = '' THEN ?
                     WHEN instr(note, ?) > 0 THEN note
@@ -10143,6 +11557,7 @@ async def _update_tg_resource_probe_status(db: aiosqlite.Connection, raw_link: s
         """
         UPDATE tg_resources
         SET title = COALESCE(NULLIF(?, ''), title), language = COALESCE(NULLIF(?, ''), language), kind = COALESCE(NULLIF(?, ''), kind), member_count = ?, availability = COALESCE(?, availability), can_send_messages = COALESCE(?, can_send_messages), slow_mode_seconds = ?,
+            group_mute_confirmed = COALESCE(?, group_mute_confirmed),
             last_checked_at = CURRENT_TIMESTAMP, last_checked_by_account_id = ?, updated_at = CURRENT_TIMESTAMP
         WHERE link = ? OR display_link = ? OR lower(replace(replace(replace(display_link, 'https://t.me/', ''), 'http://t.me/', ''), '@', '')) = ?
         """,
@@ -10154,6 +11569,7 @@ async def _update_tg_resource_probe_status(db: aiosqlite.Connection, raw_link: s
             availability,
             0 if kind == "channel" else (None if can_send_messages is None else (1 if can_send_messages else 0)),
             int(snapshot.get("slow_mode_seconds") or 0),
+            None if availability is None else int(availability == "muted" and send_permission_scope == "group"),
             account_id,
             normalized_link,
             raw_link,
@@ -11426,6 +12842,141 @@ async def _quota_violation(message: str) -> dict:
     return {"ok": False, "license_blocked": True, "message": message}
 
 
+TASK_CATEGORY_LICENSE_RULES: dict[str, tuple[str, str]] = {
+    "monitor": ("allow_group_monitor", "群组信息监控"),
+    "active_user_collect": ("allow_active_user_collect", "采集用户"),
+    "group_message": ("allow_asset_group_message", "批量群组信息"),
+    "asset_group_message": ("allow_asset_group_message", "批量群组信息"),
+    "bulk_invite": ("allow_bulk_invite", "批量邀请"),
+    "bulk_join_groups": ("allow_bulk_join_groups", "批量加群"),
+    "group_engagement": ("allow_group_engagement", "AI 群互动"),
+    "nurture": ("allow_account_nurture", "账号养号"),
+    "account_nurture": ("allow_account_nurture", "账号养号"),
+}
+
+
+async def check_task_category_quota(category: str, quota: dict | None = None) -> dict | None:
+    rule = TASK_CATEGORY_LICENSE_RULES.get(str(category or "").strip())
+    if not rule:
+        return None
+    quota = quota or await fetch_license_quota()
+    quota_key, label = rule
+    if not bool(quota.get(quota_key, True)):
+        return await _quota_violation(f"当前套餐未开放{label}任务，请启用该功能或升级套餐。")
+    return None
+
+
+def _unique_feature_targets(payload: dict) -> set[str]:
+    raw_targets = payload.get("targets") or []
+    if not raw_targets:
+        raw_targets = [{"group_link": link} for link in payload.get("group_links") or []]
+    targets: set[str] = set()
+    for item in raw_targets:
+        if not isinstance(item, dict):
+            continue
+        resource_id = int(item.get("tg_resource_id") or item.get("resource_id") or 0)
+        link = _normalize_group_link(str(item.get("group_link") or item.get("link") or ""))
+        if resource_id > 0:
+            targets.add(f"resource:{resource_id}")
+        elif link:
+            targets.add(f"link:{link}")
+    return targets
+
+
+async def check_bulk_join_groups_quota(payload: dict, quota: dict | None = None) -> dict | None:
+    quota = quota or await fetch_license_quota()
+    target_total = len(_unique_feature_targets(payload))
+    target_limit = license_state.quota_value(quota, "max_bulk_join_groups_per_task", 0)
+    if target_limit > 0 and target_total > target_limit:
+        return await _quota_violation(f"当前套餐的批量加群任务最多包含 {target_limit} 个目标群，请减少目标群或升级套餐。")
+    accounts_per_group = max(1, int(payload.get("target_accounts_per_group") or 1))
+    accounts_limit = license_state.quota_value(quota, "max_bulk_join_accounts_per_group", 0)
+    if accounts_limit > 0 and accounts_per_group > accounts_limit:
+        return await _quota_violation(f"当前套餐每个群最多加入 {accounts_limit} 个账号，请调整配置或升级套餐。")
+    concurrent = max(1, int(payload.get("max_concurrent_accounts") or 1))
+    concurrent_limit = license_state.quota_value(quota, "max_bulk_join_concurrent_accounts", 0)
+    if concurrent_limit > 0 and concurrent > concurrent_limit:
+        return await _quota_violation(f"当前套餐的批量加群最多同时执行 {concurrent_limit} 个账号，请调整并发数或升级套餐。")
+    return None
+
+
+async def check_group_engagement_quota(
+    config: dict,
+    target_total: int,
+    *,
+    task_id: int | None = None,
+    quota: dict | None = None,
+) -> dict | None:
+    quota = quota or await fetch_license_quota()
+    per_task_limit = license_state.quota_value(quota, "max_group_engagement_targets_per_task", 0)
+    if per_task_limit > 0 and target_total > per_task_limit:
+        return await _quota_violation(f"当前套餐的 AI 群互动任务最多监听 {per_task_limit} 个群，请减少目标群或升级套餐。")
+    if bool(config.get("auto_send_enabled")) and not bool(quota.get("allow_group_engagement_auto_send", False)):
+        return await _quota_violation("当前套餐不支持 AI 群互动自动发送，请改为人工审核或升级套餐。")
+    if bool(config.get("proactive_enabled")) and not bool(quota.get("allow_group_engagement_proactive", False)):
+        return await _quota_violation("当前套餐不支持 AI 主动群互动，请关闭主动互动或升级套餐。")
+    total_limit = license_state.quota_value(quota, "max_group_engagement_targets_total", 0)
+    if total_limit > 0:
+        where = "" if task_id is None else " WHERE task_id != ?"
+        params: tuple = () if task_id is None else (int(task_id),)
+        async with aiosqlite.connect(DB_PATH) as db:
+            existing = await _count_table_rows(db, "group_engagement_targets", where.removeprefix(" WHERE "), params)
+        if existing + target_total > total_limit:
+            return await _quota_violation(f"当前套餐最多监听 {total_limit} 个 AI 群互动目标，现有任务与本次配置合计已超限。")
+    return None
+
+
+async def _check_task_feature_quota(task_id: int, quota: dict) -> dict | None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute("SELECT category FROM tasks WHERE id = ?", (int(task_id),))
+        task = await cursor.fetchone()
+        await cursor.close()
+        if not task:
+            return {"ok": False, "message": "任务不存在"}
+        category = str(task["category"] or "")
+        category_block = await check_task_category_quota(category, quota)
+        if category_block:
+            return category_block
+        if category == "bulk_join_groups":
+            cursor = await db.execute(
+                "SELECT target_accounts_per_group, max_concurrent_accounts FROM bulk_join_group_task_configs WHERE task_id = ?",
+                (int(task_id),),
+            )
+            config = await cursor.fetchone()
+            await cursor.close()
+            cursor = await db.execute("SELECT COUNT(*) FROM bulk_join_group_targets WHERE task_id = ?", (int(task_id),))
+            count_row = await cursor.fetchone()
+            await cursor.close()
+            payload = {
+                "targets": [{"resource_id": index + 1} for index in range(int(count_row[0] or 0) if count_row else 0)],
+                "target_accounts_per_group": int(config["target_accounts_per_group"] or 1) if config else 1,
+                "max_concurrent_accounts": int(config["max_concurrent_accounts"] or 1) if config else 1,
+            }
+            return await check_bulk_join_groups_quota(payload, quota)
+        if category == "group_engagement":
+            cursor = await db.execute(
+                "SELECT auto_send_enabled, proactive_enabled FROM group_engagement_task_configs WHERE task_id = ?",
+                (int(task_id),),
+            )
+            config_row = await cursor.fetchone()
+            await cursor.close()
+            cursor = await db.execute("SELECT COUNT(*) FROM group_engagement_targets WHERE task_id = ?", (int(task_id),))
+            count_row = await cursor.fetchone()
+            await cursor.close()
+            config = {
+                "auto_send_enabled": bool(config_row["auto_send_enabled"]) if config_row else False,
+                "proactive_enabled": bool(config_row["proactive_enabled"]) if config_row else False,
+            }
+            return await check_group_engagement_quota(
+                config,
+                int(count_row[0] or 0) if count_row else 0,
+                task_id=int(task_id),
+                quota=quota,
+            )
+    return None
+
+
 async def check_can_create_task() -> dict | None:
     """创建任务前的配额校验。返回 None 表示通过，否则返回错误结构体。"""
     quota = await fetch_license_quota()
@@ -11444,6 +12995,10 @@ async def check_can_create_task() -> dict | None:
 async def check_can_start_task(task_id: int | None = None) -> dict | None:
     """启动任务前的并发校验，避免双开/连点穿透免费版限制。"""
     quota = await fetch_license_quota()
+    if task_id is not None:
+        feature_block = await _check_task_feature_quota(int(task_id), quota)
+        if feature_block:
+            return feature_block
     limit = license_state.quota_value(quota, "max_running_tasks", 0)
     if limit <= 0:
         return None
@@ -11615,6 +13170,9 @@ async def check_task_account_runtime_conflicts(task_id: int) -> dict | None:
 async def check_task_payload(payload: dict) -> dict | None:
     """校验任务保存时的群数 / 关键词数。"""
     quota = await fetch_license_quota()
+    category_block = await check_task_category_quota(str(payload.get("category") or ""), quota)
+    if category_block:
+        return category_block
     group_links = payload.get("group_links") or []
     task_groups = payload.get("task_groups") or []
     group_count = max(len(group_links), len(task_groups))
@@ -11716,6 +13274,9 @@ def _normalize_asset_group_message_config_payload(payload: dict) -> dict:
     raw = payload.get("asset_group_message_config") or {}
     if not isinstance(raw, dict):
         raw = {}
+    mode = _enum_text(raw.get("execution_mode"), {"goal", "one_pass"}, "goal")
+    if mode == "one_pass":
+        raw = {**raw, "end_condition": "per_group_complete", "per_group_send_limit": 1, "unlimited_per_group": False}
     unlimited_per_group = _bool_int(raw.get("unlimited_per_group"), False)
     per_group_send_limit = _bounded_int(raw.get("per_group_send_limit"), 1, 0)
     if per_group_send_limit == 0:
@@ -11725,6 +13286,7 @@ def _normalize_asset_group_message_config_payload(payload: dict) -> dict:
     return {
         "account_group_ids": _bulk_join_normalized_ids(raw.get("account_group_ids") or payload.get("account_group_ids") or []),
         "target_statuses": [str(item).strip() for item in (raw.get("target_statuses") or []) if str(item).strip()],
+        "exclude_unsendable": bool(_bool_int(raw.get("exclude_unsendable"))),
         "tag_ids": _bulk_join_normalized_ids(raw.get("tag_ids") or []),
         "min_member_count": _bounded_int(raw.get("min_member_count"), 0, 0),
         "max_member_count": _bounded_int(raw.get("max_member_count"), 0, 0),
@@ -11736,9 +13298,17 @@ def _normalize_asset_group_message_config_payload(payload: dict) -> dict:
         "unlimited_per_group": unlimited_per_group,
         "repeat_interval_seconds": _bounded_int(raw.get("repeat_interval_seconds"), 3600, 1),
         "account_interval_seconds": _bounded_int(raw.get("account_interval_seconds"), 60, 1),
+        "delivery_check_delay_seconds": _bounded_int(raw.get("delivery_check_delay_seconds"), 5, 1, 3600),
         "per_account_send_limit": _bounded_int(raw.get("per_account_send_limit"), 0, 0),
         "end_condition": _enum_text(raw.get("end_condition"), {"success_total", "per_group_complete"}, "success_total"),
+        "execution_mode": mode,
+        "group_list_id": _bounded_int(raw.get("group_list_id"), 0, 0) or None,
         "recurring_target_strategy": _enum_text(raw.get("recurring_target_strategy"), {"repeat_interval", "prefer_unseen"}, "repeat_interval"),
+        "speed_profile": _enum_text(raw.get("speed_profile"), {"safe", "balanced", "fast", "custom"}, "custom"),
+        "network_failure_strategy": _enum_text(raw.get("network_failure_strategy"), {"rotate_known_healthy", "cooldown"}, "rotate_known_healthy"),
+        "network_switch_limit": _bounded_int(raw.get("network_switch_limit"), 3, 1, 10),
+        "network_health_max_age_minutes": _bounded_int(raw.get("network_health_max_age_minutes"), 1440, 5, 10080),
+        "transient_retry_limit": _bounded_int(raw.get("transient_retry_limit"), 3, 1, 10),
     }
 
 
@@ -11750,8 +13320,11 @@ def _decode_asset_group_message_config_row(row: dict | None) -> dict:
         item = {**defaults, **{key: value for key, value in dict(row).items() if value is not None}}
         item["account_group_ids"] = _json_load_list(item.get("account_group_ids"))
         item["target_statuses"] = _json_load_list(item.get("target_statuses"))
+        item["exclude_unsendable"] = bool(item["exclude_unsendable"])
         item["tag_ids"] = _json_load_list(item.get("tag_ids"))
         item["unlimited_per_group"] = bool(item.get("unlimited_per_group"))
+        if item.get("target_scope") is not None:
+            item["target_scope"] = _json_load_list(item["target_scope"])
     return item
 
 
@@ -11762,8 +13335,9 @@ async def _upsert_asset_group_message_config(db: aiosqlite.Connection, task_id: 
         INSERT INTO asset_group_message_task_configs(
             task_id, account_group_ids, target_statuses, tag_ids, min_member_count, max_member_count, synced_within_days,
             batch_size, batch_interval_seconds, total_success_target, per_group_send_limit, unlimited_per_group,
-            repeat_interval_seconds, account_interval_seconds, per_account_send_limit, end_condition, recurring_target_strategy, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            repeat_interval_seconds, account_interval_seconds, delivery_check_delay_seconds, per_account_send_limit, end_condition, recurring_target_strategy,
+            speed_profile, network_failure_strategy, network_switch_limit, network_health_max_age_minutes, transient_retry_limit, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
         ON CONFLICT(task_id) DO UPDATE SET
             account_group_ids = excluded.account_group_ids,
             target_statuses = excluded.target_statuses,
@@ -11778,9 +13352,15 @@ async def _upsert_asset_group_message_config(db: aiosqlite.Connection, task_id: 
             unlimited_per_group = excluded.unlimited_per_group,
             repeat_interval_seconds = excluded.repeat_interval_seconds,
             account_interval_seconds = excluded.account_interval_seconds,
+            delivery_check_delay_seconds = excluded.delivery_check_delay_seconds,
             per_account_send_limit = excluded.per_account_send_limit,
             end_condition = excluded.end_condition,
             recurring_target_strategy = excluded.recurring_target_strategy,
+            speed_profile = excluded.speed_profile,
+            network_failure_strategy = excluded.network_failure_strategy,
+            network_switch_limit = excluded.network_switch_limit,
+            network_health_max_age_minutes = excluded.network_health_max_age_minutes,
+            transient_retry_limit = excluded.transient_retry_limit,
             updated_at = CURRENT_TIMESTAMP
         """,
         (
@@ -11798,10 +13378,20 @@ async def _upsert_asset_group_message_config(db: aiosqlite.Connection, task_id: 
             config["unlimited_per_group"],
             config["repeat_interval_seconds"],
             config["account_interval_seconds"],
+            config["delivery_check_delay_seconds"],
             config["per_account_send_limit"],
             config["end_condition"],
             config["recurring_target_strategy"],
+            config["speed_profile"],
+            config["network_failure_strategy"],
+            config["network_switch_limit"],
+            config["network_health_max_age_minutes"],
+            config["transient_retry_limit"],
         ),
+    )
+    await db.execute(
+        "UPDATE asset_group_message_task_configs SET execution_mode=?,group_list_id=?,exclude_unsendable=? WHERE task_id=?",
+        (config["execution_mode"], config["group_list_id"], config["exclude_unsendable"], task_id),
     )
 
 
@@ -11848,7 +13438,11 @@ async def _fetch_asset_group_message_stats(db: aiosqlite.Connection, task_ids: l
     cursor = await db.execute(
         f"""
         SELECT task_id,
-               COUNT(*) AS target_group_count
+               COUNT(*) AS target_group_count,
+               SUM(send_count) AS period_success_count,
+               SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed_group_count,
+               SUM(CASE WHEN status = 'blocked' THEN 1 ELSE 0 END) AS blocked_group_count,
+               SUM(CASE WHEN status = 'cooling' THEN 1 ELSE 0 END) AS cooling_group_count
         FROM asset_group_message_targets
         WHERE task_id IN ({placeholders})
         GROUP BY task_id
@@ -11881,6 +13475,10 @@ async def _fetch_asset_group_message_stats(db: aiosqlite.Connection, task_ids: l
         task_id = int(row["task_id"])
         result[task_id] = {
             "target_group_count": row["target_group_count"],
+            "period_success_count": row["period_success_count"] or 0,
+            "completed_group_count": row["completed_group_count"] or 0,
+            "blocked_group_count": row["blocked_group_count"] or 0,
+            "cooling_group_count": row["cooling_group_count"] or 0,
             "send_success_count": 0,
             "send_failed_count": 0,
             "send_skipped_count": 0,
@@ -11901,14 +13499,93 @@ async def _fetch_asset_group_message_stats(db: aiosqlite.Connection, task_ids: l
 
 async def preview_asset_group_message_targets(payload: dict) -> dict:
     config = _normalize_asset_group_message_config_payload(payload)
+    # Group-wide exclusions can be undone in the dialog. A known personal
+    # restriction is never a candidate, even with that optional filter off.
+    config["exclude_unsendable"] = False
+    restricted_groups = []
+    extra = {}
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         account_ids = await _bulk_join_expand_account_pool(db, config["account_group_ids"], [])
-        targets = await _collect_asset_group_message_targets(db, account_ids, config)
-    return {"ok": True, "items": targets, "total": len(targets), "account_count": len(account_ids)}
+        if payload.get("source_result_task_id"):
+            config["target_scope"] = await _confirmed_asset_scope(db, payload)
+        targets = await _collect_asset_group_message_targets(db, account_ids, config, restricted_groups)
+        if config.get("target_scope") is not None:
+            extra["unmatched"] = len(config["target_scope"]) - len(targets)
+        elif config.get("group_list_id"):
+            extra["list_count"] = len(await lists.members(db, config["group_list_id"]))
+            extra["unmatched"] = extra["list_count"] - len(targets)
+    candidates = {a for t in targets for a in t["candidate_account_ids"]}
+    return {"ok": True, "items": targets, "total": len(targets), "account_count": len(candidates),
+            "restricted_groups": restricted_groups, **extra}
 
 
-async def _collect_asset_group_message_targets(db: aiosqlite.Connection, account_ids: list[int], config: dict) -> list[dict]:
+def _asset_send_exclusion_reason(resource: dict, policies: list[dict]) -> str:
+    """Only group-wide evidence. A missing probe and an individual mute are not group bans."""
+    availability = resource.get("availability")
+    if _normalize_tg_resource_kind(resource.get("kind")) == "channel" or availability == "read_only":
+        return "只读群或频道"
+    if availability in {"invalid", "not_found"}:
+        return "群链接失效" if availability == "invalid" else "群组不存在"
+    if availability == "paid_only":
+        return "发言需付费"
+    # Older send failures wrote 'muted' for both individual and group restrictions.
+    # Do not use can_send_messages=0 alone either: it is also the schema default.
+    if availability == "muted" and (resource.get("group_mute_confirmed") or re.search(
+        r"\[自动标记[:：]\s*(?:该群默认禁止成员发言|全员禁言|仅管理员可发言)(?:[，。]|\])",
+        str(resource.get("note") or ""),
+    )):
+        return "群默认禁止成员发言"
+    for policy in policies:
+        if policy.get("account_id") or policy.get("rule_key") not in {"group.read_only", "group.paid"}:
+            continue
+        automatic = policy.get("origin") == "auto"
+        if automatic and (availability == "can_send" or resource.get("can_send_messages") == 1):
+            if str(resource.get("last_checked_at") or "") >= str(policy.get("updated_at") or ""):
+                continue
+        reason = "全员禁言或只读" if policy["rule_key"] == "group.read_only" else "发言需付费"
+        return ("历史记录显示" if automatic else "人工标记为") + reason
+    return ""
+
+
+async def _annotate_asset_send_restrictions(db: aiosqlite.Connection, targets: list[dict]) -> None:
+    ids = sorted({int(t["tg_resource_id"]) for t in targets if t.get("tg_resource_id")})
+    policies = await _fetch_active_manual_policies_by_resource_ids(db, ids)
+    resources = {}
+    for offset in range(0, len(ids), 500):
+        chunk = ids[offset:offset + 500]
+        placeholders = ",".join("?" for _ in chunk)
+        async with db.execute(
+            f"""SELECT id,tg_chat_id,kind,availability,can_send_messages,last_checked_at,group_mute_confirmed,
+                       CASE WHEN availability='muted' THEN note ELSE '' END AS note
+                FROM tg_resources WHERE id IN ({placeholders})""", chunk,
+        ) as cursor:
+            resources.update((row["id"], dict(row)) for row in await cursor.fetchall())
+    for target in targets:
+        rid = target.get("tg_resource_id")
+        resource = resources.get(rid, {})
+        target["manual_policies"] = policies.get(rid, [])
+        target["availability"] = resource.get("availability") or "unknown"
+        group_id = str(target.get("tg_chat_id") or "")
+        if group_id and resource.get("tg_chat_id") and group_id != str(resource["tg_chat_id"]):
+            target["send_exclusion_reason"] = ""
+        else:
+            target["send_exclusion_reason"] = _asset_send_exclusion_reason(resource, target["manual_policies"])
+
+
+async def _collect_asset_group_message_targets(
+    db: aiosqlite.Connection, account_ids: list[int], config: dict, restricted_groups: list[dict] | None = None,
+) -> list[dict]:
+    targets = await _collect_joined_group_targets(db, account_ids, config, require_same_chat=True)
+    notices = await memberships.filter_candidates(db, targets, account_ids)
+    if restricted_groups is not None:
+        restricted_groups.extend(notices)
+    return [t for t in targets if t["candidate_account_ids"]]
+
+
+async def _collect_joined_group_targets(
+    db: aiosqlite.Connection, account_ids: list[int], config: dict, *, require_same_chat: bool = False,
+) -> list[dict]:
     if not account_ids:
         return []
     placeholders = ",".join("?" for _ in account_ids)
@@ -11987,6 +13664,8 @@ async def _collect_asset_group_message_targets(db: aiosqlite.Connection, account
                 "resource_tags": [],
             },
         )
+        if require_same_chat and memberships.chat_key(item["tg_chat_id"]) != memberships.chat_key(row["tg_chat_id"]):
+            continue  # Never borrow a candidate from another chat that used the same link.
         account_id = int(row["account_id"] or 0)
         if account_id > 0 and account_id not in item["candidate_account_ids"]:
             item["candidate_account_ids"].append(account_id)
@@ -12021,7 +13700,11 @@ async def _collect_asset_group_message_targets(db: aiosqlite.Connection, account
     for item in grouped.values():
         resource_id = item["tg_resource_id"]
         item["resource_tags"] = list(tags_by_resource_id.get(resource_id, [])) if resource_id else []
-    return [item for item in grouped.values() if item["candidate_account_ids"]]
+    targets = await lists.apply_scope(db, config, [item for item in grouped.values() if item["candidate_account_ids"]])
+    await _annotate_asset_send_restrictions(db, targets)
+    if config.get("exclude_unsendable"):
+        targets = [item for item in targets if not item["send_exclusion_reason"]]
+    return targets
 
 
 def _has_selected_asset_group_links(payload: dict) -> bool:
@@ -12041,22 +13724,25 @@ async def _insert_asset_group_message_target_rows(db: aiosqlite.Connection, task
     for target in targets:
         candidates = [int(item) for item in target.get("candidate_account_ids") or [] if int(item) > 0]
         primary = candidates[0] if candidates else None
-        await db.execute(
+        cursor = await db.execute(
             """
             INSERT INTO asset_group_message_targets(task_id, tg_resource_id, group_link, display_link, group_name, tg_chat_id, member_count, candidate_account_ids, primary_account_id, current_account_id, status)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
             """,
             (task_id, target.get("tg_resource_id"), target["group_link"], target["display_link"], target["group_name"], target["tg_chat_id"], target["member_count"], json.dumps(candidates, ensure_ascii=True), primary, primary),
         )
+        target_id = int(cursor.lastrowid or 0)
+        await cursor.close()
+        await db.executemany(
+            "INSERT OR IGNORE INTO asset_group_message_target_accounts(task_id, target_id, account_id) VALUES (?, ?, ?)",
+            [(task_id, target_id, account_id) for account_id in candidates],
+        )
 
 
-async def _replace_asset_group_message_selected_target_snapshot(db: aiosqlite.Connection, task_id: int, account_ids: list[int], config: dict, selected_links: set[str]) -> int:
-    targets = await _collect_asset_group_message_targets(db, account_ids, config)
-    selected_targets = {
-        _normalize_group_link(str(target.get("group_link") or "")): target
-        for target in targets
-        if _normalize_group_link(str(target.get("group_link") or "")) in selected_links
-    }
+async def _replace_asset_group_message_selected_target_snapshot(
+    db: aiosqlite.Connection, task_id: int, targets: list[dict], *, exhausted: set[str] | None = None,
+) -> int:
+    selected_targets = {_normalize_group_link(t["group_link"]): t for t in targets}
     cursor = await db.execute("SELECT id, group_link FROM asset_group_message_targets WHERE task_id = ?", (task_id,))
     existing_rows = await cursor.fetchall()
     await cursor.close()
@@ -12069,6 +13755,19 @@ async def _replace_asset_group_message_selected_target_snapshot(db: aiosqlite.Co
     for link in removed_links:
         row_id = existing_by_link.get(link)
         if row_id:
+            await db.execute("DELETE FROM asset_group_message_target_accounts WHERE task_id = ? AND target_id = ?", (task_id, row_id))
+            if exhausted and link in exhausted:
+                # A resumed period still needs its real success/skip counters.
+                # An empty candidate list keeps this history out of bindings.
+                kept = await db.execute("""UPDATE asset_group_message_targets
+                    SET candidate_account_ids='[]',primary_account_id=NULL,current_account_id=NULL,
+                        status=CASE WHEN status='completed' THEN status ELSE 'blocked' END,
+                        blocked_reason=CASE WHEN status IN ('completed','blocked') THEN blocked_reason
+                            ELSE '群内候选账号均受限，请核实权限或补充可用账号' END,
+                        next_send_at=NULL,updated_at=CURRENT_TIMESTAMP
+                    WHERE id=? AND (send_count+failed_count+skipped_count>0 OR status IN ('completed','blocked'))""", (row_id,))
+                if kept.rowcount:
+                    continue
             await db.execute("DELETE FROM asset_group_message_targets WHERE id = ?", (row_id,))
 
     for link, target in selected_targets.items():
@@ -12080,11 +13779,17 @@ async def _replace_asset_group_message_selected_target_snapshot(db: aiosqlite.Co
                 """
                 UPDATE asset_group_message_targets
                 SET tg_resource_id = ?, group_link = ?, display_link = ?, group_name = ?, tg_chat_id = ?, member_count = ?,
-                    candidate_account_ids = ?, primary_account_id = ?, current_account_id = COALESCE(current_account_id, ?),
+                    candidate_account_ids = ?, primary_account_id = ?, current_account_id = CASE
+                        WHEN current_account_id IN (SELECT value FROM json_each(?)) THEN current_account_id ELSE ? END,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
                 """,
-                (target.get("tg_resource_id"), target["group_link"], target["display_link"], target["group_name"], target["tg_chat_id"], target["member_count"], json.dumps(candidates, ensure_ascii=True), primary, primary, row_id),
+                (target.get("tg_resource_id"), target["group_link"], target["display_link"], target["group_name"], target["tg_chat_id"], target["member_count"], json.dumps(candidates, ensure_ascii=True), primary, json.dumps(candidates), primary, row_id),
+            )
+            await db.execute("DELETE FROM asset_group_message_target_accounts WHERE task_id = ? AND target_id = ? AND account_id NOT IN ({})".format(",".join("?" for _ in candidates) or "0"), [task_id, row_id, *candidates])
+            await db.executemany(
+                "INSERT OR IGNORE INTO asset_group_message_target_accounts(task_id, target_id, account_id) VALUES (?, ?, ?)",
+                [(task_id, row_id, account_id) for account_id in candidates],
             )
         else:
             await _insert_asset_group_message_target_rows(db, task_id, [target])
@@ -12098,7 +13803,13 @@ async def create_asset_group_message_task(payload: dict, next_status: str = "dra
     license_block = await check_can_create_task()
     if license_block:
         return license_block
+    category_block = await check_task_category_quota("asset_group_message")
+    if category_block:
+        return category_block
     config = _normalize_asset_group_message_config_payload(payload)
+    delivery_error = _validate_group_message_delivery_config(_normalize_group_message_config_payload(payload))
+    if delivery_error:
+        return {"ok": False, "message": delivery_error}
     has_selected_links = _has_selected_asset_group_links(payload)
     selected_links = _normalize_selected_asset_group_links(payload)
     async with aiosqlite.connect(DB_PATH) as db:
@@ -12117,8 +13828,9 @@ async def create_asset_group_message_task(payload: dict, next_status: str = "dra
         await cursor.close()
         await _upsert_asset_group_message_config(db, task_id, payload)
         await _upsert_group_message_config(db, task_id, payload)
-        if has_selected_links:
-            await _replace_asset_group_message_selected_target_snapshot(db, task_id, account_ids, config, selected_links)
+        scope_error = await _save_asset_target_scope(db, task_id, config, account_ids, selected_links if has_selected_links else None, payload)
+        if scope_error:
+            return {"ok": False, "message": scope_error}
         await _append_event_log(db, level="info", event_type="asset_group_message_task_saved", message=f"批量群组信息任务已创建: {name}", details={"task_id": task_id, "accounts": len(account_ids), "status": next_status})
         await db.commit()
     return {"ok": True, "id": task_id}
@@ -12129,6 +13841,9 @@ async def update_asset_group_message_task(task_id: int, payload: dict, next_stat
     if not name:
         return {"ok": False, "message": "任务名称为必填项"}
     config = _normalize_asset_group_message_config_payload(payload)
+    delivery_error = _validate_group_message_delivery_config(_normalize_group_message_config_payload(payload))
+    if delivery_error:
+        return {"ok": False, "message": delivery_error}
     has_selected_links = _has_selected_asset_group_links(payload)
     selected_links = _normalize_selected_asset_group_links(payload)
     async with aiosqlite.connect(DB_PATH) as db:
@@ -12149,13 +13864,110 @@ async def update_asset_group_message_task(task_id: int, payload: dict, next_stat
         )
         await _upsert_asset_group_message_config(db, task_id, payload)
         await _upsert_group_message_config(db, task_id, payload)
-        if has_selected_links:
-            await _replace_asset_group_message_selected_target_snapshot(db, task_id, account_ids, config, selected_links)
+        scope_error = await _save_asset_target_scope(db, task_id, config, account_ids, selected_links if has_selected_links else None, payload)
+        if scope_error:
+            return {"ok": False, "message": scope_error}
         await db.commit()
     return {"ok": True, "updated": 1}
 
 
-async def refresh_asset_group_message_targets(task_id: int) -> dict:
+async def _confirmed_asset_scope(db, payload):
+    allowed_links = set(payload.get("selected_group_links") or [])
+    return [r for r in await lists.fetch_results(db, payload["source_result_task_id"])
+            if r["outcome"] == "confirmed" and r["group_link"] in allowed_links]
+
+
+async def _save_asset_target_scope(db, task_id, config, account_ids, selection, payload):
+    """None means no explicit subset. [] is a persisted, non-runnable selection."""
+    list_id = config.get("group_list_id")
+    if payload.get("source_result_task_id"):
+        config["target_scope"] = await _confirmed_asset_scope(db, payload)
+        if not config["target_scope"] or list_id or len(config["target_scope"]) != len(selection or []):
+            return "来源确认结果已变更，请重新加载目标群"
+    if list_id and not await lists.rows(db, "SELECT id FROM asset_group_lists WHERE id=?", (list_id,)):
+        return "目标名单不存在，请重新选择"
+    previous = await lists.rows(db, "SELECT target_scope FROM asset_group_message_task_configs WHERE task_id=?", (task_id,))
+    old_scope = previous[0]["target_scope"] if previous else None
+    if payload.get("follow_entire_list") and not list_id:
+        return "请选择有效名单，不能取消已有目标范围"
+    unscoped = selection is None and not list_id and old_scope is None
+    if unscoped and not config.get("exclude_unsendable"):
+        return None
+    if selection is None and old_scope is not None and not (list_id and payload.get("follow_entire_list")):
+        config["target_scope"] = _json_load_list(old_scope)
+    targets = await _collect_asset_group_message_targets(db, account_ids, config)
+    if selection is not None:
+        targets = [t for t in targets if _normalize_group_link(t["group_link"]) in selection]
+    if old_scope:
+        previous_ids = {g["group_link"]: g["tg_chat_id"] for g in _json_load_list(old_scope) if g.get("tg_chat_id")}
+        if any(t["group_link"] in previous_ids and previous_ids[t["group_link"]] != t.get("tg_chat_id") for t in targets):
+            return "同一群链接指向的群 ID 已变化，请核对目标并新建任务"
+    if not targets and config.get("exclude_unsendable"):
+        return "筛选后没有可用目标群，请调整筛选或重新加载"
+    if list_id and not targets:
+        return "名单与当前账号组没有可用交集，不能保存或启动"
+    if selection and not targets:
+        return "所选群已失效，请重新加载目标"
+    if unscoped or (list_id and payload.get("follow_entire_list") and selection is None):
+        scope = None
+    else:
+        scope = json.dumps(lists.unique_groups(targets), ensure_ascii=False)
+    await db.execute("UPDATE asset_group_message_task_configs SET target_scope=? WHERE task_id=?", (scope, task_id))
+    await _replace_asset_group_message_selected_target_snapshot(db, task_id, targets)
+    return None
+
+
+async def enforce_asset_target_scope(task_id: int) -> dict:
+    config = await fetch_asset_group_message_config(task_id)
+    if not config:
+        return {"ok": False, "restricted": True, "message": "任务不存在"}
+    scoped = lists.restricted(config) or config.get("exclude_unsendable")
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        await db.execute("BEGIN IMMEDIATE")
+        if scoped:
+            accounts = await _bulk_join_expand_account_pool(db, config["account_group_ids"], [])
+            restricted_groups = []
+            targets = await _collect_asset_group_message_targets(db, accounts, config, restricted_groups)
+        else:
+            # A legacy unscoped snapshot must only shrink on resume. Rebuilding
+            # from the pool would silently add new groups to a running period.
+            targets = await lists.rows(db, "SELECT * FROM asset_group_message_targets WHERE task_id=?", (task_id,))
+            restricted_groups = await _filter_asset_snapshot(db, targets, config)
+            if not restricted_groups:
+                return {"ok": True, "restricted": False}
+            targets = [t for t in targets if t["candidate_account_ids"]]
+        if not targets:
+            return {"ok": False, "restricted": True, "total": 0,
+                    "message": "指定目标均不可用，请核实发言权限或补充可用账号后重新加载，不会扩大范围"}
+        exhausted = {_normalize_group_link(t["group_link"]) for t in restricted_groups if not t["available_account_count"]}
+        count = await _replace_asset_group_message_selected_target_snapshot(db, task_id, targets, exhausted=exhausted)
+        await db.commit()
+    return {"ok": count > 0, "restricted": True, "total": count}
+
+
+async def _filter_asset_snapshot(db, targets, config):
+    if not targets:
+        return []
+    pool = set(_json_load_list(config.get("account_ids")))
+    if not pool:
+        pool.update(await _bulk_join_expand_account_pool(db, config.get("account_group_ids") or [], []))
+    for target in targets:
+        target["candidate_account_ids"] = _json_load_list(target.get("candidate_account_ids"))
+        pool.update(target["candidate_account_ids"])
+    return await memberships.filter_candidates(db, targets, list(pool))
+
+
+async def sync_asset_dynamic_lists(task_id: int, period_index: int) -> None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        await db.execute("BEGIN IMMEDIATE")
+        await lists.sync_dynamic(db, task_id, period_index)
+        await lists.remember_restrictions(db, task_id, period_index)
+        await db.commit()
+
+
+async def refresh_asset_group_message_targets(task_id: int, period_index: int | None = None) -> dict:
     config = await fetch_asset_group_message_config(task_id)
     if not config:
         return {"ok": False, "message": "任务不存在"}
@@ -12163,10 +13975,15 @@ async def refresh_asset_group_message_targets(task_id: int) -> dict:
         db.row_factory = aiosqlite.Row
         account_ids = await _bulk_join_expand_account_pool(db, config["account_group_ids"], [])
         targets = await _collect_asset_group_message_targets(db, account_ids, config)
+        if not targets:
+            return {"ok": False, "total": 0, "message": "没有可用目标，请核实发言权限或补充可用账号后重新加载"}
+        if period_index is not None:
+            await db.execute("UPDATE asset_group_message_task_configs SET current_period=? WHERE task_id=?", (period_index, task_id))
+        await db.execute("DELETE FROM asset_group_message_target_accounts WHERE task_id = ?", (task_id,))
         await db.execute("DELETE FROM asset_group_message_targets WHERE task_id = ?", (task_id,))
         await _insert_asset_group_message_target_rows(db, task_id, targets)
         await db.commit()
-    return {"ok": True, "total": len(targets), "account_count": len(account_ids)}
+    return {"ok": True, "total": len(targets), "account_count": len({a for t in targets for a in t["candidate_account_ids"]})}
 
 
 async def fetch_asset_group_message_task_detail(task_id: int) -> dict:
@@ -12175,28 +13992,1690 @@ async def fetch_asset_group_message_task_detail(task_id: int) -> dict:
         return {"ok": False, "message": "任务不存在"}
     group_message_config = await fetch_group_message_config(task_id)
     progress = await fetch_asset_group_message_progress(task_id)
-    return {"ok": True, **config, "asset_group_message_config": config, "group_message_config": group_message_config, "targets": progress.get("targets", [])}
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        results = await lists.fetch_results(db, task_id, config.get("current_period", 0), progress["targets"])
+        await _annotate_asset_send_restrictions(db, progress["targets"])
+    return {"ok": True, **config, "asset_group_message_config": config, "group_message_config": group_message_config,
+            "targets": progress["targets"], "restricted_groups": progress["restricted_groups"], "group_results": results}
 
 
 async def fetch_asset_group_message_progress(task_id: int) -> dict:
+    config = await fetch_asset_group_message_config(task_id) or {}
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
+        cursor = await db.execute("SELECT status FROM tasks WHERE id = ?", (task_id,))
+        task_row = await cursor.fetchone()
+        await cursor.close()
+        task_status = str(task_row["status"] or "") if task_row else ""
         cursor = await db.execute("SELECT * FROM asset_group_message_targets WHERE task_id = ? ORDER BY id ASC", (task_id,))
         targets = [dict(row) for row in await cursor.fetchall()]
         await cursor.close()
+        restricted_groups = await _filter_asset_snapshot(db, targets, config)
     success = sum(int(item.get("send_count") or 0) for item in targets)
     failed = sum(int(item.get("failed_count") or 0) for item in targets)
     skipped = sum(int(item.get("skipped_count") or 0) for item in targets)
     pending = sum(1 for item in targets if str(item.get("status") or "") in {"pending", "running"})
-    unfinished = sum(1 for item in targets if str(item.get("status") or "") not in {"completed"})
+    cooling = sum(1 for item in targets if str(item.get("status") or "") == "cooling")
+    blocked = sum(1 for item in targets if str(item.get("status") or "") == "blocked")
+    completed_groups = sum(1 for item in targets if str(item.get("status") or "") == "completed")
+    unfinished = sum(1 for item in targets if str(item.get("status") or "") not in {"completed", "blocked"})
     async with aiosqlite.connect(DB_PATH) as db:
-        cursor = await db.execute("SELECT COUNT(*) FROM group_message_send_records WHERE task_id = ? AND status = 'pending'", (task_id,))
+        cursor = await db.execute(
+            "SELECT COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0), COALESCE(SUM(network_switch_count), 0) FROM group_message_send_records WHERE task_id = ?",
+            (task_id,),
+        )
         row = await cursor.fetchone()
         await cursor.close()
     retry = int(row[0] or 0) if row else 0
+    network_switch_count = int(row[1] or 0) if row else 0
+    involved_accounts = set()
     for item in targets:
-        item["candidate_account_ids"] = _json_load_list(item.get("candidate_account_ids"))
-    return {"ok": True, "total": len(targets), "success": success, "failed": failed, "skipped": skipped, "retry": retry, "pending": pending, "unfinished": unfinished, "targets": targets}
+        involved_accounts.update(int(account_id) for account_id in item["candidate_account_ids"] if int(account_id) > 0)
+    end_condition = str(config.get("end_condition") or "success_total")
+    if end_condition == "per_group_complete":
+        per_group_limit = max(1, int(config.get("per_group_send_limit") or 1))
+        required_successes = len(targets) * per_group_limit
+        goal_met = bool(targets) and all(int(item.get("send_count") or 0) >= per_group_limit for item in targets)
+    else:
+        required_successes = max(1, int(config.get("total_success_target") or 1))
+        goal_met = success >= required_successes
+    if task_status in {"failed", "stopped", "paused"}:
+        outcome = task_status
+    elif blocked:
+        outcome = "partial"
+    elif goal_met or task_status == "completed":
+        outcome = "completed"
+    else:
+        outcome = "running"
+    return {
+        "ok": True,
+        "total": len(targets),
+        "success": success,
+        "required_successes": required_successes,
+        "missing_successes": max(0, required_successes - success),
+        "goal_met": goal_met,
+        "failed": failed,
+        "skipped": skipped,
+        "retry": retry,
+        "pending": pending,
+        "cooling": cooling,
+        "blocked": blocked,
+        "completed_groups": completed_groups,
+        "involved_account_count": len(involved_accounts),
+        "restricted_groups": restricted_groups,
+        "network_switch_count": network_switch_count,
+        "task_status": task_status,
+        "unfinished": unfinished,
+        "outcome": outcome,
+        "targets": targets,
+    }
+
+
+async def reset_asset_group_message_runtime(task_id: int) -> dict:
+    """Clear all execution results so an asset message task can start fresh."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            "SELECT status FROM tasks WHERE id = ? AND category = 'asset_group_message'",
+            (task_id,),
+        )
+        task_row = await cursor.fetchone()
+        await cursor.close()
+        if task_row is None:
+            return {"ok": False, "message": "批量群组信息任务不存在"}
+        if str(task_row["status"] or "").lower() == "running":
+            return {"ok": False, "message": "任务运行中不能重置执行记录，请先停止任务"}
+
+        target_cursor = await db.execute(
+            "SELECT COUNT(*) FROM asset_group_message_targets WHERE task_id = ?",
+            (task_id,),
+        )
+        reset_targets = int((await target_cursor.fetchone())[0] or 0)
+        await target_cursor.close()
+        record_cursor = await db.execute(
+            "SELECT COUNT(*) FROM group_message_send_records WHERE task_id = ?",
+            (task_id,),
+        )
+        await db.execute("UPDATE asset_group_message_task_configs SET current_period=0 WHERE task_id=?", (task_id,))
+        deleted_records = int((await record_cursor.fetchone())[0] or 0)
+        await record_cursor.close()
+
+        await db.execute(
+            """
+            UPDATE asset_group_message_targets
+            SET send_count = 0,
+                failed_count = 0,
+                skipped_count = 0,
+                status = 'pending',
+                next_send_at = NULL,
+                last_sent_at = NULL,
+                error_message = '',
+                blocked_reason_code = '',
+                blocked_reason = '',
+                retry_count = 0,
+                completed_at = NULL,
+                current_account_id = primary_account_id,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE task_id = ?
+            """,
+            (task_id,),
+        )
+        await db.execute(
+            """
+            UPDATE asset_group_message_target_accounts
+            SET status = 'ready',
+                retry_count = 0,
+                next_retry_at = NULL,
+                last_error_code = '',
+                last_error_message = '',
+                network_switch_count = 0,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE task_id = ?
+            """,
+            (task_id,),
+        )
+        await db.execute("DELETE FROM group_message_delivery_checks WHERE task_id = ?", (task_id,))
+        await db.execute("DELETE FROM group_message_send_records WHERE task_id = ?", (task_id,))
+        await _append_event_log(
+            db,
+            level="warning",
+            event_type="asset_group_message_task_runtime_reset",
+            message=f"批量群组信息任务 {task_id} 已重置执行记录",
+            details={"task_id": task_id, "reset_targets": reset_targets, "deleted_records": deleted_records},
+        )
+        await db.commit()
+    return {"ok": True, "reset_targets": reset_targets, "deleted_records": deleted_records}
+
+
+# ============================================================================
+# AI Group Engagement Task Functions
+# ============================================================================
+
+
+def _normalize_group_engagement_config(payload: dict) -> dict:
+    raw = payload.get("group_engagement_config") or {}
+    if not isinstance(raw, dict):
+        raw = {}
+    return {
+        "account_group_ids": _bulk_join_normalized_ids(raw.get("account_group_ids") or payload.get("account_group_ids") or []),
+        "trigger_keywords": str(raw.get("trigger_keywords") or "").strip(),
+        "detection_mode": _enum_text(raw.get("detection_mode"), {"hybrid", "keywords", "semantic"}, "hybrid"),
+        "engagement_level": _enum_text(raw.get("engagement_level"), {"conservative", "balanced", "active"}, "balanced"),
+        "active_window_start": str(raw.get("active_window_start") or "09:00")[:5],
+        "active_window_end": str(raw.get("active_window_end") or "22:00")[:5],
+        "analysis_interval_seconds": _bounded_int(raw.get("analysis_interval_seconds"), 300, 30, 86400),
+        "group_cooldown_seconds": _bounded_int(raw.get("group_cooldown_seconds"), 900, 0, 86400),
+        "daily_auto_reply_limit": _bounded_int(raw.get("daily_auto_reply_limit"), 6, 0, 1000),
+        "daily_proactive_limit": _bounded_int(raw.get("daily_proactive_limit"), 6, 0, 100),
+        "review_expiry_minutes": _bounded_int(raw.get("review_expiry_minutes"), 30, 1, 1440),
+        "context_message_limit": _bounded_int(raw.get("context_message_limit"), 20, 5, 100),
+        "allow_reply_reference": bool(raw.get("allow_reply_reference", False)),
+        "allow_user_mention": bool(raw.get("allow_user_mention", False)),
+        "mandatory_reply_on_mention_or_reply": bool(raw.get("mandatory_reply_on_mention_or_reply", False)),
+        "proactive_enabled": bool(raw.get("proactive_enabled", False)),
+        "auto_send_enabled": bool(raw.get("auto_send_enabled", False)),
+        "auto_send_confidence_threshold": _bounded_int(raw.get("auto_send_confidence_threshold"), 85, 50, 100),
+        "opportunity_retention_limit": _bounded_int(raw.get("opportunity_retention_limit"), 0, 0, 100000),
+        "proactive_materials": str(raw.get("proactive_materials") or "").strip(),
+        "ai_knowledge_base_source": _enum_text(raw.get("ai_knowledge_base_source"), {"default", "select", "custom"}, "default"),
+        "ai_knowledge_base_id": _bounded_int(raw.get("ai_knowledge_base_id"), 0, 0) or None,
+        "ai_knowledge_base": str(raw.get("ai_knowledge_base") or "").strip(),
+        "dm_reply_mode": _enum_text(raw.get("dm_reply_mode"), {"manual", "ai"}, "manual"),
+    }
+
+
+def _decode_group_engagement_config(row: dict | None) -> dict:
+    defaults = _normalize_group_engagement_config({})
+    if not row:
+        return defaults
+    item = {**defaults, **{key: value for key, value in dict(row).items() if value is not None}}
+    item["account_group_ids"] = _json_load_list(item.get("account_group_ids"))
+    for key in ("allow_reply_reference", "allow_user_mention", "mandatory_reply_on_mention_or_reply", "proactive_enabled", "auto_send_enabled"):
+        item[key] = bool(item.get(key))
+    item["ai_knowledge_base_id"] = int(item.get("ai_knowledge_base_id") or 0) or None
+    return item
+
+
+AI_PERSONA_FIELDS = (
+    "nickname", "gender", "age", "city", "occupation", "personality_tags",
+    "speaking_style", "emoji_frequency", "reply_length",
+    "background", "interests", "expertise_tags", "current_focus",
+    "allow_product_mention", "lead_style", "lead_principles",
+    "interaction_principles", "prohibited_behaviors", "special_restrictions",
+)
+AI_PERSONA_LIST_FIELDS = {"personality_tags", "interests", "expertise_tags", "prohibited_behaviors"}
+AI_PERSONA_TEXT_FIELDS = set(AI_PERSONA_FIELDS) - AI_PERSONA_LIST_FIELDS - {"age", "allow_product_mention"}
+
+
+def _clean_persona_list(value: object) -> list[str]:
+    raw_items = _json_load_list(value) if isinstance(value, str) else value if isinstance(value, list) else []
+    result: list[str] = []
+    for raw in raw_items:
+        item = str(raw or "").strip()[:80]
+        if item and item not in result:
+            result.append(item)
+    return result[:30]
+
+
+def _normalize_ai_persona_payload(payload: dict) -> dict:
+    nickname = str(payload.get("nickname") or payload.get("assistant_name") or "").strip()
+    speaking_style = str(payload.get("speaking_style") or payload.get("tone") or payload.get("identity_text") or "").strip()
+    interaction_principles = str(payload.get("interaction_principles") or payload.get("response_rules") or payload.get("responsibilities") or "").strip()
+    expertise_tags = _clean_persona_list(payload.get("expertise_tags"))
+    if not expertise_tags and str(payload.get("expertise") or "").strip():
+        expertise_tags = [str(payload.get("expertise") or "").strip()]
+    prohibited_behaviors = _clean_persona_list(payload.get("prohibited_behaviors"))
+    if not prohibited_behaviors and str(payload.get("prohibited_content") or "").strip():
+        prohibited_behaviors = [str(payload.get("prohibited_content") or "").strip()]
+    try:
+        age = max(0, min(int(payload.get("age") or 0), 120))
+    except (TypeError, ValueError):
+        age = 0
+    emoji_frequency = _enum_text(payload.get("emoji_frequency"), {"rarely", "occasionally", "normal", "often"}, "normal")
+    reply_length = _enum_text(payload.get("reply_length"), {"short", "medium", "longer"}, "medium")
+    lead_style = _enum_text(payload.get("lead_style"), {"never", "when_asked", "personal_experience", "natural_recommendation"}, "never")
+    return {
+        "nickname": nickname,
+        "gender": str(payload.get("gender") or "").strip(),
+        "age": age,
+        "city": str(payload.get("city") or "").strip(),
+        "occupation": str(payload.get("occupation") or "").strip(),
+        "personality_tags": _clean_persona_list(payload.get("personality_tags")),
+        "speaking_style": speaking_style,
+        "emoji_frequency": emoji_frequency,
+        "reply_length": reply_length,
+        "background": str(payload.get("background") or payload.get("identity_text") or "").strip(),
+        "interests": _clean_persona_list(payload.get("interests")),
+        "expertise_tags": expertise_tags,
+        "current_focus": str(payload.get("current_focus") or "").strip(),
+        "allow_product_mention": bool(payload.get("allow_product_mention")),
+        "lead_style": lead_style,
+        "lead_principles": str(payload.get("lead_principles") or payload.get("allowed_cta") or "").strip(),
+        "interaction_principles": interaction_principles,
+        "prohibited_behaviors": prohibited_behaviors,
+        "special_restrictions": str(payload.get("special_restrictions") or "").strip(),
+    }
+
+
+def _persona_db_value(field: str, value: object) -> object:
+    if field in AI_PERSONA_LIST_FIELDS:
+        return json.dumps(value if isinstance(value, list) else [], ensure_ascii=False)
+    if field == "allow_product_mention":
+        return int(bool(value))
+    return value
+
+
+def _decode_ai_persona_row(row: dict) -> dict:
+    item = dict(row)
+    legacy_payload = {
+        "assistant_name": item.get("assistant_name"),
+        "identity_text": item.get("identity_text"),
+        "responsibilities": item.get("responsibilities"),
+        "expertise": item.get("expertise"),
+        "tone": item.get("tone"),
+        "response_rules": item.get("response_rules"),
+        "allowed_cta": item.get("allowed_cta"),
+        "prohibited_content": item.get("prohibited_content"),
+    }
+    normalized = _normalize_ai_persona_payload({**legacy_payload, **item})
+    item = {key: item.get(key) for key in ("account_id", "preset_id", "bound_account_count", "bound_target_count", "display_name", "phone", "id", "name", "builtin_key", "created_at", "updated_at") if key in item}
+    item.update(normalized)
+    item["complete"] = bool(item["nickname"] and item["speaking_style"] and item["interaction_principles"])
+    return item
+
+
+async def fetch_account_ai_persona(account_id: int) -> dict:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            """
+            SELECT a.id AS account_id, a.display_name, a.phone, p.*, a.id AS account_id
+            FROM accounts a
+            LEFT JOIN account_ai_personas p ON p.account_id = a.id
+            WHERE a.id = ?
+            """,
+            (int(account_id),),
+        )
+        row = await cursor.fetchone()
+        await cursor.close()
+    if not row:
+        return {"ok": False, "message": "账号不存在"}
+    item = _decode_ai_persona_row(dict(row))
+    return {"ok": True, "item": item}
+
+
+async def fetch_group_engagement_target_persona(target_id: int, account_id: int | None = None) -> dict:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            "SELECT account_id, persona_preset_id FROM group_engagement_targets WHERE id = ?",
+            (int(target_id),),
+        )
+        target = await cursor.fetchone()
+        await cursor.close()
+        if target:
+            resolved_account_id = int(target["account_id"] or 0)
+            preset_id = int(target["persona_preset_id"] or 0)
+        else:
+            resolved_account_id = int(account_id or 0)
+            preset_id = 0
+        if preset_id > 0:
+            cursor = await db.execute("SELECT * FROM ai_persona_presets WHERE id = ?", (preset_id,))
+            preset = await cursor.fetchone()
+            await cursor.close()
+            if preset:
+                item = _decode_ai_persona_row(dict(preset))
+                item["account_id"] = resolved_account_id
+                item["preset_id"] = preset_id
+                item["persona_source"] = "target"
+                return {"ok": True, "item": item}
+    if resolved_account_id <= 0:
+        return {"ok": False, "message": "目标群不存在或未配置客服账号"}
+    result = await fetch_account_ai_persona(resolved_account_id)
+    if result.get("ok"):
+        result["item"]["persona_source"] = "account_default"
+    return result
+
+
+async def upsert_account_ai_persona(account_id: int, payload: dict) -> dict:
+    normalized = _normalize_ai_persona_payload(payload)
+    values = [_persona_db_value(field, normalized[field]) for field in AI_PERSONA_FIELDS]
+    try:
+        preset_id = int(payload.get("preset_id") or 0) or None
+    except (TypeError, ValueError):
+        preset_id = None
+    synced_account_ids = [int(account_id)]
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute("SELECT 1 FROM accounts WHERE id = ?", (int(account_id),))
+        exists = await cursor.fetchone()
+        await cursor.close()
+        if not exists:
+            return {"ok": False, "message": "账号不存在"}
+        if preset_id is not None:
+            cursor = await db.execute("SELECT 1 FROM ai_persona_presets WHERE id = ?", (preset_id,))
+            preset_exists = await cursor.fetchone()
+            await cursor.close()
+            if not preset_exists:
+                return {"ok": False, "message": "绑定的自定义人设不存在"}
+            await db.execute(
+                f"""
+                UPDATE ai_persona_presets
+                SET {', '.join(f'{field} = ?' for field in AI_PERSONA_PRESET_FIELDS)},
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (*values, preset_id),
+            )
+        await db.execute(
+            f"""
+            INSERT INTO account_ai_personas(account_id, preset_id, {', '.join(AI_PERSONA_FIELDS)}, updated_at)
+            VALUES (?, ?, {', '.join('?' for _ in AI_PERSONA_FIELDS)}, CURRENT_TIMESTAMP)
+            ON CONFLICT(account_id) DO UPDATE SET
+                preset_id = excluded.preset_id,
+                {', '.join(f'{field} = excluded.{field}' for field in AI_PERSONA_FIELDS)},
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (int(account_id), preset_id, *values),
+        )
+        if preset_id is not None:
+            await db.execute(
+                f"""
+                UPDATE account_ai_personas
+                SET {', '.join(f'{field} = ?' for field in AI_PERSONA_FIELDS)},
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE preset_id = ?
+                """,
+                (*values, preset_id),
+            )
+            cursor = await db.execute(
+                "SELECT account_id FROM account_ai_personas WHERE preset_id = ? ORDER BY account_id",
+                (preset_id,),
+            )
+            synced_account_ids = [int(row[0]) for row in await cursor.fetchall()]
+            await cursor.close()
+        await db.commit()
+    result = await fetch_account_ai_persona(account_id)
+    result["synced_account_ids"] = synced_account_ids
+    result["synced_account_count"] = len(synced_account_ids)
+    if preset_id is not None:
+        presets = (await fetch_ai_persona_presets())["items"]
+        result["preset_item"] = next(item for item in presets if int(item["id"]) == preset_id)
+    return result
+
+
+async def bind_account_ai_persona_preset(account_id: int, preset_id: int) -> dict:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute("SELECT 1 FROM accounts WHERE id = ?", (int(account_id),))
+        account_exists = await cursor.fetchone()
+        await cursor.close()
+        if not account_exists:
+            return {"ok": False, "message": "账号不存在"}
+        cursor = await db.execute("SELECT * FROM ai_persona_presets WHERE id = ?", (int(preset_id),))
+        preset_row = await cursor.fetchone()
+        await cursor.close()
+        if not preset_row:
+            return {"ok": False, "message": "要绑定的人设不存在"}
+        preset = _decode_ai_persona_row(dict(preset_row))
+        values = [_persona_db_value(field, preset[field]) for field in AI_PERSONA_FIELDS]
+        await db.execute(
+            f"""
+            INSERT INTO account_ai_personas(account_id, preset_id, {', '.join(AI_PERSONA_FIELDS)}, updated_at)
+            VALUES (?, ?, {', '.join('?' for _ in AI_PERSONA_FIELDS)}, CURRENT_TIMESTAMP)
+            ON CONFLICT(account_id) DO UPDATE SET
+                preset_id = excluded.preset_id,
+                {', '.join(f'{field} = excluded.{field}' for field in AI_PERSONA_FIELDS)},
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (int(account_id), int(preset_id), *values),
+        )
+        await db.commit()
+    result = await fetch_account_ai_persona(account_id)
+    result["preset_item"] = next(
+        item for item in (await fetch_ai_persona_presets())["items"] if int(item["id"]) == int(preset_id)
+    )
+    return result
+
+
+AI_PERSONA_PRESET_FIELDS = AI_PERSONA_FIELDS
+
+
+async def _ensure_builtin_ai_persona_presets(db: aiosqlite.Connection) -> None:
+    active_keys = [str(item["builtin_key"]) for item in BUILTIN_AI_PERSONA_PRESETS]
+    placeholders = ",".join("?" for _ in active_keys)
+    cursor = await db.execute(
+        f"SELECT id FROM ai_persona_presets WHERE builtin_key <> '' AND builtin_key NOT IN ({placeholders})",
+        active_keys,
+    )
+    obsolete_ids = [int(row[0]) for row in await cursor.fetchall()]
+    await cursor.close()
+    if obsolete_ids:
+        obsolete_placeholders = ",".join("?" for _ in obsolete_ids)
+        await db.execute(
+            f"UPDATE account_ai_personas SET preset_id = NULL WHERE preset_id IN ({obsolete_placeholders})",
+            obsolete_ids,
+        )
+        await db.execute(
+            f"DELETE FROM ai_persona_presets WHERE id IN ({obsolete_placeholders})",
+            obsolete_ids,
+        )
+
+    for definition in BUILTIN_AI_PERSONA_PRESETS:
+        builtin_key = str(definition["builtin_key"])
+        cursor = await db.execute("SELECT 1 FROM ai_persona_presets WHERE builtin_key = ?", (builtin_key,))
+        exists = await cursor.fetchone()
+        await cursor.close()
+        if exists:
+            continue
+        name = str(definition["name"])
+        cursor = await db.execute("SELECT 1 FROM ai_persona_presets WHERE name = ? COLLATE NOCASE", (name,))
+        name_exists = await cursor.fetchone()
+        await cursor.close()
+        if name_exists:
+            name = f"{name}（内置）"
+        persona = _normalize_ai_persona_payload(definition)
+        await db.execute(
+            f"INSERT INTO ai_persona_presets(name, builtin_key, {', '.join(AI_PERSONA_PRESET_FIELDS)}) VALUES (?, ?, {', '.join('?' for _ in AI_PERSONA_PRESET_FIELDS)})",
+            (name, builtin_key, *[_persona_db_value(field, persona[field]) for field in AI_PERSONA_PRESET_FIELDS]),
+        )
+
+
+def _normalize_ai_persona_preset_payload(payload: dict) -> tuple[str, dict, str]:
+    name = str(payload.get("name") or "").strip()
+    persona = _normalize_ai_persona_payload(payload)
+    if not name:
+        return name, persona, "请输入自定义人设名称"
+    if not persona["nickname"] or not persona["speaking_style"] or not persona["interaction_principles"]:
+        return name, persona, "请先补全昵称、说话风格详细描述和互动原则"
+    return name, persona, ""
+
+
+async def fetch_ai_persona_presets() -> dict:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            f"""
+            SELECT preset.id, preset.name, preset.builtin_key,
+                   {', '.join(f'preset.{field}' for field in AI_PERSONA_PRESET_FIELDS)},
+                   preset.created_at, preset.updated_at,
+                   (SELECT COUNT(*) FROM account_ai_personas AS account WHERE account.preset_id = preset.id) AS bound_account_count,
+                   (SELECT COUNT(*) FROM group_engagement_targets AS target WHERE target.persona_preset_id = preset.id) AS bound_target_count
+            FROM ai_persona_presets AS preset
+            ORDER BY preset.updated_at DESC, preset.id DESC
+            """
+        )
+        items = [_decode_ai_persona_row(dict(row)) for row in await cursor.fetchall()]
+        await cursor.close()
+    return {"ok": True, "items": items}
+
+
+async def create_ai_persona_preset(payload: dict) -> dict:
+    name, persona, error = _normalize_ai_persona_preset_payload(payload)
+    if error:
+        return {"ok": False, "message": error}
+    try:
+        async with aiosqlite.connect(DB_PATH) as db:
+            cursor = await db.execute(
+                f"INSERT INTO ai_persona_presets(name, {', '.join(AI_PERSONA_PRESET_FIELDS)}) VALUES (?, {', '.join('?' for _ in AI_PERSONA_PRESET_FIELDS)})",
+                (name, *[_persona_db_value(field, persona[field]) for field in AI_PERSONA_PRESET_FIELDS]),
+            )
+            preset_id = int(cursor.lastrowid or 0)
+            await cursor.close()
+            await db.commit()
+    except aiosqlite.IntegrityError:
+        return {"ok": False, "message": "已存在同名自定义人设"}
+    items = (await fetch_ai_persona_presets())["items"]
+    return {"ok": True, "item": next(item for item in items if int(item["id"]) == preset_id)}
+
+
+async def update_ai_persona_preset(preset_id: int, payload: dict) -> dict:
+    name, persona, error = _normalize_ai_persona_preset_payload(payload)
+    if error:
+        return {"ok": False, "message": error}
+    try:
+        async with aiosqlite.connect(DB_PATH) as db:
+            cursor = await db.execute(
+                f"UPDATE ai_persona_presets SET name = ?, {', '.join(f'{field} = ?' for field in AI_PERSONA_PRESET_FIELDS)}, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (name, *[_persona_db_value(field, persona[field]) for field in AI_PERSONA_PRESET_FIELDS], int(preset_id)),
+            )
+            updated = cursor.rowcount
+            await cursor.close()
+            synced_account_ids: list[int] = []
+            if updated:
+                cursor = await db.execute(
+                    "SELECT account_id FROM account_ai_personas WHERE preset_id = ? ORDER BY account_id",
+                    (int(preset_id),),
+                )
+                synced_account_ids = [int(row[0]) for row in await cursor.fetchall()]
+                await cursor.close()
+                await db.execute(
+                    f"""
+                    UPDATE account_ai_personas
+                    SET {', '.join(f'{field} = ?' for field in AI_PERSONA_PRESET_FIELDS)},
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE preset_id = ?
+                    """,
+                    (*[_persona_db_value(field, persona[field]) for field in AI_PERSONA_PRESET_FIELDS], int(preset_id)),
+                )
+            await db.commit()
+    except aiosqlite.IntegrityError:
+        return {"ok": False, "message": "已存在同名自定义人设"}
+    if not updated:
+        return {"ok": False, "message": "自定义人设不存在"}
+    items = (await fetch_ai_persona_presets())["items"]
+    return {
+        "ok": True,
+        "item": next(item for item in items if int(item["id"]) == int(preset_id)),
+        "synced_account_ids": synced_account_ids,
+        "synced_account_count": len(synced_account_ids),
+    }
+
+
+async def delete_ai_persona_preset(preset_id: int) -> dict:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute("SELECT builtin_key FROM ai_persona_presets WHERE id = ?", (int(preset_id),))
+        preset_row = await cursor.fetchone()
+        await cursor.close()
+        if preset_row and str(preset_row[0] or ""):
+            return {"ok": False, "message": "内置人设不能删除，可以修改名称和内容"}
+        cursor = await db.execute("SELECT COUNT(*) FROM account_ai_personas WHERE preset_id = ?", (int(preset_id),))
+        unlinked_count = int((await cursor.fetchone())[0] or 0)
+        await cursor.close()
+        cursor = await db.execute("SELECT COUNT(*) FROM group_engagement_targets WHERE persona_preset_id = ?", (int(preset_id),))
+        unlinked_target_count = int((await cursor.fetchone())[0] or 0)
+        await cursor.close()
+        await db.execute("UPDATE account_ai_personas SET preset_id = NULL WHERE preset_id = ?", (int(preset_id),))
+        await db.execute("UPDATE group_engagement_targets SET persona_preset_id = NULL WHERE persona_preset_id = ?", (int(preset_id),))
+        cursor = await db.execute("DELETE FROM ai_persona_presets WHERE id = ?", (int(preset_id),))
+        deleted = cursor.rowcount
+        await cursor.close()
+        await db.commit()
+    if not deleted:
+        return {"ok": False, "message": "自定义人设不存在"}
+    return {"ok": True, "deleted": 1, "unlinked_account_count": unlinked_count, "unlinked_target_count": unlinked_target_count}
+
+
+async def preview_group_engagement_targets(payload: dict) -> dict:
+    config = _normalize_group_engagement_config(payload)
+    asset_raw = payload.get("target_filters") or {}
+    asset_config = _normalize_asset_group_message_config_payload({
+        "account_group_ids": config["account_group_ids"],
+        "asset_group_message_config": {**asset_raw, "account_group_ids": config["account_group_ids"]},
+    })
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        account_ids = await _bulk_join_expand_account_pool(db, config["account_group_ids"], [])
+        targets = await _collect_joined_group_targets(db, account_ids, asset_config)
+        if account_ids:
+            placeholders = ",".join("?" for _ in account_ids)
+            cursor = await db.execute(
+                f"SELECT account_id, nickname, speaking_style, interaction_principles FROM account_ai_personas WHERE account_id IN ({placeholders})",
+                account_ids,
+            )
+            persona_rows = await cursor.fetchall()
+            await cursor.close()
+        else:
+            persona_rows = []
+    persona_complete = {
+        int(row["account_id"]): bool(str(row["nickname"] or "").strip() and str(row["speaking_style"] or "").strip() and str(row["interaction_principles"] or "").strip())
+        for row in persona_rows
+    }
+    persona_names = {
+        int(row["account_id"]): str(row["nickname"] or "").strip()
+        for row in persona_rows
+    }
+    for target in targets:
+        target["candidate_persona_status"] = {
+            str(account_id): bool(persona_complete.get(int(account_id), False))
+            for account_id in target.get("candidate_account_ids") or []
+        }
+        target["candidate_persona_names"] = {
+            str(account_id): persona_names[int(account_id)]
+            for account_id in target.get("candidate_account_ids") or []
+            if persona_names.get(int(account_id))
+        }
+    return {"ok": True, "items": targets, "total": len(targets), "account_count": len(account_ids)}
+
+
+async def _upsert_group_engagement_config(db: aiosqlite.Connection, task_id: int, payload: dict) -> None:
+    config = _normalize_group_engagement_config(payload)
+    await db.execute(
+        """
+        INSERT INTO group_engagement_task_configs(
+            task_id, account_group_ids, trigger_keywords, detection_mode, engagement_level,
+            active_window_start, active_window_end, analysis_interval_seconds, group_cooldown_seconds,
+            daily_auto_reply_limit, daily_proactive_limit, review_expiry_minutes,
+            context_message_limit, allow_reply_reference, allow_user_mention, mandatory_reply_on_mention_or_reply,
+            proactive_enabled, auto_send_enabled, auto_send_confidence_threshold, opportunity_retention_limit,
+            proactive_materials, ai_knowledge_base_source,
+            ai_knowledge_base_id, ai_knowledge_base, dm_reply_mode, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(task_id) DO UPDATE SET
+            account_group_ids = excluded.account_group_ids,
+            trigger_keywords = excluded.trigger_keywords,
+            detection_mode = excluded.detection_mode,
+            engagement_level = excluded.engagement_level,
+            active_window_start = excluded.active_window_start,
+            active_window_end = excluded.active_window_end,
+            analysis_interval_seconds = excluded.analysis_interval_seconds,
+            group_cooldown_seconds = excluded.group_cooldown_seconds,
+            daily_auto_reply_limit = excluded.daily_auto_reply_limit,
+            daily_proactive_limit = excluded.daily_proactive_limit,
+            review_expiry_minutes = excluded.review_expiry_minutes,
+            context_message_limit = excluded.context_message_limit,
+            allow_reply_reference = excluded.allow_reply_reference,
+            allow_user_mention = excluded.allow_user_mention,
+            mandatory_reply_on_mention_or_reply = excluded.mandatory_reply_on_mention_or_reply,
+            proactive_enabled = excluded.proactive_enabled,
+            auto_send_enabled = excluded.auto_send_enabled,
+            auto_send_confidence_threshold = excluded.auto_send_confidence_threshold,
+            opportunity_retention_limit = excluded.opportunity_retention_limit,
+            proactive_materials = excluded.proactive_materials,
+            ai_knowledge_base_source = excluded.ai_knowledge_base_source,
+            ai_knowledge_base_id = excluded.ai_knowledge_base_id,
+            ai_knowledge_base = excluded.ai_knowledge_base,
+            dm_reply_mode = excluded.dm_reply_mode,
+            updated_at = CURRENT_TIMESTAMP
+        """,
+        (
+            task_id, json.dumps(config["account_group_ids"], ensure_ascii=True), config["trigger_keywords"], config["detection_mode"], config["engagement_level"],
+            config["active_window_start"], config["active_window_end"], config["analysis_interval_seconds"], config["group_cooldown_seconds"],
+            config["daily_auto_reply_limit"], config["daily_proactive_limit"], config["review_expiry_minutes"],
+            config["context_message_limit"], 1 if config["allow_reply_reference"] else 0,
+            1 if config["allow_user_mention"] else 0, 1 if config["mandatory_reply_on_mention_or_reply"] else 0,
+            1 if config["proactive_enabled"] else 0,
+            1 if config["auto_send_enabled"] else 0,
+            config["auto_send_confidence_threshold"],
+            config["opportunity_retention_limit"],
+            config["proactive_materials"], config["ai_knowledge_base_source"], config["ai_knowledge_base_id"],
+            config["ai_knowledge_base"], config["dm_reply_mode"],
+        ),
+    )
+    await _prune_group_engagement_opportunities(db, task_id, config["opportunity_retention_limit"])
+
+
+async def _validate_group_engagement_targets(db: aiosqlite.Connection, payload: dict, config: dict) -> tuple[list[dict], list[int], str]:
+    requested = payload.get("targets") or []
+    if not isinstance(requested, list) or not requested:
+        return [], [], "请至少选择一个目标群"
+    account_ids = await _bulk_join_expand_account_pool(db, config["account_group_ids"], [])
+    asset_config = _normalize_asset_group_message_config_payload({
+        "account_group_ids": config["account_group_ids"],
+        "asset_group_message_config": {"account_group_ids": config["account_group_ids"]},
+    })
+    available = await _collect_joined_group_targets(db, account_ids, asset_config)
+    available_by_link = {_normalize_group_link(str(item.get("group_link") or "")): item for item in available}
+    validated: list[dict] = []
+    assigned_accounts: list[int] = []
+    seen: set[str] = set()
+    for raw in requested:
+        if not isinstance(raw, dict):
+            continue
+        link = _normalize_group_link(str(raw.get("group_link") or ""))
+        try:
+            account_id = int(raw.get("account_id") or 0)
+        except (TypeError, ValueError):
+            account_id = 0
+        try:
+            persona_preset_id = int(raw.get("persona_preset_id") or 0)
+        except (TypeError, ValueError):
+            persona_preset_id = 0
+        target = available_by_link.get(link)
+        if not target:
+            return [], [], f"目标群不在所选账号的群资产中：{link or '-'}"
+        candidates = [int(item) for item in target.get("candidate_account_ids") or []]
+        if account_id not in candidates:
+            return [], [], f"账号 {account_id} 未持有目标群 {target.get('group_name') or link}"
+        if link in seen:
+            return [], [], f"目标群重复：{target.get('group_name') or link}"
+        if persona_preset_id <= 0:
+            cursor = await db.execute("SELECT preset_id FROM account_ai_personas WHERE account_id = ?", (account_id,))
+            account_persona = await cursor.fetchone()
+            await cursor.close()
+            persona_preset_id = int(account_persona[0] or 0) if account_persona else 0
+        if persona_preset_id > 0:
+            cursor = await db.execute("SELECT 1 FROM ai_persona_presets WHERE id = ?", (persona_preset_id,))
+            preset_exists = await cursor.fetchone()
+            await cursor.close()
+            if not preset_exists:
+                return [], [], f"目标群绑定的人设不存在：{target.get('group_name') or link}"
+        seen.add(link)
+        validated.append({**target, "account_id": account_id, "persona_preset_id": persona_preset_id or None})
+        if account_id not in assigned_accounts:
+            assigned_accounts.append(account_id)
+    return validated, assigned_accounts, ""
+
+
+async def _replace_group_engagement_targets(db: aiosqlite.Connection, task_id: int, targets: list[dict]) -> None:
+    retained_links: list[str] = []
+    for target in targets:
+        group_link = str(target["group_link"])
+        retained_links.append(group_link)
+        await db.execute(
+            """
+            INSERT INTO group_engagement_targets(
+                task_id, tg_resource_id, group_link, display_link, group_name,
+                tg_chat_id, account_id, persona_preset_id, status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+            ON CONFLICT(task_id, group_link) DO UPDATE SET
+                tg_resource_id = excluded.tg_resource_id,
+                display_link = excluded.display_link,
+                group_name = excluded.group_name,
+                tg_chat_id = excluded.tg_chat_id,
+                account_id = excluded.account_id,
+                persona_preset_id = COALESCE(excluded.persona_preset_id, group_engagement_targets.persona_preset_id),
+                status = 'pending',
+                error_message = '',
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (
+                task_id, target.get("tg_resource_id"), group_link, target.get("display_link") or "",
+                target.get("group_name") or group_link, target.get("tg_chat_id") or "", target["account_id"],
+                target.get("persona_preset_id"),
+            ),
+        )
+    if retained_links:
+        placeholders = ",".join("?" for _ in retained_links)
+        await db.execute(
+            f"DELETE FROM group_engagement_targets WHERE task_id = ? AND group_link NOT IN ({placeholders})",
+            (task_id, *retained_links),
+        )
+    else:
+        await db.execute("DELETE FROM group_engagement_targets WHERE task_id = ?", (task_id,))
+
+
+async def create_group_engagement_task(payload: dict, next_status: str = "draft") -> dict:
+    name = str(payload.get("name") or "").strip()
+    if not name:
+        return {"ok": False, "message": "任务名称为必填项"}
+    license_block = await check_can_create_task()
+    if license_block:
+        return license_block
+    category_block = await check_task_category_quota("group_engagement")
+    if category_block:
+        return category_block
+    config = _normalize_group_engagement_config(payload)
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        targets, account_ids, error = await _validate_group_engagement_targets(db, payload, config)
+        if error:
+            return {"ok": False, "message": error}
+        feature_block = await check_group_engagement_quota(config, len(targets))
+        if feature_block:
+            return feature_block
+        cursor = await db.execute(
+            """
+            INSERT INTO tasks(name, category, behavior_mode, description, group_links, account_ids, account_group_ids, status, created_at, updated_at)
+            VALUES (?, 'group_engagement', 'group_engagement', ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            """,
+            (
+                name, str(payload.get("description") or "").strip(),
+                json.dumps([item["group_link"] for item in targets], ensure_ascii=True),
+                json.dumps(account_ids, ensure_ascii=True), json.dumps(config["account_group_ids"], ensure_ascii=True), next_status,
+            ),
+        )
+        task_id = int(cursor.lastrowid or 0)
+        await cursor.close()
+        await _upsert_group_engagement_config(db, task_id, payload)
+        await _replace_group_engagement_targets(db, task_id, targets)
+        await _append_event_log(db, level="info", event_type="group_engagement_task_saved", message=f"AI 群组互动任务已创建: {name}", details={"task_id": task_id, "targets": len(targets), "accounts": len(account_ids)})
+        await db.commit()
+    return {"ok": True, "id": task_id}
+
+
+async def update_group_engagement_task(task_id: int, payload: dict, _next_status: str = "draft") -> dict:
+    name = str(payload.get("name") or "").strip()
+    if not name:
+        return {"ok": False, "message": "任务名称为必填项"}
+    config = _normalize_group_engagement_config(payload)
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            """
+            SELECT t.status, COALESCE(c.account_group_ids, t.account_group_ids, '[]') AS current_account_group_ids
+            FROM tasks AS t
+            LEFT JOIN group_engagement_task_configs AS c ON c.task_id = t.id
+            WHERE t.id = ? AND t.category = 'group_engagement'
+            """,
+            (task_id,),
+        )
+        row = await cursor.fetchone()
+        await cursor.close()
+        if not row:
+            return {"ok": False, "message": "任务不存在"}
+        current_status = str(row["status"] or "draft")
+        is_running = current_status in {"running", "starting"}
+        cursor = await db.execute(
+            "SELECT group_link, account_id, persona_preset_id FROM group_engagement_targets WHERE task_id = ? ORDER BY id",
+            (task_id,),
+        )
+        current_target_rows = [dict(item) for item in await cursor.fetchall()]
+        await cursor.close()
+        current_by_link = {
+            _normalize_group_link(str(item.get("group_link") or "")): (
+                int(item.get("account_id") or 0),
+                int(item.get("persona_preset_id") or 0),
+            )
+            for item in current_target_rows
+        }
+        requested_target_rows = payload.get("targets") or []
+        requested_targets: set[tuple[str, int, int]] = set()
+        requested_targets_valid = isinstance(requested_target_rows, list) and bool(requested_target_rows)
+        if requested_targets_valid:
+            for item in requested_target_rows:
+                if not isinstance(item, dict):
+                    requested_targets_valid = False
+                    break
+                link = _normalize_group_link(str(item.get("group_link") or ""))
+                try:
+                    account_id = int(item.get("account_id") or 0)
+                    raw_persona_id = int(item.get("persona_preset_id") or 0)
+                except (TypeError, ValueError):
+                    requested_targets_valid = False
+                    break
+                current_binding = current_by_link.get(link)
+                persona_preset_id = raw_persona_id or (
+                    current_binding[1] if current_binding and current_binding[0] == account_id else 0
+                )
+                requested_targets.add((link, account_id, persona_preset_id))
+        current_targets = {
+            (link, binding[0], binding[1])
+            for link, binding in current_by_link.items()
+        }
+        try:
+            current_account_group_ids = sorted({int(item) for item in json.loads(str(row["current_account_group_ids"] or "[]"))})
+        except (TypeError, ValueError, json.JSONDecodeError):
+            current_account_group_ids = []
+        target_selection_unchanged = (
+            requested_targets_valid
+            and len(requested_targets) == len(requested_target_rows)
+            and requested_targets == current_targets
+            and sorted(config["account_group_ids"]) == current_account_group_ids
+        )
+        if target_selection_unchanged:
+            targets = current_target_rows
+            account_ids = list(dict.fromkeys(int(item["account_id"]) for item in current_target_rows))
+        else:
+            if is_running:
+                return {"ok": False, "message": "任务运行中不能通过底部保存修改目标群、客服账号、人设或账号组，请使用对应绑定按钮或先停止任务"}
+            targets, account_ids, error = await _validate_group_engagement_targets(db, payload, config)
+            if error:
+                return {"ok": False, "message": error}
+        feature_block = await check_group_engagement_quota(config, len(targets), task_id=task_id)
+        if feature_block:
+            return feature_block
+        await db.execute(
+            "UPDATE tasks SET name = ?, description = ?, group_links = ?, account_ids = ?, account_group_ids = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (name, str(payload.get("description") or "").strip(), json.dumps([item["group_link"] for item in targets], ensure_ascii=True), json.dumps(account_ids, ensure_ascii=True), json.dumps(config["account_group_ids"], ensure_ascii=True), task_id),
+        )
+        await _upsert_group_engagement_config(db, task_id, payload)
+        if not is_running and not target_selection_unchanged:
+            await _replace_group_engagement_targets(db, task_id, targets)
+        await db.commit()
+    if is_running:
+        from app.task_runtime import get_task_runtime_manager
+
+        await get_task_runtime_manager().reload_group_engagement_config(task_id)
+    return {"ok": True, "updated": 1}
+
+
+async def _refresh_group_engagement_task_target_summary(db: aiosqlite.Connection, task_id: int) -> None:
+    cursor = await db.execute(
+        "SELECT group_link, account_id FROM group_engagement_targets WHERE task_id = ? ORDER BY id",
+        (task_id,),
+    )
+    rows = await cursor.fetchall()
+    await cursor.close()
+    group_links = [str(row[0]) for row in rows]
+    account_ids = list(dict.fromkeys(int(row[1]) for row in rows))
+    await db.execute(
+        "UPDATE tasks SET group_links = ?, account_ids = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        (json.dumps(group_links, ensure_ascii=True), json.dumps(account_ids, ensure_ascii=True), task_id),
+    )
+
+
+async def bind_group_engagement_target_persona_preset(task_id: int, target_id: int, preset_id: int) -> dict:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            """
+            SELECT target.*, task.status AS task_status
+            FROM group_engagement_targets AS target
+            JOIN tasks AS task ON task.id = target.task_id AND task.category = 'group_engagement'
+            WHERE target.id = ? AND target.task_id = ?
+            """,
+            (int(target_id), int(task_id)),
+        )
+        target = await cursor.fetchone()
+        await cursor.close()
+        if not target:
+            return {"ok": False, "message": "目标群不存在或已被移除"}
+        cursor = await db.execute("SELECT * FROM ai_persona_presets WHERE id = ?", (int(preset_id),))
+        preset_row = await cursor.fetchone()
+        await cursor.close()
+        if not preset_row:
+            return {"ok": False, "message": "要绑定的人设不存在"}
+        persona = _decode_ai_persona_row(dict(preset_row))
+        if not persona.get("complete"):
+            return {"ok": False, "message": "所选人设未配置完整，请先补全昵称、说话风格和互动原则"}
+        previous_preset_id = int(target["persona_preset_id"] or 0)
+        if previous_preset_id != int(preset_id):
+            await db.execute(
+                """
+                UPDATE group_engagement_opportunities
+                SET status = 'expired', error_message = '目标群已更换绑定人设', updated_at = CURRENT_TIMESTAMP
+                WHERE task_id = ? AND target_id = ? AND status IN ('pending_review', 'approved', 'failed')
+                """,
+                (int(task_id), int(target_id)),
+            )
+        await db.execute(
+            """
+            UPDATE group_engagement_targets
+            SET persona_preset_id = ?, status = 'pending', cooldown_until = NULL,
+                error_message = '', updated_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND task_id = ?
+            """,
+            (int(preset_id), int(target_id), int(task_id)),
+        )
+        await _append_event_log(
+            db,
+            level="info",
+            event_type="group_engagement_target_persona_changed",
+            message=f"{target['group_name'] or target['group_link']} 已绑定人设 {persona.get('name') or persona.get('nickname')}",
+            details={
+                "task_id": int(task_id),
+                "target_id": int(target_id),
+                "previous_preset_id": previous_preset_id or None,
+                "persona_preset_id": int(preset_id),
+            },
+        )
+        await db.commit()
+    return {
+        "ok": True,
+        "item": {
+            **dict(target),
+            "id": int(target_id),
+            "persona_preset_id": int(preset_id),
+            "persona_name": str(persona.get("nickname") or ""),
+            "status": "pending",
+            "error_message": "",
+        },
+        "persona": persona,
+        "previous_preset_id": previous_preset_id or None,
+    }
+
+
+async def update_running_group_engagement_target_account(task_id: int, target_id: int, account_id: int) -> dict:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            """
+            SELECT target.*, task.status AS task_status, config.account_group_ids
+            FROM group_engagement_targets AS target
+            JOIN tasks AS task ON task.id = target.task_id AND task.category = 'group_engagement'
+            LEFT JOIN group_engagement_task_configs AS config ON config.task_id = task.id
+            WHERE target.id = ? AND target.task_id = ?
+            """,
+            (int(target_id), int(task_id)),
+        )
+        current = await cursor.fetchone()
+        await cursor.close()
+        if not current:
+            return {"ok": False, "message": "目标群不存在或已被移除"}
+        if str(current["task_status"] or "") != "running":
+            return {"ok": False, "message": "仅运行中的任务需要单独应用换绑；其他状态请使用底部保存"}
+
+        config = _normalize_group_engagement_config({
+            "account_group_ids": _json_load_list(current["account_group_ids"]),
+        })
+        targets, _, error = await _validate_group_engagement_targets(
+            db,
+            {"targets": [{
+                "group_link": str(current["group_link"]),
+                "account_id": int(account_id),
+                "persona_preset_id": int(current["persona_preset_id"] or 0),
+            }]},
+            config,
+        )
+        if error:
+            return {"ok": False, "message": error}
+        validated = targets[0]
+
+        if int(current["persona_preset_id"] or 0) > 0:
+            cursor = await db.execute(
+                "SELECT nickname, speaking_style, interaction_principles FROM ai_persona_presets WHERE id = ?",
+                (int(current["persona_preset_id"]),),
+            )
+        else:
+            cursor = await db.execute(
+                "SELECT nickname, speaking_style, interaction_principles FROM account_ai_personas WHERE account_id = ?",
+                (int(account_id),),
+            )
+        persona = await cursor.fetchone()
+        await cursor.close()
+        if not persona or not all(str(persona[field] or "").strip() for field in ("nickname", "speaking_style", "interaction_principles")):
+            return {"ok": False, "message": "当前目标群的人设未配置完整，请先绑定完整人设后再换绑账号"}
+
+        previous_account_id = int(current["account_id"])
+        if previous_account_id != int(account_id):
+            await db.execute(
+                """
+                UPDATE group_engagement_opportunities
+                SET status = 'expired', error_message = '目标群已更换固定客服账号', updated_at = CURRENT_TIMESTAMP
+                WHERE task_id = ? AND target_id = ? AND status IN ('pending_review', 'approved', 'failed')
+                """,
+                (int(task_id), int(target_id)),
+            )
+        await db.execute(
+            """
+            UPDATE group_engagement_targets
+            SET tg_resource_id = ?, display_link = ?, group_name = ?, tg_chat_id = ?,
+                account_id = ?, status = 'pending', cooldown_until = NULL,
+                error_message = '', updated_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND task_id = ?
+            """,
+            (
+                validated.get("tg_resource_id"), validated.get("display_link") or "",
+                validated.get("group_name") or str(current["group_link"]), validated.get("tg_chat_id") or "",
+                int(account_id), int(target_id), int(task_id),
+            ),
+        )
+        await _refresh_group_engagement_task_target_summary(db, int(task_id))
+        await _append_event_log(
+            db,
+            level="info",
+            event_type="group_engagement_target_account_changed",
+            message=f"{validated.get('group_name') or current['group_link']} 的固定客服账号已从 {previous_account_id} 更换为 {int(account_id)}",
+            details={"task_id": int(task_id), "target_id": int(target_id), "previous_account_id": previous_account_id, "account_id": int(account_id)},
+        )
+        await db.commit()
+    return {
+        "ok": True,
+        "item": {**dict(current), **validated, "id": int(target_id), "account_id": int(account_id), "status": "pending", "error_message": ""},
+        "previous_account_id": previous_account_id,
+    }
+
+
+async def delete_running_group_engagement_target(task_id: int, target_id: int) -> dict:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            """
+            SELECT target.*, task.status AS task_status
+            FROM group_engagement_targets AS target
+            JOIN tasks AS task ON task.id = target.task_id AND task.category = 'group_engagement'
+            WHERE target.id = ? AND target.task_id = ?
+            """,
+            (int(target_id), int(task_id)),
+        )
+        target = await cursor.fetchone()
+        await cursor.close()
+        if not target:
+            return {"ok": False, "message": "目标群不存在或已被移除"}
+        if str(target["task_status"] or "") != "running":
+            return {"ok": False, "message": "仅运行中的任务需要单独移除；其他状态可取消勾选后使用底部保存"}
+        cursor = await db.execute("SELECT COUNT(*) FROM group_engagement_targets WHERE task_id = ?", (int(task_id),))
+        target_count = int((await cursor.fetchone())[0] or 0)
+        await cursor.close()
+        if target_count <= 1:
+            return {"ok": False, "message": "运行中的任务至少要保留一个目标群；如需全部移除，请先停止任务"}
+
+        await db.execute(
+            """
+            UPDATE group_engagement_opportunities
+            SET status = 'expired', error_message = '目标群已从任务中移除', updated_at = CURRENT_TIMESTAMP
+            WHERE task_id = ? AND target_id = ? AND status IN ('pending_review', 'approved', 'failed')
+            """,
+            (int(task_id), int(target_id)),
+        )
+        await db.execute("DELETE FROM group_engagement_targets WHERE id = ? AND task_id = ?", (int(target_id), int(task_id)))
+        await _refresh_group_engagement_task_target_summary(db, int(task_id))
+        await _append_event_log(
+            db,
+            level="info",
+            event_type="group_engagement_target_removed",
+            message=f"目标群已从运行中的 AI 群组互动任务移除：{target['group_name'] or target['group_link']}",
+            details={"task_id": int(task_id), "target_id": int(target_id), "group_link": str(target["group_link"]), "account_id": int(target["account_id"])},
+        )
+        await db.commit()
+    return {"ok": True, "deleted": 1, "item": dict(target)}
+
+
+async def fetch_group_engagement_config(task_id: int) -> dict | None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            """
+            SELECT c.*, t.name, t.description, t.status, t.account_ids
+            FROM tasks t
+            LEFT JOIN group_engagement_task_configs c ON c.task_id = t.id
+            WHERE t.id = ? AND t.category = 'group_engagement'
+            """,
+            (task_id,),
+        )
+        row = await cursor.fetchone()
+        await cursor.close()
+    if not row:
+        return None
+    item = _decode_group_engagement_config(dict(row))
+    item.update({"id": task_id, "name": str(row["name"] or ""), "description": str(row["description"] or ""), "status": str(row["status"] or ""), "account_ids": _json_load_list(row["account_ids"])})
+    return item
+
+
+async def _fetch_group_engagement_configs(db: aiosqlite.Connection, task_ids: list[int]) -> dict[int, dict]:
+    if not task_ids:
+        return {}
+    placeholders = ",".join("?" for _ in task_ids)
+    cursor = await db.execute(f"SELECT * FROM group_engagement_task_configs WHERE task_id IN ({placeholders})", task_ids)
+    rows = await cursor.fetchall()
+    await cursor.close()
+    return {int(row["task_id"]): _decode_group_engagement_config(dict(row)) for row in rows}
+
+
+async def _fetch_group_engagement_stats(db: aiosqlite.Connection, task_ids: list[int]) -> dict[int, dict]:
+    if not task_ids:
+        return {}
+    placeholders = ",".join("?" for _ in task_ids)
+    cursor = await db.execute(
+        f"""
+        SELECT t.task_id, COUNT(*) AS target_count,
+               SUM(CASE WHEN t.status = 'monitoring' THEN 1 ELSE 0 END) AS monitoring_count,
+               COALESCE((SELECT COUNT(*) FROM group_engagement_opportunities o WHERE o.task_id = t.task_id AND o.status = 'pending_review'), 0) AS pending_review,
+               COALESCE((SELECT COUNT(*) FROM group_engagement_opportunities o WHERE o.task_id = t.task_id AND o.status = 'sent'), 0) AS sent,
+               COALESCE((SELECT COUNT(*) FROM group_engagement_opportunities o WHERE o.task_id = t.task_id AND o.status = 'failed'), 0) AS failed,
+               MAX(
+                   COALESCE(task.engagement_sent_total, 0),
+                   COALESCE((SELECT COUNT(*) FROM event_logs e WHERE e.event_type = 'group_engagement_message_sent' AND json_extract(e.details, '$.task_id') = t.task_id), 0),
+                   COALESCE((SELECT COUNT(*) FROM group_engagement_opportunities o WHERE o.task_id = t.task_id AND o.status = 'sent'), 0)
+               ) AS sent_total
+        FROM group_engagement_targets t
+        JOIN tasks task ON task.id = t.task_id
+        WHERE t.task_id IN ({placeholders})
+        GROUP BY t.task_id, task.engagement_sent_total
+        """,
+        task_ids,
+    )
+    rows = await cursor.fetchall()
+    await cursor.close()
+    return {int(row["task_id"]): dict(row) for row in rows}
+
+
+async def _expire_group_engagement_opportunities(db: aiosqlite.Connection, task_id: int) -> None:
+    await db.execute(
+        """
+        UPDATE group_engagement_opportunities
+        SET status = 'expired',
+            error_message = CASE
+                WHEN TRIM(COALESCE(error_message, '')) = '' THEN '审核等待时间已过，消息未发送'
+                ELSE error_message
+            END,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE task_id = ?
+          AND status = 'pending_review'
+          AND expires_at IS NOT NULL
+          AND expires_at <= CURRENT_TIMESTAMP
+        """,
+        (task_id,),
+    )
+    await db.execute(
+        """
+        UPDATE group_engagement_opportunities
+        SET error_message = '审核等待时间已过，消息未发送', updated_at = CURRENT_TIMESTAMP
+        WHERE task_id = ?
+          AND status = 'expired'
+          AND TRIM(COALESCE(error_message, '')) = ''
+        """,
+        (task_id,),
+    )
+
+
+async def fetch_group_engagement_task_detail(task_id: int) -> dict:
+    config = await fetch_group_engagement_config(task_id)
+    if not config:
+        return {"ok": False, "message": "任务不存在"}
+    progress = await fetch_group_engagement_progress(task_id)
+    saved_targets = progress.get("targets", [])
+    preview = await preview_group_engagement_targets({
+        "account_group_ids": config.get("account_group_ids") or [],
+        "group_engagement_config": config,
+    })
+    available_targets = preview.get("items", []) if preview.get("ok") else []
+    available_by_resource_id = {
+        int(item["tg_resource_id"]): item
+        for item in available_targets
+        if item.get("tg_resource_id")
+    }
+    available_by_link = {
+        _normalize_group_link(str(item.get("group_link") or "")): item
+        for item in available_targets
+        if _normalize_group_link(str(item.get("group_link") or ""))
+    }
+
+    assigned_account_ids = sorted({
+        int(item.get("account_id") or 0)
+        for item in saved_targets
+        if int(item.get("account_id") or 0) > 0
+    })
+    persona_complete: dict[int, bool] = {}
+    persona_names: dict[int, str] = {}
+    if assigned_account_ids:
+        placeholders = ",".join("?" for _ in assigned_account_ids)
+        async with aiosqlite.connect(DB_PATH) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                f"SELECT account_id, nickname, speaking_style, interaction_principles FROM account_ai_personas WHERE account_id IN ({placeholders})",
+                assigned_account_ids,
+            )
+            persona_rows = await cursor.fetchall()
+            await cursor.close()
+        persona_complete = {
+            int(row["account_id"]): bool(
+                str(row["nickname"] or "").strip()
+                and str(row["speaking_style"] or "").strip()
+                and str(row["interaction_principles"] or "").strip()
+            )
+            for row in persona_rows
+        }
+        persona_names = {
+            int(row["account_id"]): str(row["nickname"] or "").strip()
+            for row in persona_rows
+        }
+
+    restored_targets: list[dict] = []
+    for saved_target in saved_targets:
+        resource_id = int(saved_target.get("tg_resource_id") or 0)
+        normalized_link = _normalize_group_link(str(saved_target.get("group_link") or ""))
+        available_target = available_by_resource_id.get(resource_id) if resource_id else None
+        if available_target is None:
+            available_target = available_by_link.get(normalized_link, {})
+        assigned_account_id = int(saved_target.get("account_id") or 0)
+        candidate_account_ids = [
+            int(account_id)
+            for account_id in available_target.get("candidate_account_ids") or []
+            if int(account_id) > 0
+        ]
+        if assigned_account_id > 0 and assigned_account_id not in candidate_account_ids:
+            candidate_account_ids.append(assigned_account_id)
+        candidate_persona_status = {
+            str(account_id): bool(complete)
+            for account_id, complete in (available_target.get("candidate_persona_status") or {}).items()
+        }
+        candidate_persona_names = {
+            str(account_id): str(name).strip()
+            for account_id, name in (available_target.get("candidate_persona_names") or {}).items()
+            if str(name).strip()
+        }
+        if assigned_account_id > 0:
+            candidate_persona_status[str(assigned_account_id)] = bool(persona_complete.get(assigned_account_id, False))
+            if persona_names.get(assigned_account_id):
+                candidate_persona_names[str(assigned_account_id)] = persona_names[assigned_account_id]
+        restored_targets.append({
+            **available_target,
+            **saved_target,
+            "candidate_account_ids": candidate_account_ids,
+            "candidate_persona_status": candidate_persona_status,
+            "candidate_persona_names": candidate_persona_names,
+        })
+
+    return {"ok": True, **config, "group_engagement_config": config, "targets": restored_targets, "stats": progress.get("stats", {})}
+
+
+async def fetch_group_engagement_progress(task_id: int) -> dict:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        await _expire_group_engagement_opportunities(db, task_id)
+        cursor = await db.execute(
+            """
+            SELECT t.*, COALESCE(target_persona.nickname, p.nickname, '') AS persona_name,
+                   COALESCE(target_persona.name, '') AS persona_preset_name,
+                   COALESCE((SELECT COUNT(*) FROM group_engagement_messages m WHERE m.target_id = t.id AND m.direction = 'incoming'), 0) AS inbound_message_count
+            FROM group_engagement_targets t
+            LEFT JOIN ai_persona_presets target_persona ON target_persona.id = t.persona_preset_id
+            LEFT JOIN account_ai_personas p ON p.account_id = t.account_id
+            WHERE t.task_id = ?
+            ORDER BY t.id
+            """,
+            (task_id,),
+        )
+        targets = [dict(row) for row in await cursor.fetchall()]
+        await cursor.close()
+        cursor = await db.execute(
+            """
+            SELECT COUNT(*) AS total,
+                   SUM(CASE WHEN status = 'pending_review' THEN 1 ELSE 0 END) AS pending_review,
+                   SUM(CASE WHEN status = 'sent' THEN 1 ELSE 0 END) AS sent,
+                   SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
+                   SUM(CASE WHEN status = 'expired' THEN 1 ELSE 0 END) AS expired
+            FROM group_engagement_opportunities WHERE task_id = ?
+            """,
+            (task_id,),
+        )
+        row = await cursor.fetchone()
+        await cursor.close()
+        cursor = await db.execute(
+            """
+            SELECT engagement_sent_total,
+                   COALESCE((
+                       SELECT COUNT(*)
+                       FROM event_logs
+                       WHERE event_type = 'group_engagement_message_sent'
+                         AND json_extract(details, '$.task_id') = tasks.id
+                   ), 0) AS sent_event_count
+            FROM tasks
+            WHERE id = ?
+            """,
+            (task_id,),
+        )
+        task_totals_row = await cursor.fetchone()
+        await cursor.close()
+        diagnostic_event_types = (
+            "group_engagement_reply_skipped",
+            "group_engagement_reply_decision_invalid",
+            "group_engagement_reply_opportunity_created",
+            "group_engagement_proactive_status",
+            "group_engagement_analysis_throttled",
+            "group_engagement_analysis_failed",
+            "group_engagement_proactive_loop_error",
+            "group_engagement_undeliverable_draft",
+            "group_engagement_messages_backfilled",
+            "group_engagement_message_sent",
+        )
+        placeholders = ",".join("?" for _ in diagnostic_event_types)
+        cursor = await db.execute(
+            f"""
+            SELECT level, event_type, message, details, created_at
+            FROM event_logs
+            WHERE event_type IN ({placeholders})
+              AND json_extract(details, '$.task_id') = ?
+            ORDER BY id DESC LIMIT 20
+            """,
+            (*diagnostic_event_types, task_id),
+        )
+        decisions = [dict(item) for item in await cursor.fetchall()]
+        await cursor.close()
+        await db.commit()
+    stats = {key: int((row[key] if row else 0) or 0) for key in ("total", "pending_review", "sent", "failed", "expired")}
+    stats["sent_total"] = max(
+        stats["sent"],
+        int((task_totals_row["engagement_sent_total"] if task_totals_row else 0) or 0),
+        int((task_totals_row["sent_event_count"] if task_totals_row else 0) or 0),
+    )
+    stats["target_count"] = len(targets)
+    stats["monitoring_count"] = sum(1 for item in targets if str(item.get("status") or "") == "monitoring")
+    for decision in decisions:
+        try:
+            decision["details"] = json.loads(str(decision.get("details") or "{}"))
+        except json.JSONDecodeError:
+            decision["details"] = {}
+    return {"ok": True, "targets": targets, "stats": stats, "recent_decisions": decisions}
+
+
+async def _group_engagement_task_exists(db: aiosqlite.Connection, task_id: int) -> bool:
+    cursor = await db.execute(
+        "SELECT 1 FROM tasks WHERE id = ? AND category = 'group_engagement' LIMIT 1",
+        (task_id,),
+    )
+    row = await cursor.fetchone()
+    await cursor.close()
+    return row is not None
+
+
+async def _prune_group_engagement_opportunities(
+    db: aiosqlite.Connection,
+    task_id: int,
+    retention_limit: int,
+) -> int:
+    limit = max(0, min(int(retention_limit or 0), 100000))
+    if limit <= 0:
+        return 0
+    cursor = await db.execute(
+        """
+        DELETE FROM group_engagement_opportunities
+        WHERE task_id = ?
+          AND id NOT IN (
+              SELECT id
+              FROM group_engagement_opportunities
+              WHERE task_id = ?
+              ORDER BY id DESC
+              LIMIT ?
+          )
+        """,
+        (task_id, task_id, limit),
+    )
+    deleted = max(0, int(cursor.rowcount or 0))
+    await cursor.close()
+    return deleted
+
+
+async def delete_group_engagement_opportunities(task_id: int, opportunity_ids: list[int]) -> dict:
+    normalized_ids = list(dict.fromkeys(
+        int(item) for item in opportunity_ids
+        if isinstance(item, int) and not isinstance(item, bool) and item > 0
+    ))
+    async with aiosqlite.connect(DB_PATH) as db:
+        if not await _group_engagement_task_exists(db, task_id):
+            return {"ok": False, "message": "任务不存在"}
+        if not normalized_ids:
+            return {"ok": True, "deleted": 0}
+        placeholders = ",".join("?" for _ in normalized_ids)
+        cursor = await db.execute(
+            f"DELETE FROM group_engagement_opportunities WHERE task_id = ? AND id IN ({placeholders})",
+            (task_id, *normalized_ids),
+        )
+        deleted = max(0, int(cursor.rowcount or 0))
+        await cursor.close()
+        await db.commit()
+    return {"ok": True, "deleted": deleted}
+
+
+async def clear_group_engagement_opportunities(task_id: int) -> dict:
+    async with aiosqlite.connect(DB_PATH) as db:
+        if not await _group_engagement_task_exists(db, task_id):
+            return {"ok": False, "message": "任务不存在"}
+        cursor = await db.execute(
+            "DELETE FROM group_engagement_opportunities WHERE task_id = ?",
+            (task_id,),
+        )
+        deleted = max(0, int(cursor.rowcount or 0))
+        await cursor.close()
+        await db.commit()
+    return {"ok": True, "deleted": deleted}
+
+
+async def update_group_engagement_opportunity_retention(task_id: int, retention_limit: int) -> dict:
+    limit = max(0, min(int(retention_limit or 0), 100000))
+    async with aiosqlite.connect(DB_PATH) as db:
+        if not await _group_engagement_task_exists(db, task_id):
+            return {"ok": False, "message": "任务不存在"}
+        cursor = await db.execute(
+            """
+            UPDATE group_engagement_task_configs
+            SET opportunity_retention_limit = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE task_id = ?
+            """,
+            (limit, task_id),
+        )
+        updated = max(0, int(cursor.rowcount or 0))
+        await cursor.close()
+        if updated == 0:
+            return {"ok": False, "message": "互动任务配置不存在"}
+        deleted = await _prune_group_engagement_opportunities(db, task_id, limit)
+        cursor = await db.execute(
+            "SELECT COUNT(*) FROM group_engagement_opportunities WHERE task_id = ?",
+            (task_id,),
+        )
+        row = await cursor.fetchone()
+        await cursor.close()
+        total = int(row[0] or 0) if row else 0
+        await db.commit()
+    return {"ok": True, "retention_limit": limit, "deleted": deleted, "total": total}
+
+
+async def fetch_group_engagement_opportunities(
+    task_id: int,
+    status: str = "",
+    page: int = 1,
+    page_size: int = 20,
+    limit: int | None = None,
+) -> dict:
+    if limit is not None:
+        page_size = limit
+    normalized_page = max(1, int(page or 1))
+    normalized_page_size = max(1, min(int(page_size or 20), 100))
+    filter_params: list[object] = [task_id]
+    where = "o.task_id = ?"
+    if status and status != "all":
+        where += " AND o.status = ?"
+        filter_params.append(status)
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        await _expire_group_engagement_opportunities(db, task_id)
+        cursor = await db.execute(
+            f"""
+            SELECT COUNT(*)
+            FROM group_engagement_opportunities o
+            JOIN group_engagement_targets t ON t.id = o.target_id
+            WHERE {where}
+            """,
+            filter_params,
+        )
+        total = int((await cursor.fetchone())[0] or 0)
+        await cursor.close()
+        total_pages = max(1, (total + normalized_page_size - 1) // normalized_page_size)
+        normalized_page = min(normalized_page, total_pages)
+        offset = (normalized_page - 1) * normalized_page_size
+        cursor = await db.execute(
+            f"""
+            SELECT o.*, t.group_name, t.group_link, t.display_link, t.tg_chat_id,
+                   a.display_name AS sending_account_name, a.phone AS sending_account_phone,
+                   (SELECT text FROM group_engagement_messages m WHERE m.target_id = o.target_id AND m.tg_message_id = o.source_message_id ORDER BY m.id DESC LIMIT 1) AS source_text
+            FROM group_engagement_opportunities o
+            JOIN group_engagement_targets t ON t.id = o.target_id
+            LEFT JOIN accounts a ON a.id = o.account_id
+            WHERE {where}
+            ORDER BY o.id DESC LIMIT ? OFFSET ?
+            """,
+            (*filter_params, normalized_page_size, offset),
+        )
+        items = [dict(row) for row in await cursor.fetchall()]
+        await cursor.close()
+
+        retry_accounts_by_link: dict[str, list[int]] = {}
+        if any(str(item.get("status") or "") == "failed" for item in items):
+            cursor = await db.execute("SELECT account_group_ids FROM group_engagement_task_configs WHERE task_id = ?", (task_id,))
+            config_row = await cursor.fetchone()
+            await cursor.close()
+            account_group_ids = _json_load_list(config_row["account_group_ids"]) if config_row else []
+            account_ids = await _bulk_join_expand_account_pool(db, account_group_ids, [])
+            available_targets = await _collect_joined_group_targets(
+                db,
+                account_ids,
+                _normalize_asset_group_message_config_payload({"account_group_ids": account_group_ids}),
+            )
+            retry_accounts_by_link = {
+                _normalize_group_link(str(target.get("group_link") or "")): [int(account_id) for account_id in target.get("candidate_account_ids") or []]
+                for target in available_targets
+            }
+        await db.commit()
+    for item in items:
+        item["source_message_ids"] = _json_load_list(item.get("source_message_ids"))
+        item["use_reply_reference"] = bool(item.get("use_reply_reference"))
+        item["use_user_mention"] = bool(item.get("use_user_mention"))
+        item["message_link"] = _group_engagement_message_link(item)
+        item["retry_candidate_account_ids"] = retry_accounts_by_link.get(
+            _normalize_group_link(str(item.get("group_link") or "")),
+            [],
+        )
+    return {
+        "ok": True,
+        "items": items,
+        "total": total,
+        "page": normalized_page,
+        "page_size": normalized_page_size,
+    }
+
+
+def _group_engagement_message_link(item: dict) -> str:
+    message_id = str(item.get("sent_message_id") or "").strip()
+    if not message_id.isdigit():
+        return ""
+    for raw_link in (item.get("group_link"), item.get("display_link")):
+        normalized = _normalize_group_link(str(raw_link or ""))
+        if re.fullmatch(r"[A-Za-z0-9_]{5,}", normalized):
+            return f"https://t.me/{normalized}/{message_id}"
+        private_match = re.fullmatch(r"c/(\d+)(?:/\d+)?", normalized)
+        if private_match:
+            return f"https://t.me/c/{private_match.group(1)}/{message_id}"
+    chat_id = re.sub(r"\D", "", str(item.get("tg_chat_id") or ""))
+    if chat_id.startswith("100") and len(chat_id) > 10:
+        chat_id = chat_id[3:]
+    return f"https://t.me/c/{chat_id}/{message_id}" if chat_id else ""
+
+
+async def review_group_engagement_opportunity(task_id: int, opportunity_id: int, payload: dict, action: str) -> dict:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            """
+            SELECT o.*, c.allow_reply_reference, c.allow_user_mention, c.account_group_ids,
+                   t.group_link, t.group_name
+            FROM group_engagement_opportunities o
+            JOIN group_engagement_task_configs c ON c.task_id = o.task_id
+            JOIN group_engagement_targets t ON t.id = o.target_id
+            WHERE o.id = ? AND o.task_id = ?
+            """,
+            (opportunity_id, task_id),
+        )
+        row = await cursor.fetchone()
+        await cursor.close()
+        if not row:
+            return {"ok": False, "message": "互动机会不存在"}
+        current_status = str(row["status"] or "")
+        response_account_id = int(row["account_id"] or 0)
+        if action == "reject":
+            if current_status not in {"pending_review", "failed"}:
+                return {"ok": False, "message": "当前状态不能拒绝"}
+            await db.execute("UPDATE group_engagement_opportunities SET status = 'rejected', updated_at = CURRENT_TIMESTAMP WHERE id = ?", (opportunity_id,))
+        else:
+            allowed_status = "failed" if action == "retry" else "pending_review"
+            if current_status != allowed_status:
+                return {"ok": False, "message": "当前状态不能批准或重试"}
+            text = str(payload.get("draft_text") or row["draft_text"] or "").strip()
+            if not text:
+                return {"ok": False, "message": "发送内容不能为空"}
+            use_reply = bool(payload.get("use_reply_reference", row["use_reply_reference"])) and bool(row["allow_reply_reference"])
+            use_mention = bool(payload.get("use_user_mention", row["use_user_mention"])) and bool(row["allow_user_mention"]) and bool(str(row["target_username"] or "").strip())
+            retry_account_id = int(row["account_id"] or 0)
+            if action == "retry":
+                try:
+                    retry_account_id = int(payload.get("account_id") or row["account_id"] or 0)
+                except (TypeError, ValueError):
+                    retry_account_id = 0
+                config = _normalize_group_engagement_config({"account_group_ids": _json_load_list(row["account_group_ids"])})
+                _, _, retry_error = await _validate_group_engagement_targets(
+                    db,
+                    {"targets": [{"group_link": str(row["group_link"]), "account_id": retry_account_id}]},
+                    config,
+                )
+                if retry_error:
+                    return {"ok": False, "message": f"所选重试账号不可用：{retry_error}"}
+                response_account_id = retry_account_id
+            await db.execute(
+                """
+                UPDATE group_engagement_opportunities
+                SET account_id = ?, draft_text = ?, use_reply_reference = ?, use_user_mention = ?, status = 'approved', risk_level = 'reviewed', error_message = '', updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (retry_account_id, text, 1 if use_reply else 0, 1 if use_mention else 0, opportunity_id),
+            )
+            if action == "retry":
+                await db.execute(
+                    "UPDATE group_engagement_targets SET status = 'monitoring', cooldown_until = NULL, error_message = '', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    (int(row["target_id"]),),
+                )
+        await db.commit()
+    return {"ok": True, "status": "rejected" if action == "reject" else "approved", "account_id": response_account_id}
 
 
 # ============================================================================
@@ -12268,6 +15747,30 @@ async def _bulk_join_ensure_resource(db: aiosqlite.Connection, raw_link: str, *,
     return {"id": inserted_id, "link": normalized, "display_link": _bulk_join_display_link(normalized, raw_link), "title": group_name, "tg_chat_id": ""}
 
 
+async def _reconcile_bulk_join_target_statuses(db: aiosqlite.Connection, task_id: int | None = None) -> None:
+    where_task = " AND task_id = ?" if task_id is not None else ""
+    params: tuple[object, ...] = (task_id,) if task_id is not None else ()
+    await db.execute(
+        f"""
+        UPDATE bulk_join_group_targets
+        SET status = CASE
+                WHEN success_count >= target_count THEN 'success'
+                WHEN status = 'success' AND success_count > 0 THEN 'partial'
+                WHEN status = 'success' THEN 'pending'
+                ELSE status
+            END,
+            error_code = CASE WHEN success_count >= target_count OR status = 'success' THEN '' ELSE error_code END,
+            error_message = CASE WHEN success_count >= target_count OR status = 'success' THEN '' ELSE error_message END,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE (
+            (success_count >= target_count AND status != 'success')
+            OR (success_count < target_count AND status = 'success')
+        ){where_task}
+        """,
+        params,
+    )
+
+
 async def create_bulk_join_groups_task(payload: dict, next_status: str = "draft") -> dict:
     name = str(payload.get("name") or "").strip()
     if not name:
@@ -12280,6 +15783,12 @@ async def create_bulk_join_groups_task(payload: dict, next_status: str = "draft"
         target_inputs = [{"group_link": link} for link in payload.get("group_links") or []]
     if next_status != "draft" and not target_inputs:
         return {"ok": False, "message": "目标群不能为空"}
+    category_block = await check_task_category_quota("bulk_join_groups")
+    if category_block:
+        return category_block
+    feature_block = await check_bulk_join_groups_quota(payload)
+    if feature_block:
+        return feature_block
     license_block = await check_can_create_task()
     if license_block:
         return license_block
@@ -12301,7 +15810,7 @@ async def create_bulk_join_groups_task(payload: dict, next_status: str = "draft"
             INSERT INTO bulk_join_group_task_configs(task_id, target_accounts_per_group, join_interval_seconds, max_concurrent_accounts, account_group_ids, manual_account_ids, enable_account_rotation, account_cooldown_hours, rotation_check_interval_seconds)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (task_id, target_count, max(1, int(payload.get("join_interval_seconds") or 60)), max(1, int(payload.get("max_concurrent_accounts") or 5)), json.dumps(account_group_ids, ensure_ascii=True), json.dumps(manual_account_ids, ensure_ascii=True), 1 if payload.get("enable_account_rotation", True) else 0, max(0, int(payload.get("account_cooldown_hours") or 6)), max(60, int(payload.get("rotation_check_interval_seconds") or 1800))),
+            (task_id, target_count, max(1, int(payload.get("join_interval_seconds") or 60)), max(1, int(payload.get("max_concurrent_accounts") or 1)), json.dumps(account_group_ids, ensure_ascii=True), json.dumps(manual_account_ids, ensure_ascii=True), 1 if payload.get("enable_account_rotation", True) else 0, max(0, int(payload.get("account_cooldown_hours") or 6)), max(60, int(payload.get("rotation_check_interval_seconds") or 1800))),
         )
         inserted_targets = 0
         seen_links: set[str] = set()
@@ -12335,6 +15844,9 @@ async def update_bulk_join_groups_task(task_id: int, payload: dict, next_status:
     account_group_ids = _bulk_join_normalized_ids(payload.get("account_group_ids"))
     manual_account_ids = _bulk_join_normalized_ids(payload.get("account_ids") or payload.get("manual_account_ids"))
     target_inputs = payload.get("targets") or [{"group_link": link} for link in payload.get("group_links") or []]
+    feature_block = await check_bulk_join_groups_quota(payload)
+    if feature_block:
+        return feature_block
     async with aiosqlite.connect(DB_PATH) as db:
         cursor = await db.execute("SELECT status FROM tasks WHERE id = ?", (task_id,))
         row = await cursor.fetchone()
@@ -12353,7 +15865,7 @@ async def update_bulk_join_groups_task(task_id: int, payload: dict, next_status:
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(task_id) DO UPDATE SET target_accounts_per_group = excluded.target_accounts_per_group, join_interval_seconds = excluded.join_interval_seconds, max_concurrent_accounts = excluded.max_concurrent_accounts, account_group_ids = excluded.account_group_ids, manual_account_ids = excluded.manual_account_ids, enable_account_rotation = excluded.enable_account_rotation, account_cooldown_hours = excluded.account_cooldown_hours, rotation_check_interval_seconds = excluded.rotation_check_interval_seconds, updated_at = CURRENT_TIMESTAMP
             """,
-            (task_id, target_count, max(1, int(payload.get("join_interval_seconds") or 60)), max(1, int(payload.get("max_concurrent_accounts") or 5)), json.dumps(account_group_ids, ensure_ascii=True), json.dumps(manual_account_ids, ensure_ascii=True), 1 if payload.get("enable_account_rotation", True) else 0, max(0, int(payload.get("account_cooldown_hours") or 6)), max(60, int(payload.get("rotation_check_interval_seconds") or 1800))),
+            (task_id, target_count, max(1, int(payload.get("join_interval_seconds") or 60)), max(1, int(payload.get("max_concurrent_accounts") or 1)), json.dumps(account_group_ids, ensure_ascii=True), json.dumps(manual_account_ids, ensure_ascii=True), 1 if payload.get("enable_account_rotation", True) else 0, max(0, int(payload.get("account_cooldown_hours") or 6)), max(60, int(payload.get("rotation_check_interval_seconds") or 1800))),
         )
         # Fetch existing targets to preserve progress
         cursor = await db.execute("SELECT id, tg_resource_id, group_link FROM bulk_join_group_targets WHERE task_id = ?", (task_id,))
@@ -12381,8 +15893,15 @@ async def update_bulk_join_groups_task(task_id: int, payload: dict, next_status:
         for key, resource in new_targets.items():
             resource_id, group_link = key
             if key in existing_targets:
-                # Retained target: only update metadata, preserve progress
-                await db.execute("UPDATE bulk_join_group_targets SET display_link = ?, group_name = ?, tg_chat_id = ?, target_count = ?, updated_at = CURRENT_TIMESTAMP WHERE task_id = ? AND tg_resource_id = ? AND group_link = ?", (resource["display_link"], resource["title"], resource["tg_chat_id"], target_count, task_id, resource_id, group_link))
+                # Retained target: preserve counters and reconcile its status below.
+                await db.execute(
+                    """
+                    UPDATE bulk_join_group_targets
+                    SET display_link = ?, group_name = ?, tg_chat_id = ?, target_count = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE task_id = ? AND tg_resource_id = ? AND group_link = ?
+                    """,
+                    (resource["display_link"], resource["title"], resource["tg_chat_id"], target_count, task_id, resource_id, group_link),
+                )
             else:
                 # New target: insert as pending
                 await db.execute("INSERT INTO bulk_join_group_targets(task_id, tg_resource_id, group_link, display_link, group_name, tg_chat_id, target_count, status, success_count) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0)", (task_id, resource["id"], resource["link"], resource["display_link"], resource["title"], resource["tg_chat_id"], target_count))
@@ -12397,6 +15916,14 @@ async def update_bulk_join_groups_task(task_id: int, payload: dict, next_status:
         # Add new accounts as pending
         for account_id in new_accounts - existing_accounts:
             await db.execute("INSERT OR IGNORE INTO bulk_join_group_account_states(task_id, account_id, status) VALUES (?, ?, 'pending')", (task_id, account_id))
+        if new_accounts - existing_accounts:
+            # Exhaustion is not a permanent link failure. The added accounts
+            # must get a chance to fill the shortfall without resetting history.
+            await db.execute("""UPDATE bulk_join_group_targets
+                SET status='pending',error_code='',error_message='',updated_at=CURRENT_TIMESTAMP
+                WHERE task_id=? AND status='failed' AND error_code='NO_ELIGIBLE_ACCOUNT'
+                  AND success_count<target_count""", (task_id,))
+        await _reconcile_bulk_join_target_statuses(db, task_id)
         await db.commit()
     return {"ok": True, "updated": 1}
 
@@ -12415,18 +15942,27 @@ async def fetch_bulk_join_groups_config(task_id: int) -> dict | None:
     return item
 
 
-async def fetch_bulk_join_groups_targets(task_id: int, status: str = "") -> dict:
-    clause = "WHERE task_id = ?"
-    params: list[object] = [task_id]
+async def _bulk_join_target_progress(db, task_id: int, status: str = "") -> list[dict]:
+    sql = memberships.BULK_COVERAGE + "SELECT * FROM coverage"
+    params = [json.dumps([task_id])]
     if status:
-        clause += " AND status = ?"
+        sql += " WHERE effective_status=?"
         params.append(status)
+    targets = await lists.rows(db, sql + " ORDER BY id", params)
+    for target in targets:
+        target["success_count"] = target.pop("effective_count")
+        target["status"] = target.pop("effective_status")
+        if ((target["status"] == "success" and target["error_code"] in {"TARGET_UNMET", "NO_ELIGIBLE_ACCOUNT", "MEMBERSHIP_MUTED"})
+                or (target["restricted_account_count"] and target["error_code"] == "ALREADY_JOINED")):
+            target["error_code"] = target["error_message"] = ""
+    return targets
+
+
+async def fetch_bulk_join_groups_targets(task_id: int, status: str = "") -> dict:
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
-        cursor = await db.execute(f"SELECT * FROM bulk_join_group_targets {clause} ORDER BY id ASC", params)
-        rows = await cursor.fetchall()
-        await cursor.close()
-    return {"ok": True, "items": [dict(row) for row in rows], "total": len(rows)}
+        targets = await _bulk_join_target_progress(db, task_id, status)
+    return {"ok": True, "items": targets, "total": len(targets)}
 
 
 async def fetch_bulk_join_groups_task_detail(task_id: int) -> dict:
@@ -12439,14 +15975,16 @@ async def fetch_bulk_join_groups_task_detail(task_id: int) -> dict:
 
 async def fetch_bulk_join_groups_progress(task_id: int) -> dict:
     async with aiosqlite.connect(DB_PATH) as db:
-        stats = (await _fetch_bulk_join_stats(db, [task_id])).get(task_id, {})
         db.row_factory = aiosqlite.Row
-        cursor = await db.execute("SELECT * FROM bulk_join_group_targets WHERE task_id = ? ORDER BY id ASC", (task_id,))
-        targets = [dict(row) for row in await cursor.fetchall()]
-        await cursor.close()
-    total = int(stats.get("total") or 0)
-    done = int(stats.get("success") or 0) + int(stats.get("partial") or 0) + int(stats.get("failed") or 0)
-    return {"ok": True, "total": total, "success": int(stats.get("success") or 0), "partial": int(stats.get("partial") or 0), "failed": int(stats.get("failed") or 0), "pending": int(stats.get("pending") or 0), "joined_accounts": int(stats.get("joined_accounts") or 0), "target_accounts": int(stats.get("target_accounts") or 0), "progress": round((done / total) * 100, 1) if total else 0, "targets": targets}
+        targets = await _bulk_join_target_progress(db, task_id)
+    total = len(targets)
+    counts = {key: sum(t["status"] == key for t in targets) for key in ("success", "partial", "failed")}
+    done = sum(counts.values())
+    return {"ok": True, "total": total, **counts,
+            "pending": sum(t["status"] in ("pending", "running") for t in targets),
+            "joined_accounts": sum(t["success_count"] for t in targets),
+            "target_accounts": sum(t["target_count"] for t in targets),
+            "progress": round((done / total) * 100, 1) if total else 0, "targets": targets}
 
 
 async def reset_bulk_join_groups_runtime(task_id: int) -> dict:
@@ -12536,6 +16074,101 @@ async def restore_due_bulk_join_accounts(task_id: int) -> int:
     return restored
 
 
+async def restore_relaxed_bulk_join_risk_blocks(task_id: int) -> dict:
+    """Release persisted risk blocks only when the account passes the current policy."""
+    terminal_placeholders = ",".join("?" for _ in BULK_JOIN_NON_RETRYABLE_TARGET_ERROR_CODES)
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            """
+            SELECT s.account_id, s.error_message
+            FROM bulk_join_group_account_states s
+            WHERE s.task_id = ?
+              AND (
+                s.error_message LIKE '已达 join 每日上限 %'
+                OR s.error_message = '账号处于隔离/冷启动模板，禁止写操作'
+                OR EXISTS (
+                    SELECT 1
+                    FROM bulk_join_group_attempts a
+                    WHERE a.task_id = s.task_id
+                      AND a.account_id = s.account_id
+                      AND a.error_code = 'RISK_BLOCKED'
+                )
+              )
+            ORDER BY s.id ASC
+            """,
+            (task_id,),
+        )
+        candidates = await cursor.fetchall()
+        await cursor.close()
+
+        restored_accounts = 0
+        deleted_attempts = 0
+        reset_target_ids: set[int] = set()
+        for row in candidates:
+            account_id = int(row["account_id"] or 0)
+            if account_id <= 0:
+                continue
+            risk = await _check_account_risk(db, account_id, "group_join")
+            if not risk.get("allow"):
+                continue
+
+            cursor = await db.execute(
+                """
+                SELECT target_id
+                FROM bulk_join_group_attempts
+                WHERE task_id = ? AND account_id = ? AND error_code = 'RISK_BLOCKED'
+                """,
+                (task_id, account_id),
+            )
+            blocked_target_ids = {int(item[0] or 0) for item in await cursor.fetchall() if int(item[0] or 0) > 0}
+            await cursor.close()
+            cursor = await db.execute(
+                """
+                DELETE FROM bulk_join_group_attempts
+                WHERE task_id = ? AND account_id = ? AND error_code = 'RISK_BLOCKED'
+                """,
+                (task_id, account_id),
+            )
+            deleted_attempts += int(cursor.rowcount or 0)
+            await cursor.close()
+            cursor = await db.execute(
+                """
+                UPDATE bulk_join_group_account_states
+                SET status = 'pending', next_available_at = NULL, floodwait_until = NULL,
+                    error_message = '', updated_at = CURRENT_TIMESTAMP
+                WHERE task_id = ? AND account_id = ?
+                """,
+                (task_id, account_id),
+            )
+            restored_accounts += int(cursor.rowcount or 0)
+            await cursor.close()
+            reset_target_ids.update(blocked_target_ids)
+
+        reset_targets = 0
+        if reset_target_ids:
+            placeholders = ",".join("?" for _ in reset_target_ids)
+            cursor = await db.execute(
+                f"""
+                UPDATE bulk_join_group_targets
+                SET status = CASE WHEN success_count >= target_count THEN 'success' ELSE 'pending' END,
+                    error_code = '', error_message = '', updated_at = CURRENT_TIMESTAMP
+                WHERE task_id = ? AND id IN ({placeholders})
+                  AND COALESCE(error_code, '') NOT IN ({terminal_placeholders})
+                """,
+                (task_id, *sorted(reset_target_ids), *BULK_JOIN_NON_RETRYABLE_TARGET_ERROR_CODES),
+            )
+            reset_targets = int(cursor.rowcount or 0)
+            await cursor.close()
+        await db.commit()
+    return {
+        "ok": True,
+        "restored_accounts": restored_accounts,
+        "deleted_attempts": deleted_attempts,
+        "reset_targets": reset_targets,
+    }
+
+
 async def fetch_pending_bulk_join_account_ids(task_id: int, limit: int = 20) -> list[int]:
     async with aiosqlite.connect(DB_PATH) as db:
         cursor = await db.execute(
@@ -12566,13 +16199,22 @@ async def update_bulk_join_account_state(task_id: int, account_id: int, status: 
         await db.commit()
 
 
-async def claim_next_bulk_join_target(task_id: int, account_id: int) -> dict | None:
+async def claim_next_bulk_join_target(task_id: int, account_id: int, daily_limit: int = 0) -> dict | None:
     terminal_placeholders = ",".join("?" for _ in BULK_JOIN_NON_RETRYABLE_TARGET_ERROR_CODES)
     for _ in range(5):
         db = await aiosqlite.connect(DB_PATH, timeout=30.0)
         db.row_factory = aiosqlite.Row
         try:
             await db.execute("BEGIN IMMEDIATE")
+            if daily_limit > 0:
+                cursor = await db.execute(
+                    "SELECT COUNT(*) FROM bulk_join_group_attempts WHERE date(created_at, 'localtime') = date('now', 'localtime')",
+                )
+                usage_row = await cursor.fetchone()
+                await cursor.close()
+                if usage_row and int(usage_row[0] or 0) >= daily_limit:
+                    await db.commit()
+                    return {"license_blocked": True, "daily_limit": daily_limit}
             cursor = await db.execute(
                 f"""
                 SELECT t.*
@@ -12595,11 +16237,8 @@ async def claim_next_bulk_join_target(task_id: int, account_id: int) -> dict | N
                   )
                   AND NOT EXISTS (
                     SELECT 1 FROM account_joined_groups g
-                    WHERE g.account_id = ? AND g.status = 'active' AND (
-                      (t.tg_resource_id IS NOT NULL AND g.tg_resource_id = t.tg_resource_id)
-                      OR (t.tg_chat_id != '' AND g.tg_chat_id = t.tg_chat_id)
-                      OR (t.group_link != '' AND g.link = t.group_link)
-                    )
+                    -- Muted accounts are still members: never ask them to join again.
+                    WHERE g.account_id = ? AND g.status = 'active' AND {memberships.TARGET_MATCH}
                   )
                 ORDER BY t.success_count ASC, t.id ASC
                 LIMIT 1
@@ -12686,6 +16325,9 @@ async def _telegram_group_snapshot_from_entity(client: object, entity: object, r
         "group_username": str(getattr(entity, "username", "") or _infer_group_username(raw_link)),
         "kind": kind,
         "member_count": member_count,
+        "member_verified": _participant_represents_joined(participant)
+            and not getattr(participant, "banned_rights", None) and not getattr(entity, "banned_rights", None),
+        "member_rights": getattr(participant, "banned_rights", None) or getattr(entity, "banned_rights", None),
         **permission,
     }
 
@@ -12745,13 +16387,9 @@ async def refresh_tg_resource_from_telegram_entity(
         stored_chat_id = str(resource_row["tg_chat_id"] or "").strip()
         live_chat_id = str(snapshot.get("tg_group_id") or "").strip()
 
-        def canonical_chat_id(value: str) -> str:
-            normalized = value.strip()
-            return normalized[4:] if normalized.startswith("-100") else normalized.lstrip("+")
-
         identity_matches = False
         if stored_chat_id and live_chat_id:
-            identity_matches = canonical_chat_id(stored_chat_id) == canonical_chat_id(live_chat_id)
+            identity_matches = memberships.chat_key(stored_chat_id) == memberships.chat_key(live_chat_id)
         elif not stored_chat_id:
             requested_link = _normalize_group_link(raw_link)
             resource_links = {
@@ -12778,6 +16416,7 @@ async def refresh_tg_resource_from_telegram_entity(
                 member_count = ?,
                 availability = COALESCE(?, availability),
                 can_send_messages = COALESCE(?, can_send_messages),
+                group_mute_confirmed = COALESCE(?, group_mute_confirmed),
                 slow_mode_seconds = ?,
                 last_checked_at = CURRENT_TIMESTAMP,
                 last_checked_by_account_id = ?,
@@ -12790,6 +16429,7 @@ async def refresh_tg_resource_from_telegram_entity(
                 base_item["member_count"],
                 availability,
                 0 if kind == "channel" else (None if can_send_messages is None else (1 if can_send_messages else 0)),
+                None if availability is None else int(availability == "muted" and base_item["send_permission_scope"] == "group"),
                 base_item["slow_mode_seconds"],
                 account_id,
                 normalized_resource_id,
@@ -12804,6 +16444,11 @@ async def refresh_tg_resource_from_telegram_entity(
                 "message": "关联的群资源不存在，已读取聊天但无法保存群基础信息和标签",
                 "item": {**base_item, "availability": _availability_from_send_permission(snapshot)},
             }
+        if live_chat_id and base_item["send_permission_scope"] == "account" and base_item["send_permission_status"] == "muted":
+            await memberships.set_restriction(db, memberships.restriction_until(snapshot.get("member_rights")), account_id, live_chat_id)
+        elif live_chat_id and snapshot.get("member_verified") and can_send_messages is True:
+            # A group-wide can_send bit, on its own, does not verify this account.
+            await memberships.set_restriction(db, None, account_id, live_chat_id)
         await db.commit()
         row_cursor = await db.execute(
             "SELECT title, kind, member_count, availability, can_send_messages, slow_mode_seconds, last_checked_at FROM tg_resources WHERE id = ?",
@@ -12811,11 +16456,14 @@ async def refresh_tg_resource_from_telegram_entity(
         )
         row = await row_cursor.fetchone()
         await row_cursor.close()
+        preview_target = {"tg_resource_id": normalized_resource_id}
+        await _annotate_asset_send_restrictions(db, [preview_target])
     confirmed = dict(row) if row else {}
     return {
         "ok": True,
         "item": {
             **base_item,
+            "send_exclusion_reason": preview_target["send_exclusion_reason"],
             "group_name": str(confirmed.get("title") or base_item["group_name"]),
             "kind": str(confirmed.get("kind") or kind),
             "member_count": int(confirmed.get("member_count") or 0),
@@ -12827,7 +16475,8 @@ async def refresh_tg_resource_from_telegram_entity(
     }
 
 
-async def update_bulk_join_attempt_result(task_id: int, target_id: int, account_id: int, status: str, *, error_code: str = "", error_message: str = "", floodwait_until: str = "", group_entity: object | None = None) -> None:
+async def update_bulk_join_attempt_result(task_id: int, target_id: int, account_id: int, status: str, *, error_code: str = "", error_message: str = "", floodwait_until: str = "", group_entity: object | None = None) -> bool:
+    """Record the actual attempt and report whether it adds usable coverage."""
     success_delta = 1 if status == "success" else 0
     failed_delta = 1 if status == "failed" else 0
     skipped_delta = 1 if status == "skipped" else 0
@@ -12836,11 +16485,17 @@ async def update_bulk_join_attempt_result(task_id: int, target_id: int, account_
     entity_member_count = int(getattr(group_entity, "participants_count", 0) or 0) if group_entity else 0
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
-        cursor = await db.execute("SELECT success_count, target_count FROM bulk_join_group_targets WHERE id = ?", (target_id,))
+        await db.execute("BEGIN IMMEDIATE")
+        cursor = await db.execute("SELECT success_count, target_count FROM bulk_join_group_targets WHERE id=? AND task_id=?", (target_id, task_id))
         row = await cursor.fetchone()
         await cursor.close()
         if not row:
-            return
+            return False
+        if success_delta and (_banned_rights_block_text(getattr(group_entity, "banned_rights", None))
+                              or await memberships.restricted_for_target(db, target_id, account_id)):
+            success_delta = 0
+            error_code = "MEMBERSHIP_MUTED"
+            error_message = "已在群内，但该账号被禁言或受限，不计入有效覆盖"
         await db.execute(
             """
             UPDATE bulk_join_group_attempts
@@ -12886,6 +16541,7 @@ async def update_bulk_join_attempt_result(task_id: int, target_id: int, account_
                     (entity_title, entity_tg_chat_id, entity_member_count, entity_member_count, account_id, resource_id),
                 )
         await db.commit()
+    return bool(success_delta)
 
 
 async def finalize_unmet_bulk_join_targets(task_id: int) -> dict:
@@ -12992,6 +16648,9 @@ async def create_bulk_invite_task(payload: dict, next_status: str) -> dict:
     license_block = await check_can_create_task()
     if license_block:
         return license_block
+    category_block = await check_task_category_quota("bulk_invite")
+    if category_block:
+        return category_block
     
     # 提取联系人列表
     contacts = payload.get("contacts") or []

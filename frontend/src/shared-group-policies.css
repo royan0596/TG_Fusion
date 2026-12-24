@@ -1,0 +1,127 @@
+.tg-resource-row-layout .row-actions .group-policy-trigger {
+  white-space: nowrap;
+  font-size: 12px;
+  padding: 2px 3px;
+}
+
+.tg-resource-row-layout .row-actions .group-policy-trigger.fui-Button:not(:disabled) {
+  color: var(--colorBrandForeground1, #0f6cbd);
+}
+
+.group-policy-dialog.fui-DialogSurface {
+  max-width: min(610px, 95vw);
+}
+
+.group-policy-caption,
+.group-policy-item,
+.group-policy-info,
+.group-policy-empty,
+.group-policy-error,
+.group-policy-fields {
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.group-policy-caption {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--colorNeutralBackground3, #f3f5f7);
+}
+
+.group-policy-caption > strong {
+  display: block;
+  font-size: 15px;
+}
+
+.group-policy-caption span,
+.group-policy-item div,
+.group-policy-info {
+  color: var(--colorNeutralForeground2, #53617a);
+}
+
+.group-policy-item,
+.group-policy-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.group-policy-item {
+  justify-content: space-between;
+  padding: 12px 2px;
+  border-top: 1px solid var(--colorNeutralStroke2, #e5e7eb);
+}
+
+.group-policy-item strong {
+  color: var(--colorNeutralForeground1, #172338);
+  font-size: 14px;
+}
+
+.group-policy-item p {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+}
+
+.group-policy-actions {
+  flex: 0 0 auto;
+}
+
+.group-policy-origin {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 10px;
+  margin: 0 0 3px 8px;
+  background: var(--colorNeutralBackground3, #f3f5f7);
+  font-size: 12px;
+}
+
+.group-policy-origin.auto {
+  background: var(--colorBrandBackground2, #ebf3fc);
+  color: var(--colorBrandForeground1, #0f6cbd);
+}
+
+.group-policy-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.group-policy-fields > p,
+.group-policy-notes {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+.group-policy-fields :is(.fui-Input, .fui-Select, input, select) {
+  min-width: 0;
+  width: 100%;
+}
+
+.group-policy-empty {
+  padding: 16px 0;
+  text-align: center;
+}
+
+.group-policy-error {
+  color: var(--colorPaletteRedForeground1, #b42318);
+}
+
+@media (max-width: 1180px) {
+  .tg-resource-row-layout .row-actions:has(.group-policy-trigger) .fui-Button {
+    min-width: 24px;
+    padding-inline: 1px;
+  }
+}
+
+@media (max-width: 520px) {
+  .group-policy-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .group-policy-item {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}

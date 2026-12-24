@@ -297,6 +297,98 @@ class GroupVerificationRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(match)
         self.assertEqual(match.buttons[0]["action_hint"], "start_bot_verification")
 
+    async def test_single_step_bot_verification_is_classified_for_auto_handling(self):
+        message = FakeMessage(
+            "[哈吉米](tg://user?id=8506706955) 请在 1 分钟内点击按钮完成验证。",
+            [[url_button("点我验证", "https://t.me/tgbot?start=verify_payload")]],
+        )
+
+        match = await _match_message(message, 1001)
+
+        self.assertIsNotNone(match)
+        self.assertEqual(match.verification_type, "bot_private_confirm")
+        self.assertEqual(match.handler_name, "BotPrivateConfirmHandler")
+        self.assertEqual(match.buttons[0]["bot_username"], "tgbot")
+        self.assertEqual(match.buttons[0]["start_payload"], "verify_payload")
+
+    async def test_single_step_bot_verification_starts_bot_and_clicks_unique_confirm(self):
+        group_message = FakeMessage(
+            "[哈吉米](tg://user?id=8506706955) 请在 1 分钟内点击按钮完成验证。",
+            [[url_button("点我验证", "https://t.me/tgbot?start=verify_payload")]],
+        )
+        match = await _match_message(group_message, 1001)
+        self.assertIsNotNone(match)
+
+        bot_message = FakeMessage("请完成验证", [[callback_button("点我验证")]])
+        bot_message.id = 102
+        bot_message.out = False
+        peer = SimpleNamespace(id=9001, username="tgbot")
+
+        class BotClient:
+            def __init__(self):
+                self.sent = []
+
+            async def get_entity(self, target):
+                return peer
+
+            async def send_message(self, target, text):
+                self.sent.append((target, text))
+                return SimpleNamespace(id=101)
+
+            async def iter_messages(self, target, limit=8):
+                yield bot_message
+
+        client = BotClient()
+        request = GroupVerificationRequest(
+            task_id=77,
+            account_id=88,
+            group_link="https://t.me/xiaou8528",
+            entity=SimpleNamespace(id=1001),
+            client=client,
+            source="bulk_join_groups",
+        )
+        captured = {}
+        original_click = runtime.click_verification_callback
+        original_membership = runtime.inspect_group_membership
+        original_permission = runtime.inspect_group_send_permission
+        original_record = runtime.record_verification
+        original_settle = runtime.BOT_AUTO_CONFIRM_SETTLE_SECONDS
+
+        async def fake_click(client_arg, chat_id, message_id, button, *, group_link=""):
+            captured["clicked"] = {"chat_id": chat_id, "message_id": message_id, "button": button}
+
+        async def fake_membership(client_arg, group_link):
+            return {"known": True, "joined": True, "membership_status": "member", "reason": ""}
+
+        async def fake_permission(client_arg, group_link):
+            return {"known": True, "can_send_messages": True, "send_permission_status": "can_send"}
+
+        async def fake_record(*args, **kwargs):
+            captured["record"] = args
+
+        try:
+            runtime.click_verification_callback = fake_click
+            runtime.inspect_group_membership = fake_membership
+            runtime.inspect_group_send_permission = fake_permission
+            runtime.record_verification = fake_record
+            runtime.BOT_AUTO_CONFIRM_SETTLE_SECONDS = 0
+
+            outcome = await _handle_auto(request, match)
+        finally:
+            runtime.click_verification_callback = original_click
+            runtime.inspect_group_membership = original_membership
+            runtime.inspect_group_send_permission = original_permission
+            runtime.record_verification = original_record
+            runtime.BOT_AUTO_CONFIRM_SETTLE_SECONDS = original_settle
+
+        self.assertEqual(outcome.status, "auto_completed")
+        self.assertTrue(outcome.can_continue)
+        self.assertEqual(client.sent[0][1], "/start verify_payload")
+        self.assertEqual(captured["clicked"]["message_id"], "102")
+        self.assertEqual(captured["clicked"]["button"]["text"], "点我验证")
+        self.assertEqual(captured["record"][7], "bot_auto")
+        self.assertEqual(outcome.details["bot_username"], "tgbot")
+
     async def test_bare_bot_username_verification_button_starts_bot_with_empty_payload(self):
         message = FakeMessage(
             "欢迎 @newuser，请点击下方按钮完成机器人验证后再回群发言",
@@ -500,6 +592,86 @@ class GroupVerificationRuntimeTest(unittest.IsolatedAsyncioTestCase):
         message = _format_manual_message(match, "当前验证类型需人工处理")
         self.assertIn("Candidate buttons：👉🏻 解禁我 👈🏻", message)
         self.assertIn("频道/链接 / Channel links：无", message)
+
+    async def test_unique_unlock_callback_auto_clicks_without_exact_button_phrase(self):
+        message = FakeMessage(
+            "[eBrah_im](tg://user?id=8703152857)，1 分钟内点击下方按钮以获得发言的权限👇🏻",
+            [[callback_button("👉🏻 解禁我 👈🏻")]],
+        )
+        match = await _match_message(message, 1001)
+        self.assertIsNotNone(match)
+        self.assertEqual(match.verification_type, "simple_callback_confirm")
+        request = GroupVerificationRequest(
+            task_id=77,
+            account_id=88,
+            group_link="https://t.me/xiuchenadu",
+            entity=SimpleNamespace(id=1001),
+            client=object(),
+            source="bulk_join_groups",
+        )
+        captured = {}
+        original_click = runtime.click_verification_callback
+        original_membership = runtime.inspect_group_membership
+        original_permission = runtime.inspect_group_send_permission
+        original_record = runtime.record_verification
+        original_settle = runtime.SIMPLE_CALLBACK_CONFIRM_SETTLE_SECONDS
+
+        async def fake_click(client, chat_id, message_id, button, *, group_link=""):
+            captured["button"] = button
+
+        async def fake_membership(client, group_link):
+            return {"known": True, "joined": True, "membership_status": "member", "reason": ""}
+
+        async def fake_permission(client, group_link):
+            return {"known": True, "can_send_messages": True, "send_permission_status": "can_send", "send_permission_scope": "none"}
+
+        async def fake_record(*args, **kwargs):
+            captured["record"] = args
+
+        try:
+            runtime.click_verification_callback = fake_click
+            runtime.inspect_group_membership = fake_membership
+            runtime.inspect_group_send_permission = fake_permission
+            runtime.record_verification = fake_record
+            runtime.SIMPLE_CALLBACK_CONFIRM_SETTLE_SECONDS = 0
+
+            outcome = await _handle_auto(request, match)
+        finally:
+            runtime.click_verification_callback = original_click
+            runtime.inspect_group_membership = original_membership
+            runtime.inspect_group_send_permission = original_permission
+            runtime.record_verification = original_record
+            runtime.SIMPLE_CALLBACK_CONFIRM_SETTLE_SECONDS = original_settle
+
+        self.assertEqual(outcome.status, "auto_completed")
+        self.assertEqual(captured["button"]["text"], "👉🏻 解禁我 👈🏻")
+        self.assertEqual(captured["record"][7], "auto")
+
+    async def test_targeted_single_callback_matches_without_known_language_or_button_keywords(self):
+        identity = AccountIdentity(user_id="111", username="current_user", display_name="Current User", first_name="Current")
+        match = await _match_message(
+            FakeMessage("[Usuario](tg://user?id=111) Complete este paso para participar.", [[callback_button("Continuar")]]),
+            1001,
+            account_identity=identity,
+        )
+
+        self.assertIsNotNone(match)
+        self.assertEqual(match.verification_type, "simple_callback_confirm")
+        self.assertEqual(match.buttons[0]["text"], "Continuar")
+
+    async def test_targeted_unknown_language_multiple_callbacks_are_not_single_confirm(self):
+        identity = AccountIdentity(user_id="111", username="current_user", display_name="Current User", first_name="Current")
+        match = await _match_message(
+            FakeMessage(
+                "[Usuario](tg://user?id=111) Seleccione la respuesta correcta.",
+                [[callback_button("Opcion A"), callback_button("Opcion B")]],
+            ),
+            1001,
+            account_identity=identity,
+        )
+
+        self.assertIsNotNone(match)
+        self.assertEqual(match.verification_type, "button_quiz")
 
     async def test_channel_follow_without_callback_is_not_verification(self):
         await self.assert_no_match(
@@ -814,6 +986,65 @@ class GroupVerificationRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(outcome.status, "auto_completed")
         self.assertEqual(clicked["button"]["text"], "cadd")
         self.assertEqual(recorded["args"][6], 0.96)
+
+    def test_arithmetic_challenge_solver_accepts_only_safe_supported_expressions(self):
+        self.assertEqual(runtime._solve_arithmetic_challenge("请完成入群验证：\n\n5 + 3 = ?"), "8")
+        self.assertEqual(runtime._solve_arithmetic_challenge("(12 - 2) × 3 = ?"), "30")
+        self.assertEqual(runtime._solve_arithmetic_challenge("5 ** 3 = ?"), "")
+        self.assertEqual(runtime._solve_arithmetic_challenge("5 / 0 = ?"), "")
+        self.assertEqual(runtime._solve_arithmetic_challenge("请点击 8 完成验证"), "")
+
+    async def test_group_arithmetic_button_quiz_clicks_exact_answer(self):
+        clicked = {}
+        recorded = {}
+        message = FakeMessage(
+            "👋 欢迎 [monday](tg://user?id=8772346609) 加入群组。\n请在 300 秒内完成入群验证：\n\n5 + 3 = ?",
+            [[callback_button("9"), callback_button("13"), callback_button("6"), callback_button("12"), callback_button("3"), callback_button("8")]],
+        )
+        match = await _match_message(message, 1001)
+        self.assertIsNotNone(match)
+        self.assertEqual(match.verification_type, "button_quiz")
+        request = GroupVerificationRequest(
+            task_id=77,
+            account_id=88,
+            group_link="https://t.me/Dbase6",
+            entity=SimpleNamespace(id=1001),
+            client=object(),
+            source="bulk_join_groups",
+        )
+        original_click = runtime.click_verification_callback
+        original_membership = runtime.inspect_group_membership
+        original_record = runtime.record_verification
+        original_settle = runtime.ARITHMETIC_AUTO_CONFIRM_SETTLE_SECONDS
+
+        async def fake_click(client, chat_id, message_id, button, *, group_link=""):
+            clicked["button"] = button
+
+        async def fake_membership(client, group_link):
+            return {"known": True, "joined": True, "membership_status": "member", "reason": ""}
+
+        async def fake_record(*args, **kwargs):
+            recorded["args"] = args
+
+        try:
+            runtime.click_verification_callback = fake_click
+            runtime.inspect_group_membership = fake_membership
+            runtime.record_verification = fake_record
+            runtime.ARITHMETIC_AUTO_CONFIRM_SETTLE_SECONDS = 0
+
+            outcome = await _handle_auto(request, match)
+        finally:
+            runtime.click_verification_callback = original_click
+            runtime.inspect_group_membership = original_membership
+            runtime.record_verification = original_record
+            runtime.ARITHMETIC_AUTO_CONFIRM_SETTLE_SECONDS = original_settle
+
+        self.assertEqual(outcome.status, "auto_completed")
+        self.assertTrue(outcome.can_continue)
+        self.assertEqual(clicked["button"]["text"], "8")
+        self.assertEqual(recorded["args"][5], "8")
+        self.assertEqual(recorded["args"][7], "rule_auto")
+        self.assertEqual(outcome.details["answer"], "8")
 
     async def test_button_quiz_low_confidence_falls_back_with_structured_ai_reason(self):
         captured = {}

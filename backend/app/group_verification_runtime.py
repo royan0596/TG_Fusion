@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import asyncio
 import base64
 import json
@@ -15,12 +16,17 @@ from urllib.parse import urlparse
 
 import aiosqlite
 
+from app import group_memberships as memberships
 from app.db import DB_PATH
 from app.db import _append_event_log
+from app.db import inspect_group_membership
 from app.db import inspect_group_send_permission
 from app.db import _normalize_group_link
 from app.ai_preview import solve_verification_captcha
 from app.verification_handler import record_verification
+from app.telegram_feedback import typing_feedback
+
+from telethon.tl.types import KeyboardButtonUrlAuth
 
 
 DEFAULT_GROUP_VERIFICATION_POLICY = {
@@ -32,10 +38,17 @@ DEFAULT_GROUP_VERIFICATION_POLICY = {
     "manual_fallback": True,
     "allow_auto_join_channel": True,
     "allow_auto_click_callback": True,
+    "allow_auto_bot_confirm": True,
+    "allow_auto_arithmetic_quiz": True,
     "allow_auto_text_answer": True,
+    "bot_reply_timeout_seconds": 8,
 }
 MAX_VERIFICATION_MEDIA_BYTES = 768 * 1024
 AI_CAPTCHA_AUTO_CLICK_MIN_CONFIDENCE = 0.85
+BOT_AUTO_REPLY_POLL_INTERVAL_SECONDS = 0.5
+BOT_AUTO_CONFIRM_SETTLE_SECONDS = 2.0
+ARITHMETIC_AUTO_CONFIRM_SETTLE_SECONDS = 2.0
+SIMPLE_CALLBACK_CONFIRM_SETTLE_SECONDS = 2.0
 
 VERIFY_KEYWORDS = ("验证", "订阅", "关注", "频道", "加入", "verify", "verification", "subscribe", "follow", "channel")
 STRONG_VERIFY_PHRASES = (
@@ -155,6 +168,7 @@ STALE_CALLBACK_ERROR_HINTS = (
     "getbotcallbackanswerrequest",
 )
 STALE_CALLBACK_USER_MESSAGE = "原验证消息已失效或不可点击，请在 Telegram 群内重新打开验证/重新入群后处理；完成 Telegram 侧验证后，请点击“检查是否已入群”。 / The original verification message is no longer actionable. Reopen the verification in Telegram or rejoin if needed; after handling it in Telegram, click \"Check group membership\"."
+STALE_CALLBACK_REFRESHED_USER_MESSAGE = "原验证按钮已失效，当前会话已刷新为群内最新验证状态，请改用新的按钮继续处理；如果你已在 Telegram 完成验证，请点击“检查是否已入群”。 / The original verification button expired. This session was refreshed with the latest verification state from the group. Please use the new buttons, or click \"Check group membership\" if you already completed verification in Telegram."
 NON_VERIFY_CONTEXT_PHRASES = (
     "签到",
     "簽到",
@@ -236,7 +250,10 @@ class GroupVerificationRequest:
     manual_fallback: bool = True
     allow_auto_join_channel: bool = True
     allow_auto_click_callback: bool = True
+    allow_auto_bot_confirm: bool = True
+    allow_auto_arithmetic_quiz: bool = True
     allow_auto_text_answer: bool = True
+    bot_reply_timeout_seconds: int = 8
     context: dict[str, Any] | None = None
 
 
@@ -290,7 +307,10 @@ def _policy_from_request(request: GroupVerificationRequest) -> GroupVerification
     request.manual_fallback = bool(policy.get("manual_fallback", request.manual_fallback))
     request.allow_auto_join_channel = bool(policy.get("allow_auto_join_channel", request.allow_auto_join_channel))
     request.allow_auto_click_callback = bool(policy.get("allow_auto_click_callback", request.allow_auto_click_callback))
+    request.allow_auto_bot_confirm = bool(policy.get("allow_auto_bot_confirm", request.allow_auto_bot_confirm))
+    request.allow_auto_arithmetic_quiz = bool(policy.get("allow_auto_arithmetic_quiz", request.allow_auto_arithmetic_quiz))
     request.allow_auto_text_answer = bool(policy.get("allow_auto_text_answer", request.allow_auto_text_answer))
+    request.bot_reply_timeout_seconds = max(1, int(policy.get("bot_reply_timeout_seconds") or request.bot_reply_timeout_seconds))
     return request
 
 
@@ -639,13 +659,32 @@ def extract_buttons(message: Any, context_text: str = "") -> list[dict[str, Any]
             data, encoding = _encode_button_data(getattr(button, "data", b""))
             url = str(getattr(button, "url", "") or "")
             text = str(getattr(button, "text", "") or "")
-            button_type = "callback" if data else "url" if url else "text"
-            bot_start = normalize_bot_start_url(url)
-            if not bot_start and button_type == "url":
-                bot_start = _bare_bot_start_metadata_from_context({"text": text, "url": url}, context_text)
-            action_hint = "start_bot_verification" if bot_start else "confirm_joined" if _is_confirm_button(text) else "join_channel" if _extract_channel_links(url) else ""
-            bot_payload = bot_start or {}
-            buttons.append({
+
+            # Detect KeyboardButtonUrlAuth (browser OAuth buttons)
+            is_url_auth = isinstance(button, KeyboardButtonUrlAuth)
+            button_id = getattr(button, "button_id", None) if is_url_auth else None
+
+            # Determine button type
+            if data:
+                button_type = "callback"
+            elif is_url_auth:
+                button_type = "url_auth"
+            elif url:
+                button_type = "url"
+            else:
+                button_type = "text"
+
+            # Determine action hint
+            if is_url_auth:
+                action_hint = "url_auth"
+            else:
+                bot_start = normalize_bot_start_url(url)
+                if not bot_start and button_type == "url":
+                    bot_start = _bare_bot_start_metadata_from_context({"text": text, "url": url}, context_text)
+                action_hint = "start_bot_verification" if bot_start else "confirm_joined" if _is_confirm_button(text) else "join_channel" if _extract_channel_links(url) else ""
+                bot_payload = bot_start or {}
+
+            button_dict = {
                 "index": len(buttons),
                 "text": text,
                 "type": button_type,
@@ -653,8 +692,21 @@ def extract_buttons(message: Any, context_text: str = "") -> list[dict[str, Any]
                 "data": data,
                 "data_encoding": encoding,
                 "action_hint": action_hint,
-                **bot_payload,
-            })
+            }
+
+            # Add button_id for url_auth buttons
+            if button_id is not None:
+                button_dict["button_id"] = button_id
+
+            # Add bot metadata for start_bot_verification buttons
+            if not is_url_auth and button_type == "url":
+                bot_start = normalize_bot_start_url(url)
+                if not bot_start:
+                    bot_start = _bare_bot_start_metadata_from_context({"text": text, "url": url}, context_text)
+                if bot_start:
+                    button_dict.update(bot_start)
+
+            buttons.append(button_dict)
     return buttons
 
 
@@ -737,6 +789,49 @@ async def _collect_verification_messages(request: GroupVerificationRequest) -> l
     request.client.add_event_handler(message_handler, events.NewMessage(chats=request.entity))
     try:
         await asyncio.sleep(max(1, request.observe_timeout_seconds))
+    finally:
+        try:
+            request.client.remove_event_handler(message_handler)
+        except Exception:
+            pass
+    return messages
+
+
+async def _collect_verification_messages_for_refresh(request: GroupVerificationRequest) -> list[Any]:
+    messages: list[Any] = []
+    seen: set[str] = set()
+
+    def add_message(message: Any) -> None:
+        message_id = str(getattr(message, "id", "") or id(message))
+        if not message_id or message_id in seen:
+            return
+        seen.add(message_id)
+        messages.append(message)
+
+    try:
+        async for message in request.client.iter_messages(request.entity, limit=max(1, request.recent_message_limit)):
+            add_message(message)
+    except Exception as exc:
+        await _log_verification_event(
+            request,
+            "warning",
+            "group_verification_refresh_recent_messages_failed",
+            f"刷新群验证快照时读取最近消息失败：{exc}",
+            {"error": str(exc)},
+        )
+
+    observe_seconds = max(0, min(2, int(request.observe_timeout_seconds or 0)))
+    if observe_seconds <= 0:
+        return messages
+
+    from telethon import events
+
+    async def message_handler(event: Any) -> None:
+        add_message(event.message)
+
+    request.client.add_event_handler(message_handler, events.NewMessage(chats=request.entity))
+    try:
+        await asyncio.sleep(observe_seconds)
     finally:
         try:
             request.client.remove_event_handler(message_handler)
@@ -974,7 +1069,8 @@ async def _match_message(message: Any, chat_id: Any, client: Any = None, chat: A
     has_plain_welcome = _is_plain_welcome(text)
     has_non_verify_context = _has_non_verify_context(text)
     has_verify_callback = any(_is_verify_callback_button(button) for button in buttons)
-    has_callback = any(button.get("type") == "callback" for button in buttons)
+    callback_buttons = [button for button in buttons if button.get("type") == "callback"]
+    has_callback = bool(callback_buttons)
     has_contextual_consequence = has_consequence and (has_verify_keyword or has_joined_user or has_verify_callback)
     message_id = str(getattr(message, "id", ""))
     sender = await _sender_info(message, client, chat)
@@ -983,20 +1079,36 @@ async def _match_message(message: Any, chat_id: Any, client: Any = None, chat: A
     if ownership.get("classification") == "other_account":
         return None
     metadata = {**sender, "ownership": ownership}
+    has_targeted_callback_flow = (
+        likely_sender
+        and bool(callback_buttons)
+        and ownership.get("classification") == "current_account"
+        and has_joined_user
+        and not channel_links
+    )
+    has_targeted_single_callback = has_targeted_callback_flow and len(callback_buttons) == 1
     # 普通欢迎、广告、搜索、签到、导航类消息经常带用户和按钮，必须先排除。
     if has_non_verify_context and not ((has_strong_verify or has_consequence) and has_verify_callback):
         return None
-    if has_plain_welcome and not (has_strong_verify or has_consequence or has_verify_callback):
+    if has_plain_welcome and not (has_strong_verify or has_consequence or has_verify_callback or has_targeted_callback_flow):
         return None
-    if not (has_strong_verify or has_consequence or has_verify_callback):
+    if not (has_strong_verify or has_consequence or has_verify_callback or has_targeted_callback_flow):
         return None
     if not likely_sender:
         return None
+    bot_start_buttons = [button for button in buttons if button.get("action_hint") == "start_bot_verification"]
+    if bot_start_buttons and (has_strong_verify or has_consequence or has_joined_user):
+        return VerificationMatch(True, 0.94, "bot_private_confirm", "BotPrivateConfirmHandler", message, message_id, chat_id, text, buttons, channel_links, "检测到 Bot 私聊确认验证", metadata)
     if channel_links and has_verify_callback and _has_channel_follow_instruction(text):
         return VerificationMatch(True, 0.96 if likely_sender else 0.82, "channel_follow_confirm", "ChannelFollowConfirmHandler", message, message_id, chat_id, text, buttons, channel_links, "检测到频道关注验证", metadata)
-    if has_verify_callback and (has_strong_verify or has_consequence or has_joined_user):
+    if len(callback_buttons) == 1 and (
+        has_targeted_single_callback
+        or has_verify_callback and (has_strong_verify or has_consequence or has_joined_user)
+        or has_strong_verify
+        or has_contextual_consequence
+    ):
         return VerificationMatch(True, 0.88 if likely_sender else 0.74, "simple_callback_confirm", "SimpleCallbackConfirmHandler", message, message_id, chat_id, text, buttons, channel_links, "检测到确认按钮验证", metadata)
-    if (has_strong_verify or has_contextual_consequence) and len([button for button in buttons if button.get("type") == "callback"]) > 1:
+    if (has_strong_verify or has_contextual_consequence or has_targeted_callback_flow) and len(callback_buttons) > 1:
         return VerificationMatch(True, 0.8 if likely_sender else 0.66, "button_quiz", "ButtonQuizHandler", message, message_id, chat_id, text, buttons, channel_links, "检测到按钮问答验证", metadata)
     if likely_sender and (has_strong_verify or has_verify_keyword) and ("?" in text or "？" in text or "回答" in text or "输入" in text):
         return VerificationMatch(True, 0.72, "text_answer", "TextAnswerHandler", message, message_id, chat_id, text, buttons, channel_links, "检测到文字回答验证", metadata)
@@ -1072,10 +1184,162 @@ async def click_verification_callback(client: Any, chat_id: Any, message_id: str
     await client(GetBotCallbackAnswerRequest(peer=peer, msg_id=int(message_id), data=data))
 
 
+async def _wait_for_new_bot_messages(client: Any, peer: Any, after_message_id: int, timeout_seconds: int) -> list[Any]:
+    deadline = asyncio.get_running_loop().time() + max(1, timeout_seconds)
+    while True:
+        messages: list[Any] = []
+        async for message in client.iter_messages(peer, limit=8):
+            if getattr(message, "out", False):
+                continue
+            try:
+                if int(getattr(message, "id", 0) or 0) <= after_message_id:
+                    continue
+            except (TypeError, ValueError):
+                continue
+            messages.append(message)
+        if messages:
+            messages.sort(key=lambda item: int(getattr(item, "id", 0) or 0))
+            return messages
+        if asyncio.get_running_loop().time() >= deadline:
+            return []
+        await asyncio.sleep(BOT_AUTO_REPLY_POLL_INTERVAL_SECONDS)
+
+
+async def _handle_single_step_bot_confirm(request: GroupVerificationRequest, match: VerificationMatch) -> GroupVerificationOutcome | None:
+    start_buttons = [button for button in match.buttons if button.get("action_hint") == "start_bot_verification"]
+    if len(start_buttons) != 1:
+        return None
+    metadata = bot_start_metadata_from_button(start_buttons[0], match.text)
+    if not metadata:
+        return None
+
+    bot_username = str(metadata.get("bot_username") or "").lstrip("@").strip()
+    peer = await request.client.get_entity(bot_username)
+    payload = str(metadata.get("start_payload") or "").strip()
+    async with typing_feedback(request.client, peer):
+        sent_message = await request.client.send_message(peer, f"/start {payload}".strip())
+    sent_message_id = int(getattr(sent_message, "id", 0) or 0)
+    if sent_message_id <= 0:
+        raise RuntimeError("Bot 验证启动消息缺少 message id")
+
+    messages = await _wait_for_new_bot_messages(
+        request.client,
+        peer,
+        sent_message_id,
+        request.bot_reply_timeout_seconds,
+    )
+    actionable: list[tuple[Any, dict[str, Any]]] = []
+    for message in messages:
+        message_text = _message_text(message)
+        for button in extract_buttons(message, message_text):
+            if button.get("type") == "callback" and _is_confirm_button(str(button.get("text") or "")):
+                actionable.append((message, button))
+    if len(actionable) != 1:
+        return None
+
+    bot_message, confirm_button = actionable[0]
+    await click_verification_callback(
+        request.client,
+        peer,
+        str(getattr(bot_message, "id", "")),
+        confirm_button,
+    )
+    await asyncio.sleep(BOT_AUTO_CONFIRM_SETTLE_SECONDS)
+
+    membership = await inspect_group_membership(request.client, request.group_link)
+    if not (membership.get("known") and membership.get("joined") is True):
+        return None
+    try:
+        permission = await inspect_group_send_permission(request.client, request.group_link)
+    except Exception as exc:
+        permission = {"known": False, "can_send_messages": None, "reason": str(exc).strip() or type(exc).__name__}
+
+    button_text = str(confirm_button.get("text") or "")
+    await record_verification(
+        request.task_id,
+        request.account_id,
+        request.group_link,
+        match.verification_type,
+        match.text,
+        button_text,
+        1.0,
+        "bot_auto",
+        True,
+    )
+    return GroupVerificationOutcome(
+        "auto_completed",
+        True,
+        True,
+        False,
+        match.verification_type,
+        match.handler_name,
+        "自动完成 Bot 私聊确认验证",
+        message_id=match.message_id,
+        chat_id=str(match.chat_id),
+        details={
+            "bot_username": bot_username,
+            "bot_message_id": str(getattr(bot_message, "id", "")),
+            "button_text": button_text,
+            "membership": membership,
+            "permission": permission,
+        },
+    )
+
+
+def _evaluate_arithmetic_node(node: ast.AST) -> float:
+    if isinstance(node, ast.Expression):
+        return _evaluate_arithmetic_node(node.body)
+    if isinstance(node, ast.Constant) and type(node.value) in {int, float}:
+        value = float(node.value)
+    elif isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+        operand = _evaluate_arithmetic_node(node.operand)
+        value = operand if isinstance(node.op, ast.UAdd) else -operand
+    elif isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div)):
+        left = _evaluate_arithmetic_node(node.left)
+        right = _evaluate_arithmetic_node(node.right)
+        if isinstance(node.op, ast.Add):
+            value = left + right
+        elif isinstance(node.op, ast.Sub):
+            value = left - right
+        elif isinstance(node.op, ast.Mult):
+            value = left * right
+        else:
+            if right == 0:
+                raise ValueError("division by zero")
+            value = left / right
+    else:
+        raise ValueError("unsupported arithmetic expression")
+    if not (-1_000_000_000 <= value <= 1_000_000_000):
+        raise ValueError("arithmetic result out of range")
+    return value
+
+
+def _solve_arithmetic_challenge(text: str) -> str:
+    matches = re.findall(r"(?<![\w.])([0-9.\s()+\-*/×÷]{3,64})\s*=\s*[?？]", text or "")
+    if not matches:
+        return ""
+    expression = str(matches[-1] or "").strip().replace("×", "*").replace("÷", "/")
+    if not expression or len(expression) > 64:
+        return ""
+    try:
+        parsed = ast.parse(expression, mode="eval")
+        result = _evaluate_arithmetic_node(parsed)
+    except (SyntaxError, TypeError, ValueError, ZeroDivisionError):
+        return ""
+    if result.is_integer():
+        return str(int(result))
+    return format(result, ".10g")
+
+
 async def _handle_auto(request: GroupVerificationRequest, match: VerificationMatch) -> GroupVerificationOutcome:
     manual_fallback_reason = "当前验证类型需人工处理"
     if request.mode == "manual_only":
         return await _create_manual_conversation(request, match, "配置为人工处理验证")
+    if match.verification_type == "bot_private_confirm" and request.allow_auto_bot_confirm:
+        outcome = await _handle_single_step_bot_confirm(request, match)
+        if outcome:
+            return outcome
+        manual_fallback_reason = "Bot 私聊验证未返回唯一可确认按钮，或点击后无法确认账号仍在群内，已转人工处理"
     if match.verification_type == "channel_follow_confirm" and request.allow_auto_join_channel:
         for link in match.channel_links:
             await _join_channel(request.client, link)
@@ -1094,18 +1358,53 @@ async def _handle_auto(request: GroupVerificationRequest, match: VerificationMat
         await record_verification(request.task_id, request.account_id, request.group_link, match.verification_type, match.text, ", ".join(match.channel_links), 1.0, "auto", True)
         return GroupVerificationOutcome("auto_completed", True, True, False, match.verification_type, match.handler_name, "自动完成频道关注验证", message_id=match.message_id, chat_id=str(match.chat_id), details={"channel_links": match.channel_links})
     if match.verification_type == "simple_callback_confirm" and request.allow_auto_click_callback:
-        confirm_button = next((button for button in match.buttons if button.get("type") == "callback" and _is_confirm_button(str(button.get("text") or ""))), None)
+        callback_buttons = [button for button in match.buttons if button.get("type") == "callback"]
+        confirm_button = next((button for button in callback_buttons if _is_confirm_button(str(button.get("text") or ""))), None)
+        if confirm_button is None and len(callback_buttons) == 1:
+            confirm_button = callback_buttons[0]
         if confirm_button:
             await click_verification_callback(request.client, request.entity, match.message_id, confirm_button, group_link=request.group_link)
-            await asyncio.sleep(3)
+            await asyncio.sleep(SIMPLE_CALLBACK_CONFIRM_SETTLE_SECONDS)
+            membership = await inspect_group_membership(request.client, request.group_link)
+            try:
+                permission = await inspect_group_send_permission(request.client, request.group_link)
+            except Exception as exc:
+                permission = {"known": False, "can_send_messages": None, "reason": str(exc).strip() or type(exc).__name__}
+            membership_failed = membership.get("known") and membership.get("joined") is False
+            account_still_muted = (
+                permission.get("known")
+                and permission.get("can_send_messages") is False
+                and str(permission.get("send_permission_scope") or "") == "account"
+            )
+            if membership_failed or account_still_muted:
+                reason = "验证按钮已点击，但账号未留在群内或仍处于账号级禁言状态"
+                if request.manual_fallback:
+                    return await _create_manual_conversation(request, match, reason)
+                return GroupVerificationOutcome("failed", False, False, False, match.verification_type, match.handler_name, reason, message_id=match.message_id, chat_id=str(match.chat_id), details={"membership": membership, "permission": permission})
             await record_verification(request.task_id, request.account_id, request.group_link, match.verification_type, match.text, str(confirm_button.get("text") or ""), 1.0, "auto", True)
-            return GroupVerificationOutcome("auto_completed", True, True, False, match.verification_type, match.handler_name, "自动点击确认验证按钮", message_id=match.message_id, chat_id=str(match.chat_id))
+            return GroupVerificationOutcome("auto_completed", True, True, False, match.verification_type, match.handler_name, "自动点击唯一确认验证按钮", message_id=match.message_id, chat_id=str(match.chat_id), details={"membership": membership, "permission": permission, "button_text": str(confirm_button.get("text") or "")})
     if match.verification_type == "button_quiz" and request.allow_auto_click_callback:
-        media_payload = await _build_verification_media_payload(request, match)
-        image = next((item for item in media_payload if item.get("type") == "image" and item.get("data_url")), None)
         callback_buttons = [button for button in match.buttons if button.get("type") == "callback" and str(button.get("text") or "").strip()]
-        if not image:
-            manual_fallback_reason = "图片按钮验证码缺少可用于 AI 识别的验证码图片，已转人工处理"
+        arithmetic_answer = _solve_arithmetic_challenge(match.text) if request.allow_auto_arithmetic_quiz else ""
+        arithmetic_buttons = [button for button in callback_buttons if str(button.get("text") or "").strip() == arithmetic_answer]
+        arithmetic_clicked = False
+        if arithmetic_answer and len(arithmetic_buttons) == 1:
+            selected_button = arithmetic_buttons[0]
+            await click_verification_callback(request.client, request.entity, match.message_id, selected_button, group_link=request.group_link)
+            arithmetic_clicked = True
+            await asyncio.sleep(ARITHMETIC_AUTO_CONFIRM_SETTLE_SECONDS)
+            membership = await inspect_group_membership(request.client, request.group_link)
+            if not (membership.get("known") and membership.get("joined") is False):
+                await record_verification(request.task_id, request.account_id, request.group_link, match.verification_type, match.text, arithmetic_answer, 1.0, "rule_auto", True)
+                return GroupVerificationOutcome("auto_completed", True, True, False, match.verification_type, match.handler_name, "自动完成群内算术按钮验证", message_id=match.message_id, chat_id=str(match.chat_id), details={"answer": arithmetic_answer, "membership": membership})
+            manual_fallback_reason = "算术验证按钮已点击，但账号已不在群内，已转人工处理"
+
+        media_payload = await _build_verification_media_payload(request, match) if not arithmetic_clicked else []
+        image = next((item for item in media_payload if item.get("type") == "image" and item.get("data_url")), None)
+        if arithmetic_clicked:
+            pass
+        elif not image:
+            manual_fallback_reason = "按钮验证没有可自动求解的算术题或可用于 AI 识别的图片，已转人工处理"
         elif not callback_buttons:
             manual_fallback_reason = "图片按钮验证码缺少可点击的候选按钮，已转人工处理"
         else:
@@ -1545,7 +1844,8 @@ async def _complete_bulk_join_pending_verification(db: aiosqlite.Connection, con
     await cursor.close()
     current_success = int(target_row["success_count"] or 0) if target_row else 0
     target_count = max(1, int(target_row["target_count"] or 1)) if target_row else 1
-    target_success_delta = 1 if current_success < target_count else 0
+    restricted = await memberships.restricted_for_target(db, target_id, account_id)
+    target_success_delta = int(current_success < target_count and not restricted)
     next_success = current_success + target_success_delta
     target_status = "success" if next_success >= target_count else "partial"
 
@@ -1617,3 +1917,184 @@ async def finalize_manual_verification(conversation_id: int, *, action_text: str
         await _append_event_log(db, level="info", event_type="group_verification_manual_completed", message=action_text, details={"conversation_id": conversation_id, "task_id": conversation["task_id"], "account_id": conversation["account_id"], "group_link": conversation["group_link"], "bulk_join_update": bulk_join_update})
         await db.commit()
     return {"ok": True, "message": action_text, "bulk_join_update": bulk_join_update}
+
+
+def _verification_snapshot_summary(verification_data: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "message_id": str(verification_data.get("message_id") or ""),
+        "chat_id": str(verification_data.get("chat_id") or ""),
+        "question": str(verification_data.get("question") or ""),
+        "buttons": verification_data.get("buttons") if isinstance(verification_data.get("buttons"), list) else [],
+        "channel_links": verification_data.get("channel_links") if isinstance(verification_data.get("channel_links"), list) else [],
+        "media": verification_data.get("media") if isinstance(verification_data.get("media"), list) else [],
+    }
+
+
+def _verification_snapshot_changed(verification_data: dict[str, Any], match: VerificationMatch, verification_media: list[dict[str, Any]]) -> bool:
+    previous = _verification_snapshot_summary(verification_data)
+    current = {
+        "message_id": str(match.message_id or ""),
+        "chat_id": str(match.chat_id or ""),
+        "question": str(match.text or ""),
+        "buttons": match.buttons,
+        "channel_links": match.channel_links,
+        "media": verification_media,
+    }
+    return previous != current
+
+
+def _message_sort_timestamp(message: Any) -> float:
+    message_date = getattr(message, "date", None)
+    if not isinstance(message_date, datetime):
+        return 0.0
+    if message_date.tzinfo is None:
+        message_date = message_date.replace(tzinfo=timezone.utc)
+    try:
+        return message_date.timestamp()
+    except Exception:
+        return 0.0
+
+
+def _refresh_match_sort_key(match: VerificationMatch, verification_media: list[dict[str, Any]], previous_snapshot: dict[str, Any]) -> tuple[int, int, int, float, float]:
+    ownership = (match.metadata or {}).get("ownership") or {}
+    try:
+        rank = int(ownership.get("rank", 1))
+    except Exception:
+        rank = 1
+    changed = _verification_snapshot_changed(previous_snapshot, match, verification_media)
+    previous_message_id = str(previous_snapshot.get("message_id") or "")
+    is_new_message = str(match.message_id or "") != previous_message_id
+    return (
+        1 if changed else 0,
+        1 if is_new_message else 0,
+        rank,
+        _message_sort_timestamp(match.message),
+        float(match.confidence or 0),
+    )
+
+
+async def _select_refresh_match_and_media(client: Any, matches: list[VerificationMatch], verification_data: dict[str, Any]) -> tuple[VerificationMatch, list[dict[str, Any]]] | None:
+    previous_snapshot = _verification_snapshot_summary(verification_data)
+    best: tuple[tuple[int, int, int, float, float], VerificationMatch, list[dict[str, Any]]] | None = None
+    for match in matches:
+        verification_media = await _build_verification_media_payload_for_message(client, match.message)
+        sort_key = _refresh_match_sort_key(match, verification_media, previous_snapshot)
+        if best is None or sort_key > best[0]:
+            best = (sort_key, match, verification_media)
+    if best is None or best[0][0] <= 0:
+        return None
+    return best[1], best[2]
+
+
+async def refresh_manual_verification_snapshot(conversation_id: int, client: Any) -> dict[str, Any]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute("SELECT * FROM conversations WHERE id = ?", (conversation_id,))
+        row = await cursor.fetchone()
+        await cursor.close()
+        if not row:
+            return {"ok": False, "refreshed": False, "message": STALE_CALLBACK_USER_MESSAGE, "reason": "conversation_not_found"}
+        conversation = dict(row)
+        if conversation.get("status") != "pending_verification":
+            return {"ok": False, "refreshed": False, "message": STALE_CALLBACK_USER_MESSAGE, "reason": "conversation_not_pending"}
+        verification_data = _load_verification_data(conversation)
+
+    group_link = str(verification_data.get("group_link") or conversation.get("group_link") or conversation.get("source_group_link") or "").strip()
+    if not group_link:
+        return {"ok": False, "refreshed": False, "message": STALE_CALLBACK_USER_MESSAGE, "reason": "group_link_missing"}
+
+    peer_hint = verification_data.get("chat_id") or group_link
+    entity = await resolve_verification_peer(client, peer_hint, group_link)
+    context = verification_data.get("context") if isinstance(verification_data.get("context"), dict) else {}
+    request = GroupVerificationRequest(
+        task_id=_safe_int(conversation.get("task_id") or verification_data.get("task_id")),
+        account_id=_safe_int(conversation.get("account_id") or verification_data.get("account_id")),
+        group_link=group_link,
+        entity=entity,
+        client=client,
+        source=str(verification_data.get("source") or "manual_verification_refresh"),
+        context=context,
+    )
+    request = _policy_from_request(request)
+    request.after_join_wait_seconds = 0
+    request.observe_timeout_seconds = 1
+
+    account_identity = await _resolve_account_identity(client)
+    messages = await _collect_verification_messages_for_refresh(request)
+    matches: list[VerificationMatch] = []
+    for message in messages:
+        match = await _match_message(message, getattr(entity, "id", group_link), client, entity, account_identity)
+        if match:
+            matches.append(match)
+    matches.sort(key=_match_sort_key, reverse=True)
+    if not matches:
+        return {"ok": False, "refreshed": False, "message": STALE_CALLBACK_USER_MESSAGE, "reason": "no_match"}
+
+    refresh_candidate = await _select_refresh_match_and_media(client, matches, verification_data)
+    if refresh_candidate is None:
+        return {"ok": True, "refreshed": False, "message": STALE_CALLBACK_USER_MESSAGE, "reason": "snapshot_unchanged"}
+    match, verification_media = refresh_candidate
+
+    metadata = dict(match.metadata or {})
+    metadata["debug_snapshot"] = build_verification_debug_snapshot(request, match, messages, matches, account_identity)
+    match.metadata = metadata
+    refresh_reason = STALE_CALLBACK_REFRESHED_USER_MESSAGE
+    updated_verification_data = dict(verification_data)
+    updated_verification_data.update(
+        {
+            "group_link": group_link,
+            "verification_type": match.verification_type,
+            "handler_name": match.handler_name,
+            "question": match.text,
+            "buttons": match.buttons,
+            "message_id": match.message_id,
+            "chat_id": str(match.chat_id),
+            "channel_links": match.channel_links,
+            "reason": refresh_reason,
+            "debug_snapshot": metadata.get("debug_snapshot", {}),
+            "media": verification_media,
+        }
+    )
+    verification_text = _format_manual_message(match, refresh_reason)
+    verification_buttons_json = json.dumps(match.buttons, ensure_ascii=False)
+    verification_media_json = json.dumps(verification_media, ensure_ascii=False)
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        await db.execute(
+            "UPDATE conversations SET verification_data = ?, reason = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (json.dumps(updated_verification_data, ensure_ascii=False), refresh_reason, conversation_id),
+        )
+        cursor = await db.execute(
+            """
+            SELECT id FROM conversation_messages
+            WHERE conversation_id = ? AND role = 'system'
+              AND COALESCE(tg_message_id, '') NOT LIKE 'bot:%'
+              AND (COALESCE(verification_buttons, '') <> '' OR COALESCE(verification_media, '') <> '')
+            ORDER BY id DESC
+            LIMIT 1
+            """,
+            (conversation_id,),
+        )
+        message_row = await cursor.fetchone()
+        await cursor.close()
+        if message_row:
+            await db.execute(
+                "UPDATE conversation_messages SET text = ?, verification_buttons = ?, verification_media = ? WHERE id = ?",
+                (verification_text, verification_buttons_json, verification_media_json, int(message_row["id"])),
+            )
+        else:
+            await db.execute(
+                "INSERT INTO conversation_messages(conversation_id, role, text, verification_buttons, verification_media) VALUES (?, 'system', ?, ?, ?)",
+                (conversation_id, verification_text, verification_buttons_json, verification_media_json),
+            )
+        await db.commit()
+
+    return {
+        "ok": True,
+        "refreshed": True,
+        "message": STALE_CALLBACK_REFRESHED_USER_MESSAGE,
+        "reason": "snapshot_refreshed",
+        "message_id": match.message_id,
+        "chat_id": str(match.chat_id),
+    }

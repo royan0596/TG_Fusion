@@ -58,51 +58,83 @@ DEFAULT_QUOTAS: dict[str, dict[str, Any]] = {
     "free": {
         "max_running_tasks": 1,
         "max_tasks": 3,
-        "max_accounts": 100,
-        "max_account_groups": 2,
+        "max_accounts": 10,
+        "max_account_groups": 0,
         "max_groups_per_task": 50,
         "max_keywords_per_task": 10,
         "max_customers": 200,
-        "max_contacts": 500,
+        "max_contacts": 1000,
         "max_tg_resources": 100,
         "max_daily_hits": 50,
-        "max_daily_dm_sends": 10,
-        "max_daily_forward_records": 20,
-        "max_daily_group_message_groups": 5,
-        "max_daily_collected_contacts": 100,
+        "max_daily_dm_sends": 0,
+        "max_daily_forward_records": 0,
+        "max_daily_group_message_groups": 0,
+        "max_daily_collected_contacts": 0,
+        "allow_group_monitor": True,
+        "allow_active_user_collect": True,
+        "allow_asset_group_message": True,
+        "allow_bulk_invite": True,
         "max_bulk_invite_per_account": 5,
         "max_bulk_invite_contacts_import": 1000,
+        "allow_bulk_join_groups": True,
+        "max_bulk_join_groups_per_task": 10,
+        "max_bulk_join_accounts_per_group": 1,
+        "max_bulk_join_concurrent_accounts": 1,
+        "max_daily_bulk_join_attempts": 20,
+        "max_group_engagement_targets_per_task": 2,
+        "max_group_engagement_targets_total": 2,
+        "max_daily_group_engagement_sends": 10,
+        "allow_group_engagement": True,
+        "allow_group_engagement_auto_send": False,
+        "allow_group_engagement_proactive": False,
+        "allow_account_nurture": True,
         "max_ai_requests_monthly": 500,
-        "log_retention_count": 100,
-        "log_retention_days": 7,
-        "allow_export": False,
+        "log_retention_count": 0,
+        "log_retention_days": 0,
+        "allow_export": True,
     },
     "pro": {
         "max_running_tasks": 10,
         "max_tasks": 100,
-        "max_accounts": 20,
-        "max_account_groups": 50,
-        "max_groups_per_task": 100,
-        "max_keywords_per_task": 500,
+        "max_accounts": 0,
+        "max_account_groups": 0,
+        "max_groups_per_task": 1000,
+        "max_keywords_per_task": 0,
         "max_customers": 50000,
         "max_contacts": 100000,
         "max_tg_resources": 50000,
         "max_daily_hits": 5000,
         "max_daily_dm_sends": 0,  # 0 表示按风控/账号状态执行，不单独限额
-        "max_daily_forward_records": 5000,
+        "max_daily_forward_records": 0,
         "max_daily_group_message_groups": 0,  # 0 表示按风控执行
         "max_daily_collected_contacts": 0,
+        "allow_group_monitor": True,
+        "allow_active_user_collect": True,
+        "allow_asset_group_message": True,
+        "allow_bulk_invite": True,
         "max_bulk_invite_per_account": 0,
         "max_bulk_invite_contacts_import": 10000,
-        "max_ai_requests_monthly": 0,
-        "log_retention_count": 10000,
-        "log_retention_days": 90,
+        "allow_bulk_join_groups": True,
+        "max_bulk_join_groups_per_task": 500,
+        "max_bulk_join_accounts_per_group": 10,
+        "max_bulk_join_concurrent_accounts": 10,
+        "max_daily_bulk_join_attempts": 1000,
+        "max_group_engagement_targets_per_task": 50,
+        "max_group_engagement_targets_total": 100,
+        "max_daily_group_engagement_sends": 200,
+        "allow_group_engagement": True,
+        "allow_group_engagement_auto_send": True,
+        "allow_group_engagement_proactive": True,
+        "allow_account_nurture": True,
+        "max_ai_requests_monthly": 5000,
+        "log_retention_count": 0,
+        "log_retention_days": 0,
         "allow_export": True,
     },
     "team": {
-        "max_running_tasks": 50,
+        "max_running_tasks": 0,
         "max_tasks": 0,  # 0 表示不限
-        "max_accounts": 100,
+        "max_accounts": 0,
         "max_account_groups": 0,
         "max_groups_per_task": 0,
         "max_keywords_per_task": 0,
@@ -114,9 +146,25 @@ DEFAULT_QUOTAS: dict[str, dict[str, Any]] = {
         "max_daily_forward_records": 0,
         "max_daily_group_message_groups": 0,
         "max_daily_collected_contacts": 0,
+        "allow_group_monitor": True,
+        "allow_active_user_collect": True,
+        "allow_asset_group_message": True,
+        "allow_bulk_invite": True,
         "max_bulk_invite_per_account": 0,
         "max_bulk_invite_contacts_import": 0,
-        "max_ai_requests_monthly": 0,
+        "allow_bulk_join_groups": True,
+        "max_bulk_join_groups_per_task": 0,
+        "max_bulk_join_accounts_per_group": 0,
+        "max_bulk_join_concurrent_accounts": 30,
+        "max_daily_bulk_join_attempts": 5000,
+        "max_group_engagement_targets_per_task": 300,
+        "max_group_engagement_targets_total": 1000,
+        "max_daily_group_engagement_sends": 2000,
+        "allow_group_engagement": True,
+        "allow_group_engagement_auto_send": True,
+        "allow_group_engagement_proactive": True,
+        "allow_account_nurture": True,
+        "max_ai_requests_monthly": 30000,
         "log_retention_count": 0,
         "log_retention_days": 0,
         "allow_export": True,
@@ -364,9 +412,13 @@ async def refresh_free_quota(db_path) -> dict[str, Any] | None:
 async def _write_license_state(db_path, state: dict[str, Any]) -> None:
     async with aiosqlite.connect(db_path) as db:
         await _ensure_default_state(db)
-        quota = state.get("quota") if isinstance(state.get("quota"), dict) else DEFAULT_QUOTAS["free"]
+        plan = _normalize_plan(state.get("plan"))
+        quota = _normalize_quota(
+            state.get("quota"),
+            DEFAULT_QUOTAS.get(plan, DEFAULT_QUOTAS["free"]),
+        )
         updates = {
-            LICENSE_SETTING_KEYS["plan"]: _normalize_plan(state.get("plan")),
+            LICENSE_SETTING_KEYS["plan"]: plan,
             LICENSE_SETTING_KEYS["license_key"]: str(state.get("license_key") or "").strip(),
             LICENSE_SETTING_KEYS["license_status"]: str(state.get("license_status") or "active").strip(),
             LICENSE_SETTING_KEYS["billing_period"]: str(state.get("billing_period") or "").strip(),
@@ -464,11 +516,26 @@ async def get_license_state(db_path) -> dict[str, Any]:
                 state = await _ensure_default_state(db)
     quota_text = state.get(LICENSE_SETTING_KEYS["quota_json"]) or ""
     try:
-        quota = json.loads(quota_text) if quota_text else {}
+        cached_quota = json.loads(quota_text) if quota_text else {}
     except json.JSONDecodeError:
-        quota = {}
-    if not isinstance(quota, dict) or not quota:
-        quota = DEFAULT_QUOTAS.get(plan, DEFAULT_QUOTAS["free"])
+        cached_quota = {}
+    if not isinstance(cached_quota, dict):
+        cached_quota = {}
+    quota = _normalize_quota(
+        cached_quota,
+        DEFAULT_QUOTAS.get(plan, DEFAULT_QUOTAS["free"]),
+    )
+    if quota != cached_quota:
+        async with aiosqlite.connect(db_path) as db:
+            await _write_settings(
+                db,
+                {
+                    LICENSE_SETTING_KEYS["quota_json"]: json.dumps(
+                        quota, ensure_ascii=False
+                    )
+                },
+            )
+            await db.commit()
     ai_usage_text = state.get(LICENSE_SETTING_KEYS["ai_usage_json"]) or ""
     try:
         ai_usage = json.loads(ai_usage_text) if ai_usage_text else {}

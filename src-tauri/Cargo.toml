@@ -1,6 +1,6 @@
 [package]
 name = "tg-fusion-tauri"
-version = "2.0.4"
+version = "3.0.2"
 edition = "2021"
 
 [build-dependencies]

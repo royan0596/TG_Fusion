@@ -1,0 +1,43 @@
+---
+import BaseLayout from "@layouts/BaseLayout.astro";
+import { languages, getLangFromParams, localizedPath } from "@i18n/index";
+import { solutionSlugs, solutions } from "@i18n/solutions";
+
+export function getStaticPaths() { return languages.map((lang) => ({ params: { lang } })); }
+const lang = getLangFromParams(Astro.params);
+const zh = lang === "zh";
+const items = solutionSlugs.map((slug) => ({ ...solutions[slug], copy: solutions[slug][lang] }));
+const schema = [{
+  "@type": "CollectionPage",
+  name: zh ? "Telegram 自动化解决方案" : "Telegram Automation Solutions",
+  description: zh ? "围绕 Telegram 多账号管理、群监控获客和群组消息自动化的解决方案。" : "Solutions for Telegram multi-account management, group monitoring, and group messaging automation.",
+  url: new URL(`/${lang}/solutions/`, Astro.site ?? Astro.url.origin).toString()
+}];
+---
+<BaseLayout lang={lang} title={zh ? "Telegram 自动化解决方案" : "Telegram Automation Solutions"} description={zh ? "星核引擎提供 Telegram 多账号管理、群监控获客和群组消息自动化解决方案，覆盖账号、代理、任务、客户与日志的完整运营链路。" : "Explore StarCore solutions for Telegram multi-account management, group monitoring, messaging automation, account routing, customer data, and task logs."} path="solutions" schema={schema}>
+  <header class="border-b border-border-subtle bg-white px-5 pb-20 pt-32 text-center">
+    <span class="section-eyebrow">TELEGRAM OPERATIONS</span>
+    <h1 class="mx-auto mt-5 max-w-5xl text-4xl font-bold leading-tight sm:text-5xl lg:text-6xl">{zh ? "从账号资产到客户转化，选择对应的 Telegram 自动化方案" : "Choose the Telegram automation workflow that matches your operating goal"}</h1>
+    <p class="mx-auto mt-6 max-w-3xl text-body-lg text-on-surface-variant">{zh ? "每套方案都说明适用问题、关键能力、落地步骤与风险边界，帮助团队判断星核引擎是否适合当前业务。" : "Each solution explains the operating problem, capabilities, implementation steps, and risk boundaries so teams can evaluate the right fit."}</p>
+  </header>
+
+  <section class="mx-auto max-w-7xl px-5 py-section-gap">
+    <div class="grid gap-6 lg:grid-cols-3">
+      {items.map((item) => (
+        <article class="control-panel flex flex-col overflow-hidden">
+          <img class="aspect-[16/9] w-full object-cover object-top" src={`/assets/screenshots/${item.image}`} alt={item.copy.title} width="1600" height="900" />
+          <div class="flex flex-1 flex-col p-6">
+            <span class="font-mono-data text-[11px] text-primary">{item.copy.eyebrow}</span>
+            <h2 class="mt-3 text-2xl font-bold">{item.copy.seoTitle}</h2>
+            <p class="mt-4 flex-1 text-body-sm text-on-surface-variant">{item.copy.description}</p>
+            <a class="mt-6 inline-flex items-center gap-2 font-bold text-primary" href={localizedPath(lang, `solutions/${item.slug}`)}>{zh ? "查看方案详情" : "View solution"}<span class="material-symbols-outlined text-lg">arrow_forward</span></a>
+          </div>
+        </article>
+      ))}
+    </div>
+  </section>
+
+  <section class="bg-surface-container-low py-section-gap"><div class="mx-auto grid max-w-7xl gap-10 px-5 lg:grid-cols-3"><div><span class="material-symbols-outlined text-3xl text-primary">verified_user</span><h2 class="mt-3 text-xl font-bold">{zh ? "先控制风险，再扩大规模" : "Control risk before scale"}</h2><p class="mt-2 text-body-sm text-on-surface-variant">{zh ? "代理线路、账号质量、任务频率和目标群规则共同决定运行边界，任何工具都不能承诺绝对防封。" : "Routes, account quality, pacing, and community rules define operating limits. No tool can promise zero restrictions."}</p></div><div><span class="material-symbols-outlined text-3xl text-primary">database</span><h2 class="mt-3 text-xl font-bold">{zh ? "业务数据保存在本地" : "Keep operational data local"}</h2><p class="mt-2 text-body-sm text-on-surface-variant">{zh ? "账号、群组、联系人、客户、知识库和执行日志保存在本地数据库，方便自主备份和管理。" : "Accounts, groups, contacts, customers, knowledge, and execution logs stay in a local database you can back up."}</p></div><div><span class="material-symbols-outlined text-3xl text-primary">fact_check</span><h2 class="mt-3 text-xl font-bold">{zh ? "每个任务都可以复盘" : "Every task is auditable"}</h2><p class="mt-2 text-body-sm text-on-surface-variant">{zh ? "成功、跳过、限制和失败都有记录，让团队根据结果调整资源、话术和节奏。" : "Successes, skips, limits, and failures are recorded so teams can improve resources, scripts, and pacing."}</p></div></div></section>
+
+  <section class="bg-on-surface px-5 py-20 text-center text-white"><h2 class="text-3xl font-bold">{zh ? "先用免费版验证最关键的一条工作流" : "Validate one critical workflow with the free plan"}</h2><p class="mx-auto mt-4 max-w-2xl text-white/70">{zh ? "从少量账号和目标群开始，确认线路、内容和任务策略后再逐步扩大。" : "Start with a small account pool and target set, validate routes and task policy, then scale deliberately."}</p><div class="mt-8 flex flex-wrap justify-center gap-3"><a class="site-download-link min-h-12 rounded bg-primary px-7 font-bold text-white" href="/download">{zh ? "免费下载" : "Download free"}</a><a class="inline-flex min-h-12 items-center rounded border border-white/50 px-7 font-bold text-white hover:bg-white hover:text-on-surface" href={localizedPath(lang,"pricing")}>{zh ? "查看版本与价格" : "View plans"}</a></div></section>
+</BaseLayout>

@@ -15,6 +15,7 @@ from dataclasses import dataclass
 
 # 错误类别常量
 CATEGORY_GROUP_FORBIDDEN = "group_forbidden"        # 群里不能发言
+CATEGORY_GROUP_MEDIA_FORBIDDEN = "group_media_forbidden"  # 群里禁止发送图片/媒体
 CATEGORY_GROUP_PAID = "group_paid"                  # 付费群（Stars）
 CATEGORY_GROUP_NOT_FOUND = "group_not_found"        # 群不存在 / 链接错误
 CATEGORY_GROUP_INVALID_LINK = "group_invalid_link"  # 链接格式错误
@@ -23,6 +24,7 @@ CATEGORY_ACCOUNT_FROZEN = "account_frozen"          # 账号被冻结
 CATEGORY_ACCOUNT_RESTRICTED = "account_restricted"  # 账号被限制
 CATEGORY_FLOODWAIT = "floodwait"                    # 速率限制
 CATEGORY_NETWORK = "network"                        # 网络异常
+CATEGORY_SESSION_DATABASE_LOCKED = "session_database_locked"  # Telegram Session SQLite 被占用
 CATEGORY_UNKNOWN = "unknown"                        # 未识别
 
 
@@ -86,6 +88,21 @@ def analyze_send_error(error_text: str, error_name: str = "") -> ErrorAnalysis:
             mark_group_unavailable=None,  # 不标记，慢速模式可重试
             mark_account_frozen=False,
             is_retryable=True,
+        )
+
+    if (
+        "CHAT_SEND_PHOTOS_FORBIDDEN" in upper_text
+        or "CHAT_SEND_MEDIA_FORBIDDEN" in upper_text
+        or "禁止发送图片" in (error_text or "")
+        or "禁止发送媒体" in (error_text or "")
+    ):
+        return ErrorAnalysis(
+            category=CATEGORY_GROUP_MEDIA_FORBIDDEN,
+            friendly_message="该群禁止发送图片/媒体，已自动跳过该群",
+            record_status="skipped",
+            mark_group_unavailable=None,
+            mark_account_frozen=False,
+            is_retryable=False,
         )
 
     # ─── 群级错误：付费群（Telegram Stars）───
@@ -176,12 +193,17 @@ def analyze_send_error(error_text: str, error_name: str = "") -> ErrorAnalysis:
     frozen_tokens = (
         "FROZEN_METHOD_INVALID", "FROZEN", "DEACTIVATED",
         "PHONE_NUMBER_BANNED", "USER_DELETED",
-        "AUTH_KEY_UNREGISTERED",
+        "AUTH_KEY_UNREGISTERED", "AUTH_KEY_INVALID", "AUTH_KEY_DUPLICATED",
+        "SESSION_REVOKED", "SESSION_EXPIRED", "SESSION_PASSWORD_NEEDED",
+        "UNAUTHORIZED", "NOT AUTHORIZED", "NOT AUTHORISED",
+        "SESSION INVALID", "SESSION EXPIRED", "AUTH KEY",
     )
     frozen_names = (
         "PHONENUMBERBANNEDERROR", "USERDEACTIVATEDBANERROR",
         "USERDEACTIVATEDERROR", "USERDELETEDERROR",
-        "AUTHKEYUNREGISTEREDERROR",
+        "AUTHKEYUNREGISTEREDERROR", "AUTHKEYINVALIDERROR",
+        "AUTHKEYDUPLICATEDERROR", "SESSIONREVOKEDERROR",
+        "UNAUTHORIZEDERROR",
     )
     if any(token in upper_text for token in frozen_tokens) or upper_name in frozen_names:
         return ErrorAnalysis(
@@ -214,9 +236,45 @@ def analyze_send_error(error_text: str, error_name: str = "") -> ErrorAnalysis:
             is_retryable=True,
         )
 
+    # ─── Telegram Session 数据库锁 ───
+    if (
+        "DATABASE IS LOCKED" in upper_text
+        or "DATABASE TABLE IS LOCKED" in upper_text
+        or "账号会话正在被其他连接占用" in (error_text or "")
+    ):
+        return ErrorAnalysis(
+            category=CATEGORY_SESSION_DATABASE_LOCKED,
+            friendly_message="账号会话正在被其他连接占用，已自动重连并稍后重试",
+            record_status="failed",
+            mark_group_unavailable=None,
+            mark_account_frozen=False,
+            is_retryable=True,
+        )
+
     # ─── 网络相关 ───
-    network_tokens = ("TIMEOUT", "TIMED OUT", "CONNECTION", "NETWORK", "UNREACHABLE")
-    if any(token in upper_text for token in network_tokens):
+    network_tokens = (
+        "TIMEOUT", "TIMED OUT", "CONNECTION", "CONNECT ERROR",
+        "CONNECTIONRESET", "CONNECTION RESET", "CONNECTIONREFUSED",
+        "CONNECTION REFUSED", "CONNECTIONABORTED", "CONNECTION ABORTED",
+        "NETWORK", "UNREACHABLE", "DNS", "NAME RESOLUTION",
+        "GETADDRINFO", "SOCKET", "BROKEN PIPE", "PROXY", "TUNNEL",
+        "REMOTE HOST CLOSED", "SERVER DISCONNECTED",
+    )
+    network_names = (
+        "TIMEOUTERROR", "ASYNCIOTIMEOUTERROR", "CONNECTIONERROR",
+        "CONNECTIONRESETERROR", "CONNECTIONREFUSEDERROR",
+        "CONNECTIONABORTEDERROR", "BROKENPIPEERROR", "GAIERROR",
+        "SOCKETERROR", "PROXYERROR",
+    )
+    network_text_tokens = (
+        "代理异常", "代理连接失败", "网络异常", "网络连接异常", "网络错误", "连接超时",
+        "连接失败", "连接中断", "连接断开", "域名解析失败", "套接字错误",
+    )
+    if (
+        any(token in upper_text for token in network_tokens)
+        or upper_name in network_names
+        or any(token in (error_text or "") for token in network_text_tokens)
+    ):
         return ErrorAnalysis(
             category=CATEGORY_NETWORK,
             friendly_message="网络连接异常，将稍后重试",

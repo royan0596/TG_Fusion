@@ -2,6 +2,39 @@
 
 > 记录实时聊天窗口的人工文本和图片发送契约，覆盖普通私聊会话与待验证会话。
 
+## Scenario: 全部在线账号统一回复
+
+* GET `/api/tasks/fixed-replies` 保留单号配置 `items`，另有 `unified` 配置和运行统计。PUT `/api/tasks/fixed-replies/all` 与单号使用同一请求模型；固定路径必须在参数路由之前声明。
+* 全局规则单独保存，默认关闭，不批量写入单号配置。统一开启时优先于单号固定回复和 AI 续聊，关闭后恢复各号独立规则，保留统一文本供下次使用。开启期间不能误编辑单号规则。
+* 当前在线账号绑定监听，之后上线自动加入；不批量登录离线账号，不在保存时主动发消息，不补发历史消息。账号库显式关闭接收会暂停该号参与统一回复，重新开启接收可恢复。
+* 会话列表的 `unified` 只返回开关、在线/生效/暂停/失败统计，不暴露文案；即使没有任何会话也能查看状态。保存成功且没有活动监听时不显示为正在回复。
+* 沿用原接收账号私聊去重、限频、目标和失败反馈。每个账号的每位联系人独立限频。只在新私聊触发时回复，不主动触达历史客户。
+
+## Scenario: 接收账号固定回复
+
+* 聊天顶部提供“固定回复”设置。GET `/api/tasks/fixed-replies` 只返回选择账号和编辑规则所需字段；PUT `/api/tasks/fixed-replies/{account_id}` 接收 `enabled`、`text`、`interval_minutes`。消息列表仅提供开关和运行态，不携带文案。
+* 账号间独立，默认关闭，未启用可保存文案。启用时校验非空、最多 1000 字、时间可选 5/30/60/1440 分钟，连接或监听失败不报告开启成功。使用已有 settings 和 action_counters，无需迁移数据库。
+* 适用于该号所有新的人对人私聊，优先于 AI 续聊；保留会话原有人工或 AI 模式。仅通过接收账号的已连接客户端向事件原发送者发送纯文本，不换号，不进入重试队列。
+* 不向机器人、自身、Telegram 服务号、群聊、验证会话或历史补录发固定回复。每账号串行处理，同一联系人限频；重复事件不再次回复。固定回复仍先检查 dm_passive 风控。失败在会话原因中展示，丢失回执标注待确认。
+* 关闭固定回复保留文案。软件需保持运行，账号重新连接时自动恢复已开启规则的私聊监听；不因启动程序而批量登录。账号库关闭账号接收时一并停用此账号固定回复。
+* 相关回归：`backend/tests/test_fixed_reply.py` 与 `backend/tests/test_conversation_sync.py`。
+
+## Scenario: 消息面板发送结果、双向同步与联系人用户名
+
+* HTTP 200 不等于发送成功：人工回复和验证回答必须检查 JSON `ok`。`ok=false` 时显示后端原因并保留草稿，不能清空输入框或追加成功气泡。
+* 发送成功后刷新当前消息流；列表刷新失败不能误报为发送失败，否则操作者可能重复发送。
+* 会话 `updated_at` 和轮询刷新不得清空草稿、图片或解除发送中的互斥状态；切换会话时载入该会话保留的草稿，并隔离发送状态。旧会话的异步发送/读取结果不能覆盖当前会话。
+* 发送失败时在输入框上方持续显示“消息未发送”、原因和手动重试入口；风控响应返回 `code=risk_blocked` 和 `retry_after_seconds`，倒计时未结束时发送及重试按钮禁用，到期不自动发送。
+* 风控拦截同时更新会话 `reason` 为“消息未发送：<原因>”，不再继续显示上一条消息的成功状态。不得擅自修改风控模板或重新发送旧消息。
+* 网络丢失响应时不能确定是否已发送，应提示“发送状态待确认，先核对记录再重试”，不能误报确定成功或确定未发送。
+* 普通私聊监听 `NewMessage` 双向事件；出站事件通过 `get_chat()` 识别对方，不能用代表自己的 `get_sender()`。出站同步不触发 AI 自动回复或已读操作。
+* 重连更换 Telethon 客户端后，解绑旧客户端的监听并绑定新客户端。
+* 同一会话、同一消息角色、同一非空 `tg_message_id` 原子去重，避免实时事件与投递落库/历史补漏竞争。无 Telegram ID 的系统消息保留原行为。
+* 已启用接收、账号已连接的普通进行中会话可在读取消息时有界补漏：每会话最多每 15 秒一次、最近 50 条、4 秒超时；不导入本地会话开始之前的历史，不执行 AI 补发，不自动连接离线账号。
+* 关闭接收、完成及待验证会话不走普通私聊历史补漏；Telegram 不可用时继续返回本地记录。按 `created_at, id` 展示，保证补录消息在正确时间位置。
+* `/api/tasks/conversations` 返回 `target_username` 和 `target_user_id`，但不返回 `target_access_hash`。面板优先显示可点击复制的 `@用户名`；无公开用户名显示“未设置”，不能把自己的聊天账号手机号冒充对方信息。
+* `backend/tests/test_conversation_sync.py` 覆盖去重、重连、方向识别、补漏节流/失败回退、离线不连接、用户名及发送风控失败保真；浏览器隔离回归覆盖草稿/发送并发和业务失败提示。
+
 ---
 
 ## Scenario: 聊天窗口文本与图片发送
@@ -116,12 +149,32 @@ await requestJson(endpoint, {
 
 ## Scenario: 待验证会话按钮与权限确认完成
 
+### Signatures
+
+群内验证按钮点击入口：
+
+```http
+POST /api/verification/conversations/{conversation_id}/click-button
+```
+
+stale callback 刷新后的失败响应：
+
+```json
+{
+  "ok": false,
+  "message": "...",
+  "verification_refreshed": true
+}
+```
+
 ### Contracts
 
 * 待验证会话的 inline button 点击入口必须保持严格成功语义：只有 Telegram callback、加入频道或其它真实动作成功后，才能自动调用 `finalize_manual_verification()`。
 * 群验证识别不能只凭 `限时`、`分钟内`、`within` 等泛后果词和多个 callback 按钮创建待验证会话；这类后果词必须结合验证关键词、入群用户引用或验证语义按钮才可进入 `button_quiz` / `manual_unknown` 路径。
 * 普通广告/推广上下文（例如 `限时活动`、`注册就送`、`大额秒提`、赛事或充值推广）即使来自 bot 且带 callback 按钮，也应优先排除，避免批量加群任务被无关广告暂停为人工验证。
 * 如果 Telegram 返回原消息已失效、消息 ID 无效、消息不可操作等 callback 错误，API 应返回清晰的人可读失败提示，并保持会话为 `pending_verification`。
+* stale callback 失败时，后端应尝试从群内最近验证消息刷新当前会话的 `verification_data` 与现有群验证系统消息；刷新成功后仍返回失败语义，要求操作者改点新按钮或点击“检查是否已入群”，不能自动重试新按钮。
+* stale callback 刷新只应更新原群验证系统消息；`conversation_messages.tg_message_id` 形如 `bot:%` 的 bot 私聊代理消息不得被覆盖。
 * 新成员冷却/慢速模式可能让账号暂时不可发言，但这不代表验证失败；“完成验证”入口必须由系统检查账号当前是否已成功入群后决定是否完成。
 * 入群确认入口同样必须校验会话仍是 `pending_verification`，避免重复完成或错误状态切换。
 * 入群确认入口只有在 `inspect_group_membership()` 返回 `known=true` 且 `joined=true` 时才能调用 `finalize_manual_verification()`；`inspect_group_send_permission()` 只能作为记录/展示发言限制的辅助快照，不能阻塞完成。
@@ -140,6 +193,8 @@ await requestJson(endpoint, {
 
 | 条件 | 行为 |
 |---|---|
+| callback 点击返回原消息失效/消息 ID 无效，且群内找到更新后的验证快照 | 返回 `ok=false`、`verification_refreshed=true` 和可读提示；会话保持 `pending_verification`，现有群验证消息按钮/媒体更新为最新快照 |
+| callback 点击返回原消息失效/消息 ID 无效，但群内未找到新快照 | 返回原 stale 提示；会话保持 `pending_verification`，原消息不变 |
 | `ai_mode=builtin` 且图片/候选按钮齐全 | 调用授权/内置 AI 视觉服务，payload 包含 `image_data_url` 与 `candidate_buttons` |
 | 内置 AI 服务额度不足或请求失败 | 回退人工，`ai_captcha_decision.reason` 保存结构化失败码，人工消息展示可读状态 |
 | 自定义 AI 未配置 API Key | 回退人工，提示自定义 AI API Key 未配置 |
@@ -151,6 +206,7 @@ await requestJson(endpoint, {
 ### Good/Base/Bad Cases
 
 * Good：`GetBotCallbackAnswerRequest` 提示 message ID invalid 时返回“原验证消息已失效或不可点击”，会话仍待验证，前端显示“检查是否已入群”。
+* Good：stale callback 后群里已经出现新的验证消息，当前会话会刷新为新题目/新按钮/新媒体，但接口仍返回失败，要求用户点击刷新后的新按钮。
 * Good：按钮验证码消息的题目图片出现在候选按钮上方，用户能基于图片选择正确按钮。
 * Good：AI 从验证码图片中识别出 `cadd`，候选按钮存在 `cadd` 且置信度足够高，系统自动点击该按钮。
 * Good：内置 AI 模式下图片验证码识别请求包含图片 data URL 和候选按钮，远端返回低置信度时会进入人工并显示低置信度原因。
@@ -158,6 +214,7 @@ await requestJson(endpoint, {
 * Good：`限时活动：注册就送68U` 这类广告消息即使有两个同名 callback 按钮，也不会生成 `pending_verification` 会话。
 * Base：频道关注验证仍先执行加入频道，再点击确认按钮；成功后完成会话。
 * Base：验证消息没有任何用户引用时，仍可作为通用验证进入人工处理。
+* Base：stale callback 刷新时，如果候选里同时存在未变化的旧高优先级消息和已变化的新快照，应优先选中已变化的新快照。
 * Bad：按钮验证码只显示候选按钮，不显示图片/完整题目，导致用户只能猜。
 * Bad：账号 B 的欢迎验证码被账号 A 的检测流程选中，导致聊天界面不同账号展示同一份不属于自己的验证码快照。
 * Bad：把“请关注 @example_channel 后验证”里的频道 username 当成其它账号引用，导致合法通用验证被忽略。
@@ -176,6 +233,7 @@ await requestJson(endpoint, {
 * 低置信度和非候选按钮回退会写入脱敏后的 `verification_data.ai_captcha_decision`，人工消息包含 `AI 识别状态`。
 * 成功路径仍要求精确候选按钮和 `confidence >= 0.85`。
 * 测试不能进行真实网络请求，需 mock 授权/内置 AI 调用。
+* stale callback 回归测试必须覆盖：找到新快照时返回 `verification_refreshed=true` 且更新现有群验证消息；未找到快照时保持原按钮；bot 私聊代理消息存在时不会被群验证刷新覆盖。
 
 ---
 

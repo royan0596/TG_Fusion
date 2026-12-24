@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Input, Select, Tab, TabList } from "@fluentui/react-components";
+import { useI18n } from "./i18n";
 
 type Customer = {
   id: number;
@@ -7,6 +8,7 @@ type Customer = {
   access_hash: string;
   username: string;
   display_name: string;
+  language_code: string;
   phone: string;
   bio: string;
   tags: string;
@@ -48,14 +50,50 @@ type Contact = {
 };
 
 const STATUS_OPTIONS = [
-  { value: "new", label: "新客户" },
-  { value: "contacted", label: "已联系" },
-  { value: "following", label: "跟进中" },
-  { value: "converted", label: "已转化" },
-  { value: "invalid", label: "无效" },
+  { value: "new", labelKey: "customers.statusNew" },
+  { value: "contacted", labelKey: "customers.statusContacted" },
+  { value: "following", labelKey: "customers.statusFollowing" },
+  { value: "converted", labelKey: "customers.statusConverted" },
+  { value: "invalid", labelKey: "customers.statusInvalid" },
 ];
 
+function formatCustomerStatus(status: string, t: (key: string, params?: Record<string, string | number>) => string) {
+  const option = STATUS_OPTIONS.find((item) => item.value === status);
+  return option ? t(option.labelKey) : status;
+}
+
+function formatContactStatus(status: string, t: (key: string, params?: Record<string, string | number>) => string) {
+  if (status === "promoted") return t("customers.statusPromoted");
+  if (status === "excluded") return t("customers.statusExcluded");
+  return t("customers.statusActive");
+}
+
+function IconActionButton({ children, className = "", disabled = false, label, onClick }: { children: ReactNode; className?: string; disabled?: boolean; label: string; onClick: () => void }) {
+  return <button aria-label={label} className={`customers-action-btn icon ${className}`.trim()} disabled={disabled} onClick={onClick} title={label} type="button">{children}</button>;
+}
+
+function MessageActionIcon() {
+  return <svg aria-hidden="true" fill="none" height="16" viewBox="0 0 24 24" width="16"><path d="M5 6.8A3.8 3.8 0 0 1 8.8 3h6.4A3.8 3.8 0 0 1 19 6.8v4.4a3.8 3.8 0 0 1-3.8 3.8H11l-4.2 3.2a.8.8 0 0 1-1.3-.6V15A3.8 3.8 0 0 1 5 11.2V6.8Z" stroke="currentColor" strokeLinejoin="round" strokeWidth="1.8" /><path d="M9 8h6M9 11h4" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" /></svg>;
+}
+
+function EditActionIcon() {
+  return <svg aria-hidden="true" fill="none" height="16" viewBox="0 0 24 24" width="16"><path d="M4 19.5 8.4 18 18 8.4 15.6 6 6 15.6 4.5 20Z" stroke="currentColor" strokeLinejoin="round" strokeWidth="1.8" /><path d="m14.5 7.1 2.4 2.4" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" /></svg>;
+}
+
+function PromoteActionIcon() {
+  return <svg aria-hidden="true" fill="none" height="16" viewBox="0 0 24 24" width="16"><path d="M12 19V5" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" /><path d="m6.5 10.5 5.5-5.5 5.5 5.5" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" /><path d="M5 20h14" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" /></svg>;
+}
+
+function DetailActionIcon() {
+  return <svg aria-hidden="true" fill="none" height="16" viewBox="0 0 24 24" width="16"><path d="M12 5.5c5 0 8 6.5 8 6.5s-3 6.5-8 6.5S4 12 4 12s3-6.5 8-6.5Z" stroke="currentColor" strokeLinejoin="round" strokeWidth="1.8" /><circle cx="12" cy="12" r="2.5" stroke="currentColor" strokeWidth="1.8" /></svg>;
+}
+
+function DeleteActionIcon() {
+  return <svg aria-hidden="true" fill="none" height="16" viewBox="0 0 24 24" width="16"><path d="M6 6 18 18M18 6 6 18" stroke="currentColor" strokeLinecap="round" strokeWidth="2" /></svg>;
+}
+
 export function CustomersView({ apiBase, onShowFeedback }: { apiBase: string; onShowFeedback: (tone: FeedbackTone, text: string) => void }) {
+  const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<"customers" | "contacts">("customers");
   const [items, setItems] = useState<Customer[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -69,11 +107,11 @@ export function CustomersView({ apiBase, onShowFeedback }: { apiBase: string; on
   const [inviteFilter, setInviteFilter] = useState("");
   const [loading, setLoading] = useState(false);
   const [addDialogOpen, setAddDialogOpen] = useState(false);
-  const [addDraft, setAddDraft] = useState({ telegram_user_id: "", username: "", display_name: "", notes: "", tags: "" });
+  const [addDraft, setAddDraft] = useState({ telegram_user_id: "", username: "", display_name: "", language_code: "", notes: "", tags: "" });
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [detailCustomer, setDetailCustomer] = useState<Customer | null>(null);
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
-  const [editDraft, setEditDraft] = useState({ notes: "", status: "", tags: "" });
+  const [editDraft, setEditDraft] = useState({ language_code: "", notes: "", status: "", tags: "" });
   const [followCustomer, setFollowCustomer] = useState<Customer | null>(null);
   const [followAccountId, setFollowAccountId] = useState("");
   const [followText, setFollowText] = useState("");
@@ -124,7 +162,7 @@ export function CustomersView({ apiBase, onShowFeedback }: { apiBase: string; on
   };
   const renderPolicy = (value: number | null | undefined, reason?: string) => (
     <span className={`customers-policy-chip ${value === 1 ? "allowed" : value === 0 ? "blocked" : "unknown"}`} title={reason || ""}>
-      {value === 1 ? "可以" : value === 0 ? "不可以" : "-"}
+      {value === 1 ? t("customers.allowed") : value === 0 ? t("customers.blocked") : "-"}
     </span>
   );
 
@@ -134,14 +172,14 @@ export function CustomersView({ apiBase, onShowFeedback }: { apiBase: string; on
     const tags = addDraft.tags.split(/[,，]/).map(t => t.trim()).filter(Boolean);
     await fetch(`${apiBase}/api/customers`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...addDraft, tags }) });
     setAddDialogOpen(false);
-    setAddDraft({ telegram_user_id: "", username: "", display_name: "", notes: "", tags: "" });
-    onShowFeedback("success", "客户已添加");
+    setAddDraft({ telegram_user_id: "", username: "", display_name: "", language_code: "", notes: "", tags: "" });
+    onShowFeedback("success", t("customers.customerAdded"));
     loadCustomers(); loadStats();
   };
 
   const handleDelete = async (id: number) => {
     await fetch(`${apiBase}/api/customers/${id}`, { method: "DELETE" });
-    onShowFeedback("success", "已删除");
+    onShowFeedback("success", t("customers.deleted"));
     loadCustomers(); loadStats();
   };
 
@@ -149,28 +187,28 @@ export function CustomersView({ apiBase, onShowFeedback }: { apiBase: string; on
     if (selectedIds.size === 0) return;
     await fetch(`${apiBase}/api/customers/batch-delete`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ customer_ids: [...selectedIds] }) });
     setSelectedIds(new Set());
-    onShowFeedback("success", `已删除 ${selectedIds.size} 条`);
+    onShowFeedback("success", t("customers.deletedCount", { count: selectedIds.size }));
     loadCustomers(); loadStats();
   };
 
   const handleEditSave = async () => {
     if (!editingCustomer) return;
     const tags = editDraft.tags.split(/[,，]/).map(t => t.trim()).filter(Boolean);
-    await fetch(`${apiBase}/api/customers/${editingCustomer.id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ notes: editDraft.notes, status: editDraft.status, tags }) });
+    await fetch(`${apiBase}/api/customers/${editingCustomer.id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ language_code: editDraft.language_code, notes: editDraft.notes, status: editDraft.status, tags }) });
     setEditingCustomer(null);
-    onShowFeedback("success", "已更新");
+    onShowFeedback("success", t("customers.updated"));
     loadCustomers(); loadStats();
   };
 
   const openEdit = (c: Customer) => {
     setEditingCustomer(c);
-    setEditDraft({ notes: c.notes, status: c.status, tags: parseTags(c.tags).join(", ") });
+    setEditDraft({ language_code: c.language_code || "", notes: c.notes, status: c.status, tags: parseTags(c.tags).join(", ") });
   };
 
   const openFollow = (c: Customer) => {
     const latestHit = [...parseHitRecords(c.hit_records)].reverse().find(h => h.account_id);
     const fallbackAccount = accounts.find(account => account.status === "online") || accounts[0];
-    const prefix = latestHit ? `你好，我看到你刚刚在群里提到「${latestHit.keyword}」，想进一步了解一下你的需求。` : "你好，想进一步了解一下你的需求。";
+    const prefix = latestHit ? t("customers.followPrefixWithKeyword", { keyword: latestHit.keyword }) : t("customers.followPrefixGeneric");
     setFollowCustomer(c);
     setFollowAccountId(latestHit?.account_id ? String(latestHit.account_id) : fallbackAccount ? String(fallbackAccount.id) : "");
     setFollowText(prefix);
@@ -182,13 +220,13 @@ export function CustomersView({ apiBase, onShowFeedback }: { apiBase: string; on
     try {
       const res = await fetch(`${apiBase}/api/customers/${followCustomer.id}/send-message`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: followText.trim(), account_id: followAccountId ? Number(followAccountId) : undefined }) });
       const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.message || "发送失败");
-      onShowFeedback("success", "跟进消息已发送");
+      if (!res.ok || !data.ok) throw new Error(data.message || t("customers.sendFailed"));
+      onShowFeedback("success", t("customers.followSent"));
       setFollowCustomer(null);
       setFollowText("");
       loadCustomers(); loadStats();
     } catch (error) {
-      onShowFeedback("error", error instanceof Error ? error.message : "发送失败");
+      onShowFeedback("error", error instanceof Error ? error.message : t("customers.sendFailed"));
     }
     setFollowSending(false);
   };
@@ -205,53 +243,53 @@ export function CustomersView({ apiBase, onShowFeedback }: { apiBase: string; on
   return (
     <div className="customers-page">
       <TabList className="pretty-tabs" selectedValue={activeTab} onTabSelect={(_, data) => setActiveTab(data.value as "customers" | "contacts")}>
-        <Tab value="customers">客户</Tab>
-        <Tab value="contacts">联系人</Tab>
+        <Tab value="customers">{t("customers.customers")}</Tab>
+        <Tab value="contacts">{t("customers.contacts")}</Tab>
       </TabList>
       {activeTab === "contacts" && <ContactsPanel apiBase={apiBase} onShowFeedback={onShowFeedback} parseTags={parseTags} />}
       {activeTab === "customers" && <>
       {/* Stats */}
       <div className="customers-stats-row">
-        <span className="customers-stat-card">总客户 <strong>{stats.total}</strong></span>
-        <span className="customers-stat-card">今日新增 <strong>{stats.today_new}</strong></span>
-        <span className="customers-stat-card">待跟进 <strong>{stats.status_counts?.["new"] || 0}</strong></span>
-        <span className="customers-stat-card">已转化 <strong>{stats.status_counts?.["converted"] || 0}</strong></span>
+        <span className="customers-stat-card">{t("customers.totalCustomers")} <strong>{stats.total}</strong></span>
+        <span className="customers-stat-card">{t("customers.todayNew")} <strong>{stats.today_new}</strong></span>
+        <span className="customers-stat-card">{t("customers.pendingFollow")} <strong>{stats.status_counts?.["new"] || 0}</strong></span>
+        <span className="customers-stat-card">{t("customers.converted")} <strong>{stats.status_counts?.["converted"] || 0}</strong></span>
       </div>
       {/* Toolbar */}
       <div className="customers-toolbar">
-        <Input className="customers-search" placeholder="搜索用户名/昵称/备注" value={search} onChange={(_, d) => { setSearch(d.value); setPage(1); }} />
+        <Input className="customers-search" placeholder={t("customers.searchPlaceholder")} value={search} onChange={(_, d) => { setSearch(d.value); setPage(1); }} />
         <Select value={statusFilter} onChange={(_, d) => { setStatusFilter(d.value); setPage(1); }}>
-          <option value="">全部状态</option>
-          {STATUS_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+          <option value="">{t("customers.allStatus")}</option>
+          {STATUS_OPTIONS.map(o => <option key={o.value} value={o.value}>{t(o.labelKey)}</option>)}
         </Select>
         <Select value={sourceFilter} onChange={(_, d) => { setSourceFilter(d.value); setPage(1); }}>
-          <option value="">全部来源</option>
-          <option value="manual">手动</option>
-          <option value="monitor">监控</option>
-          <option value="contact">联系人</option>
+          <option value="">{t("customers.allSources")}</option>
+          <option value="manual">{t("customers.sourceManual")}</option>
+          <option value="monitor">{t("customers.sourceMonitor")}</option>
+          <option value="contact">{t("customers.sourceContact")}</option>
         </Select>
         <Select value={messageFilter} onChange={(_, d) => { setMessageFilter(d.value); setPage(1); }}>
-          <option value="">私信策略</option>
-          <option value="true">可以</option>
-          <option value="false">不可以</option>
+          <option value="">{t("customers.messagePolicy")}</option>
+          <option value="true">{t("customers.allowed")}</option>
+          <option value="false">{t("customers.blocked")}</option>
         </Select>
         <Select value={inviteFilter} onChange={(_, d) => { setInviteFilter(d.value); setPage(1); }}>
-          <option value="">受邀策略</option>
-          <option value="true">可以</option>
-          <option value="false">不可以</option>
+          <option value="">{t("customers.invitePolicy")}</option>
+          <option value="true">{t("customers.allowed")}</option>
+          <option value="false">{t("customers.blocked")}</option>
         </Select>
-        <Button appearance="primary" onClick={() => setAddDialogOpen(true)}>+ 添加</Button>
-        {selectedIds.size > 0 && <Button appearance="secondary" onClick={handleBatchDelete}>批量删除({selectedIds.size})</Button>}
+        <Button appearance="primary" onClick={() => setAddDialogOpen(true)}>+ {t("customers.add")}</Button>
+        {selectedIds.size > 0 && <Button appearance="secondary" onClick={handleBatchDelete}>{t("customers.batchDelete", { count: selectedIds.size })}</Button>}
       </div>
       {/* Table */}
       <div className="customers-table">
         <div className="customers-table-header">
           <span className="customers-cell-check"><input type="checkbox" checked={allSelected} onChange={toggleAll} /></span>
-          <span>昵称</span><span>用户名</span><span>标签</span><span>来源</span><span>命中次数</span><span>私信策略</span><span>受邀策略</span><span>状态</span><span>更新时间</span><span>操作</span>
+          <span>{t("customers.nickname")}</span><span>{t("customers.username")}</span><span>{t("customers.tags")}</span><span>{t("customers.language")}</span><span>{t("customers.source")}</span><span>{t("customers.hitCount")}</span><span>{t("customers.messagePolicy")}</span><span>{t("customers.invitePolicy")}</span><span>{t("customers.status")}</span><span>{t("customers.updatedAt")}</span><span>{t("customers.actions")}</span>
         </div>
         <div className="customers-table-body">
-          {loading && <div className="customers-table-empty">加载中...</div>}
-          {!loading && items.length === 0 && <div className="customers-table-empty">暂无客户数据</div>}
+          {loading && <div className="customers-table-empty">{t("customers.loading")}</div>}
+          {!loading && items.length === 0 && <div className="customers-table-empty">{t("customers.noCustomers")}</div>}
           {!loading && items.map(c => {
             const tags = parseTags(c.tags);
             const hitCount = parseHitRecords(c.hit_records).length;
@@ -261,16 +299,17 @@ export function CustomersView({ apiBase, onShowFeedback }: { apiBase: string; on
                 <span className="customers-cell-ellipsis">{c.display_name || "-"}</span>
                 <span className="customers-cell-ellipsis">{c.username ? `@${c.username}` : c.telegram_user_id ? `ID: ${c.telegram_user_id}` : "-"}</span>
                 <span className="customers-cell-tags">{tags.length > 0 ? tags.map(t => <span className="customers-tag" key={t}>{t}</span>) : "-"}</span>
-                <span>{c.source === "monitor" ? "监控" : "手动"}</span>
+                <span>{c.language_code || "-"}</span>
+                <span>{c.source === "monitor" ? t("customers.sourceMonitor") : c.source === "contact" ? t("customers.sourceContact") : t("customers.sourceManual")}</span>
                 <span className="customers-cell-hit" onClick={() => setDetailCustomer(c)} style={{ cursor: hitCount > 0 ? "pointer" : "default", textDecoration: hitCount > 0 ? "underline" : "none" }}>{hitCount}</span>
                 <span>{renderPolicy(c.can_message, c.can_message_reason)}</span>
                 <span>{renderPolicy(c.can_invite, c.can_invite_reason)}</span>
-                <span><span className={`status-chip customer-status-${c.status}`}>{STATUS_OPTIONS.find(o => o.value === c.status)?.label || c.status}</span></span>
+                <span><span className={`status-chip customer-status-${c.status}`}>{formatCustomerStatus(c.status, t)}</span></span>
                 <span className="customers-cell-ellipsis">{c.updated_at?.slice(0, 16) || "-"}</span>
                 <span className="customers-cell-actions">
-                  <button className="customers-action-btn" onClick={() => openFollow(c)} title="跟进">聊</button>
-                  <button className="customers-action-btn" onClick={() => openEdit(c)} title="编辑">✎</button>
-                  <button className="customers-action-btn delete" onClick={() => handleDelete(c.id)} title="删除">✕</button>
+                  <IconActionButton label={t("customers.follow")} onClick={() => openFollow(c)}><MessageActionIcon /></IconActionButton>
+                  <IconActionButton label={t("customers.edit")} onClick={() => openEdit(c)}><EditActionIcon /></IconActionButton>
+                  <IconActionButton className="delete" label={t("customers.delete")} onClick={() => handleDelete(c.id)}><DeleteActionIcon /></IconActionButton>
                 </span>
               </div>
             );
@@ -289,74 +328,76 @@ export function CustomersView({ apiBase, onShowFeedback }: { apiBase: string; on
       {/* Add Dialog */}
       <Dialog open={addDialogOpen} onOpenChange={(_, d) => setAddDialogOpen(d.open)}>
         <DialogSurface><DialogBody>
-          <DialogTitle>添加客户</DialogTitle>
+          <DialogTitle>{t("customers.addCustomer")}</DialogTitle>
           <DialogContent>
             <div className="customers-dialog-fields">
-              <label>Telegram 用户ID<Input value={addDraft.telegram_user_id} onChange={(_, d) => setAddDraft(prev => ({ ...prev, telegram_user_id: d.value }))} /></label>
-              <label>用户名<Input value={addDraft.username} onChange={(_, d) => setAddDraft(prev => ({ ...prev, username: d.value }))} /></label>
-              <label>昵称<Input value={addDraft.display_name} onChange={(_, d) => setAddDraft(prev => ({ ...prev, display_name: d.value }))} /></label>
-              <label>标签（逗号分隔）<Input value={addDraft.tags} onChange={(_, d) => setAddDraft(prev => ({ ...prev, tags: d.value }))} /></label>
-              <label>备注<Input value={addDraft.notes} onChange={(_, d) => setAddDraft(prev => ({ ...prev, notes: d.value }))} /></label>
+              <label>{t("customers.telegramUserId")}<Input value={addDraft.telegram_user_id} onChange={(_, d) => setAddDraft(prev => ({ ...prev, telegram_user_id: d.value }))} /></label>
+              <label>{t("customers.username")}<Input value={addDraft.username} onChange={(_, d) => setAddDraft(prev => ({ ...prev, username: d.value }))} /></label>
+              <label>{t("customers.nickname")}<Input value={addDraft.display_name} onChange={(_, d) => setAddDraft(prev => ({ ...prev, display_name: d.value }))} /></label>
+              <label>{t("customers.language")}<Input placeholder="zh, en, ru" value={addDraft.language_code} onChange={(_, d) => setAddDraft(prev => ({ ...prev, language_code: d.value }))} /></label>
+              <label>{t("customers.tagsComma")}<Input value={addDraft.tags} onChange={(_, d) => setAddDraft(prev => ({ ...prev, tags: d.value }))} /></label>
+              <label>{t("customers.notes")}<Input value={addDraft.notes} onChange={(_, d) => setAddDraft(prev => ({ ...prev, notes: d.value }))} /></label>
             </div>
           </DialogContent>
-          <DialogActions><Button appearance="primary" onClick={handleAdd}>确定</Button><Button onClick={() => setAddDialogOpen(false)}>取消</Button></DialogActions>
+          <DialogActions><Button appearance="primary" onClick={handleAdd}>{t("customers.confirm")}</Button><Button onClick={() => setAddDialogOpen(false)}>{t("common.cancel")}</Button></DialogActions>
         </DialogBody></DialogSurface>
       </Dialog>
 
       {/* Edit Dialog */}
       <Dialog open={!!editingCustomer} onOpenChange={(_, d) => { if (!d.open) setEditingCustomer(null); }}>
         <DialogSurface><DialogBody>
-          <DialogTitle>编辑客户</DialogTitle>
+          <DialogTitle>{t("customers.editCustomer")}</DialogTitle>
           <DialogContent>
             <div className="customers-dialog-fields">
-              <label>状态<Select value={editDraft.status} onChange={(_, d) => setEditDraft(prev => ({ ...prev, status: d.value }))}>
-                {STATUS_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+              <label>{t("customers.status")}<Select value={editDraft.status} onChange={(_, d) => setEditDraft(prev => ({ ...prev, status: d.value }))}>
+                {STATUS_OPTIONS.map(o => <option key={o.value} value={o.value}>{t(o.labelKey)}</option>)}
               </Select></label>
-              <label>标签（逗号分隔）<Input value={editDraft.tags} onChange={(_, d) => setEditDraft(prev => ({ ...prev, tags: d.value }))} /></label>
-              <label>备注<Input value={editDraft.notes} onChange={(_, d) => setEditDraft(prev => ({ ...prev, notes: d.value }))} /></label>
+              <label>{t("customers.language")}<Input placeholder="zh, en, ru" value={editDraft.language_code} onChange={(_, d) => setEditDraft(prev => ({ ...prev, language_code: d.value }))} /></label>
+              <label>{t("customers.tagsComma")}<Input value={editDraft.tags} onChange={(_, d) => setEditDraft(prev => ({ ...prev, tags: d.value }))} /></label>
+              <label>{t("customers.notes")}<Input value={editDraft.notes} onChange={(_, d) => setEditDraft(prev => ({ ...prev, notes: d.value }))} /></label>
             </div>
           </DialogContent>
-          <DialogActions><Button appearance="primary" onClick={handleEditSave}>保存</Button><Button onClick={() => setEditingCustomer(null)}>取消</Button></DialogActions>
+          <DialogActions><Button appearance="primary" onClick={handleEditSave}>{t("customers.save")}</Button><Button onClick={() => setEditingCustomer(null)}>{t("common.cancel")}</Button></DialogActions>
         </DialogBody></DialogSurface>
       </Dialog>
 
       {/* Detail Panel (hit records) */}
       <Dialog open={!!detailCustomer} onOpenChange={(_, d) => { if (!d.open) setDetailCustomer(null); }}>
         <DialogSurface><DialogBody>
-          <DialogTitle>命中记录 - {detailCustomer?.display_name || detailCustomer?.username || "未知"}</DialogTitle>
+          <DialogTitle>{t("customers.hitRecords", { name: detailCustomer?.display_name || detailCustomer?.username || t("customers.unknown") })}</DialogTitle>
           <DialogContent>
             <div className="customers-hit-list">
-              {detailCustomer && parseHitRecords(detailCustomer.hit_records).length === 0 && <p>暂无命中记录</p>}
+              {detailCustomer && parseHitRecords(detailCustomer.hit_records).length === 0 && <p>{t("customers.noHitRecords")}</p>}
               {detailCustomer && parseHitRecords(detailCustomer.hit_records).map((h, i) => (
                 <div className="customers-hit-item" key={i}>
                   <span className="customers-hit-time">{h.time}</span>
-                  <span className="customers-hit-keyword">关键词: {h.keyword}</span>
-                  <span className="customers-hit-account">来源账号ID: {h.account_id || "未知"}</span>
-                  <span className="customers-hit-group">群: {h.group_link}</span>
+                  <span className="customers-hit-keyword">{t("customers.keyword")}: {h.keyword}</span>
+                  <span className="customers-hit-account">{t("customers.sourceAccountId")}: {h.account_id || t("customers.unknown")}</span>
+                  <span className="customers-hit-group">{t("customers.group")}: {h.group_link}</span>
                   <p className="customers-hit-message">{h.message}</p>
                 </div>
               ))}
             </div>
           </DialogContent>
-          <DialogActions><Button onClick={() => setDetailCustomer(null)}>关闭</Button></DialogActions>
+          <DialogActions><Button onClick={() => setDetailCustomer(null)}>{t("customers.close")}</Button></DialogActions>
         </DialogBody></DialogSurface>
       </Dialog>
 
       {/* Follow-up Dialog */}
       <Dialog open={!!followCustomer} onOpenChange={(_, d) => { if (!d.open) setFollowCustomer(null); }}>
         <DialogSurface><DialogBody>
-          <DialogTitle>跟进客户 - {followCustomer?.display_name || followCustomer?.username || followCustomer?.telegram_user_id || "未知"}</DialogTitle>
+          <DialogTitle>{t("customers.followCustomer", { name: followCustomer?.display_name || followCustomer?.username || followCustomer?.telegram_user_id || t("customers.unknown") })}</DialogTitle>
           <DialogContent>
             <div className="customers-dialog-fields">
-              <label>目标用户<Input readOnly value={followCustomer?.username ? `@${followCustomer.username}` : `ID: ${followCustomer?.telegram_user_id || "-"}`} /></label>
-              <label>发送账号<Select value={followAccountId} onChange={(_, d) => setFollowAccountId(d.value)}>
-                <option value="">请选择发送账号</option>
-                {accounts.map(account => <option key={account.id} value={String(account.id)}>{account.phone || account.display_name || account.id} · {account.status === "online" ? "在线" : account.status || "离线"}{account.group_name ? ` · ${account.group_name}` : ""}</option>)}
+              <label>{t("customers.targetUser")}<Input readOnly value={followCustomer?.username ? `@${followCustomer.username}` : `ID: ${followCustomer?.telegram_user_id || "-"}`} /></label>
+              <label>{t("customers.sendingAccount")}<Select value={followAccountId} onChange={(_, d) => setFollowAccountId(d.value)}>
+                <option value="">{t("customers.chooseSendingAccount")}</option>
+                {accounts.map(account => <option key={account.id} value={String(account.id)}>{account.phone || account.display_name || account.id} · {account.status === "online" ? t("customers.online") : account.status || t("customers.offline")}{account.group_name ? ` · ${account.group_name}` : ""}</option>)}
               </Select></label>
-              <label>消息内容<textarea className="customers-follow-textarea" value={followText} onChange={(event) => setFollowText(event.target.value)} /></label>
+              <label>{t("customers.messageContent")}<textarea className="customers-follow-textarea" value={followText} onChange={(event) => setFollowText(event.target.value)} /></label>
             </div>
           </DialogContent>
-          <DialogActions><Button appearance="primary" disabled={followSending || !followText.trim() || !followAccountId} onClick={handleFollowSend}>{followSending ? "发送中..." : "发送"}</Button><Button disabled={followSending} onClick={() => setFollowCustomer(null)}>取消</Button></DialogActions>
+          <DialogActions><Button appearance="primary" disabled={followSending || !followText.trim() || !followAccountId} onClick={handleFollowSend}>{followSending ? t("customers.sending") : t("customers.send")}</Button><Button disabled={followSending} onClick={() => setFollowCustomer(null)}>{t("common.cancel")}</Button></DialogActions>
         </DialogBody></DialogSurface>
       </Dialog>
       </>}
@@ -365,6 +406,7 @@ export function CustomersView({ apiBase, onShowFeedback }: { apiBase: string; on
 }
 
 function ContactsPanel({ apiBase, onShowFeedback, parseTags }: { apiBase: string; onShowFeedback: (tone: FeedbackTone, text: string) => void; parseTags: (raw: string) => string[] }) {
+  const { t } = useI18n();
   const [items, setItems] = useState<Contact[]>([]);
   const [stats, setStats] = useState<Stats>({ total: 0, today_new: 0, status_counts: {} });
   const [page, setPage] = useState(1);
@@ -412,17 +454,17 @@ function ContactsPanel({ apiBase, onShowFeedback, parseTags }: { apiBase: string
     const res = await fetch(`${apiBase}/api/contacts/${contact.id}/promote`, { method: "POST" });
     const data = await res.json();
     if (!res.ok || !data.ok) {
-      onShowFeedback("error", data.message || "提升客户失败");
+      onShowFeedback("error", data.message || t("customers.promoteFailed"));
       return;
     }
-    onShowFeedback("success", "已提升为客户");
+    onShowFeedback("success", t("customers.promotedSuccess"));
     loadContacts();
     loadStats();
   };
 
   const deleteContact = async (contact: Contact) => {
     await fetch(`${apiBase}/api/contacts/${contact.id}`, { method: "DELETE" });
-    onShowFeedback("success", "联系人已删除");
+    onShowFeedback("success", t("customers.contactDeleted"));
     loadContacts();
     loadStats();
   };
@@ -432,7 +474,7 @@ function ContactsPanel({ apiBase, onShowFeedback, parseTags }: { apiBase: string
   };
   const renderPolicy = (value: number | null | undefined, reason?: string) => (
     <span className={`customers-policy-chip ${value === 1 ? "allowed" : value === 0 ? "blocked" : "unknown"}`} title={reason || ""}>
-      {value === 1 ? "可以" : value === 0 ? "不可以" : "-"}
+      {value === 1 ? t("customers.allowed") : value === 0 ? t("customers.blocked") : "-"}
     </span>
   );
 
@@ -441,38 +483,38 @@ function ContactsPanel({ apiBase, onShowFeedback, parseTags }: { apiBase: string
   return (
     <>
       <div className="customers-stats-row">
-        <span className="customers-stat-card">总联系人 <strong>{stats.total}</strong></span>
-        <span className="customers-stat-card">今日新增 <strong>{stats.today_new}</strong></span>
-        <span className="customers-stat-card">活跃中 <strong>{stats.status_counts?.["active"] || 0}</strong></span>
-        <span className="customers-stat-card">已提升 <strong>{stats.status_counts?.["promoted"] || 0}</strong></span>
+        <span className="customers-stat-card">{t("customers.totalContacts")} <strong>{stats.total}</strong></span>
+        <span className="customers-stat-card">{t("customers.todayNew")} <strong>{stats.today_new}</strong></span>
+        <span className="customers-stat-card">{t("customers.activeNow")} <strong>{stats.status_counts?.["active"] || 0}</strong></span>
+        <span className="customers-stat-card">{t("customers.promoted")} <strong>{stats.status_counts?.["promoted"] || 0}</strong></span>
       </div>
       <div className="customers-toolbar">
-        <Input className="customers-search" placeholder="搜索用户名/昵称/备注" value={search} onChange={(_, d) => { setSearch(d.value); setPage(1); }} />
+        <Input className="customers-search" placeholder={t("customers.searchPlaceholder")} value={search} onChange={(_, d) => { setSearch(d.value); setPage(1); }} />
         <Select value={statusFilter} onChange={(_, d) => { setStatusFilter(d.value); setPage(1); }}>
-          <option value="">全部状态</option>
-          <option value="active">活跃</option>
-          <option value="promoted">已提升客户</option>
-          <option value="excluded">已排除</option>
+          <option value="">{t("customers.allStatus")}</option>
+          <option value="active">{t("customers.statusActive")}</option>
+          <option value="promoted">{t("customers.promotedCustomers")}</option>
+          <option value="excluded">{t("customers.statusExcluded")}</option>
         </Select>
-        <Input style={{ width: 150 }} placeholder="最少消息数" value={minMessageCount} onChange={(_, d) => { setMinMessageCount(d.value.replace(/\D/g, "")); setPage(1); }} />
+        <Input style={{ width: 150 }} placeholder={t("customers.minMessageCount")} value={minMessageCount} onChange={(_, d) => { setMinMessageCount(d.value.replace(/\D/g, "")); setPage(1); }} />
         <Select value={messageFilter} onChange={(_, d) => { setMessageFilter(d.value); setPage(1); }}>
-          <option value="">私信策略</option>
-          <option value="true">可以</option>
-          <option value="false">不可以</option>
+          <option value="">{t("customers.messagePolicy")}</option>
+          <option value="true">{t("customers.allowed")}</option>
+          <option value="false">{t("customers.blocked")}</option>
         </Select>
         <Select value={inviteFilter} onChange={(_, d) => { setInviteFilter(d.value); setPage(1); }}>
-          <option value="">受邀策略</option>
-          <option value="true">可以</option>
-          <option value="false">不可以</option>
+          <option value="">{t("customers.invitePolicy")}</option>
+          <option value="true">{t("customers.allowed")}</option>
+          <option value="false">{t("customers.blocked")}</option>
         </Select>
       </div>
       <div className="customers-table">
         <div className="customers-table-header contacts-table-row">
-          <span>昵称</span><span>用户名</span><span>标签</span><span>语言</span><span>消息数</span><span>私信策略</span><span>受邀策略</span><span>末次活跃</span><span>状态</span><span>操作</span>
+          <span>{t("customers.nickname")}</span><span>{t("customers.username")}</span><span>{t("customers.tags")}</span><span>{t("customers.language")}</span><span>{t("customers.messageCount")}</span><span>{t("customers.messagePolicy")}</span><span>{t("customers.invitePolicy")}</span><span>{t("customers.lastActive")}</span><span>{t("customers.status")}</span><span>{t("customers.actions")}</span>
         </div>
         <div className="customers-table-body">
-          {loading && <div className="customers-table-empty">加载中...</div>}
-          {!loading && items.length === 0 && <div className="customers-table-empty">暂无联系人数据</div>}
+          {loading && <div className="customers-table-empty">{t("customers.loading")}</div>}
+          {!loading && items.length === 0 && <div className="customers-table-empty">{t("customers.noContacts")}</div>}
           {!loading && items.map((item) => {
             const tags = parseTags(item.tags);
             return (
@@ -485,11 +527,11 @@ function ContactsPanel({ apiBase, onShowFeedback, parseTags }: { apiBase: string
                 <span>{renderPolicy(item.can_message, item.can_message_reason)}</span>
                 <span>{renderPolicy(item.can_invite, item.can_invite_reason)}</span>
                 <span className="customers-cell-ellipsis">{item.last_seen_at?.slice(0, 16).replace("T", " ") || "-"}</span>
-                <span><span className={`status-chip customer-status-${item.status}`}>{item.status === "promoted" ? "已提升" : item.status === "excluded" ? "已排除" : "活跃"}</span></span>
+                <span><span className={`status-chip customer-status-${item.status}`}>{formatContactStatus(item.status, t)}</span></span>
                 <span className="customers-cell-actions">
-                  <button className="customers-action-btn" disabled={item.status === "promoted"} onClick={() => promoteContact(item)} title="提升为客户">升</button>
-                  <button className="customers-action-btn" onClick={() => setDetailContact(item)} title="详情">详</button>
-                  <button className="customers-action-btn delete" onClick={() => deleteContact(item)} title="删除">✕</button>
+                  <IconActionButton disabled={item.status === "promoted"} label={t("customers.promote")} onClick={() => promoteContact(item)}><PromoteActionIcon /></IconActionButton>
+                  <IconActionButton label={t("customers.details")} onClick={() => setDetailContact(item)}><DetailActionIcon /></IconActionButton>
+                  <IconActionButton className="delete" label={t("customers.delete")} onClick={() => deleteContact(item)}><DeleteActionIcon /></IconActionButton>
                 </span>
               </div>
             );
@@ -505,18 +547,18 @@ function ContactsPanel({ apiBase, onShowFeedback, parseTags }: { apiBase: string
       )}
       <Dialog open={!!detailContact} onOpenChange={(_, d) => { if (!d.open) setDetailContact(null); }}>
         <DialogSurface><DialogBody>
-          <DialogTitle>联系人详情 - {detailContact?.display_name || detailContact?.username || "未知"}</DialogTitle>
+          <DialogTitle>{t("customers.contactDetails", { name: detailContact?.display_name || detailContact?.username || t("customers.unknown") })}</DialogTitle>
           <DialogContent>
             <div className="customers-hit-list">
-              <h4>活跃群</h4>
+              <h4>{t("customers.activeGroups")}</h4>
               {detailContact && parseJsonList(detailContact.groups_seen).map((g, i) => (
                 <div className="customers-hit-item" key={`g-${i}`}>
                   <span>{g.group_name || g.group_link}</span>
-                  <span>消息数: {g.count || 0}</span>
-                  <span>最近: {g.last_at || "-"}</span>
+                  <span>{t("customers.messageCount")}: {g.count || 0}</span>
+                  <span>{t("customers.recent")}: {g.last_at || "-"}</span>
                 </div>
               ))}
-              <h4>采样消息</h4>
+              <h4>{t("customers.sampledMessages")}</h4>
               {detailContact && parseJsonList(detailContact.sampled_messages).map((m, i) => (
                 <div className="customers-hit-item" key={`m-${i}`}>
                   <span className="customers-hit-time">{m.time}</span>
@@ -526,7 +568,7 @@ function ContactsPanel({ apiBase, onShowFeedback, parseTags }: { apiBase: string
               ))}
             </div>
           </DialogContent>
-          <DialogActions><Button onClick={() => setDetailContact(null)}>关闭</Button></DialogActions>
+          <DialogActions><Button onClick={() => setDetailContact(null)}>{t("customers.close")}</Button></DialogActions>
         </DialogBody></DialogSurface>
       </Dialog>
     </>

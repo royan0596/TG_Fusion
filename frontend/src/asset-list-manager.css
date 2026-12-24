@@ -1,0 +1,122 @@
+.fui-DialogSurface.asset-lists-dialog {
+  width: min(730px, calc(100vw - 32px));
+  max-width: 730px;
+  max-height: calc(100vh - 32px);
+}
+
+.asset-lists-content,
+.asset-lists-block {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.asset-lists-block {
+  padding: 12px;
+  background: #f4f8fd;
+  color: #1e436e;
+  border-radius: 10px;
+}
+
+.asset-lists-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.asset-lists-row :is(.fui-Select, .fui-Input) {
+  flex: 1 1 220px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.asset-lists-row :is(input, select) {
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
+.asset-lists-content p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #53627c;
+}
+
+.asset-lists-error {
+  color: #991b1b;
+}
+
+.asset-lists-content [role="status"] {
+  color: #166534;
+}
+
+.asset-list-members {
+  margin: 0;
+  padding: 0;
+  max-height: clamp(150px, 36vh, 420px);
+  overflow: auto;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  list-style: none;
+  user-select: text;
+}
+
+.asset-list-members li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+}
+
+.asset-list-members li + li {
+  border-top: 1px solid #eef2f7;
+}
+
+.asset-list-members li:has(input:checked) {
+  background: #fff1f2;
+}
+
+.asset-lists-dialog .asset-lists-actions {
+  display: flex;
+  grid-column: 1 / -1;
+  width: 100%;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.asset-lists-actions > .fui-Button:first-child {
+  margin-right: auto;
+}
+
+.asset-lists-actions > .fui-Button:first-child:enabled {
+  color: #991b1b;
+}
+
+@media (max-width: 550px) {
+  .fui-DialogSurface.asset-lists-dialog {
+    padding: 14px;
+  }
+
+  .asset-lists-dialog .asset-lists-actions {
+    flex-direction: row;
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
+
+  .asset-lists-dialog .asset-lists-actions .fui-Button {
+    width: auto;
+    min-width: 0;
+    padding-inline: 6px;
+    font-size: 12px;
+  }
+
+  .asset-lists-row .fui-Select {
+    flex-basis: 140px;
+  }
+}

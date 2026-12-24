@@ -58,27 +58,37 @@ type AiConfig = {
   gatewayUrl: string;
 };
 
-const ADMIN_QUOTA_FIELDS: Array<{ key: string; label: string; type?: "boolean" }> = [
-  { key: "max_running_tasks", label: "同时运行任务" },
-  { key: "max_tasks", label: "任务总数" },
-  { key: "max_accounts", label: "Telegram 账号" },
-  { key: "max_account_groups", label: "账号分组" },
-  { key: "max_groups_per_task", label: "每任务目标群" },
-  { key: "max_keywords_per_task", label: "每任务关键词" },
-  { key: "max_customers", label: "客户库容量" },
-  { key: "max_contacts", label: "联系人库容量" },
-  { key: "max_tg_resources", label: "群/频道资源库" },
-  { key: "max_daily_hits", label: "每日获客命中" },
-  { key: "max_daily_dm_sends", label: "每日私信发送" },
-  { key: "max_daily_forward_records", label: "每日转发记录" },
-  { key: "max_daily_group_message_groups", label: "每日群发群数" },
-  { key: "max_daily_collected_contacts", label: "每日采集联系人" },
-  { key: "max_bulk_invite_per_account", label: "批量邀请每账号邀请数" },
-  { key: "max_bulk_invite_contacts_import", label: "批量邀请导入联系人上限" },
-  { key: "max_ai_requests_monthly", label: "每月 AI 请求" },
-  { key: "log_retention_count", label: "日志保留条数" },
-  { key: "log_retention_days", label: "日志保留天数" },
-  { key: "allow_export", label: "允许导出", type: "boolean" },
+const ADMIN_QUOTA_FIELDS: Array<{ key: string; label: string; group: string; type?: "boolean" }> = [
+  { key: "max_running_tasks", label: "同时运行任务", group: "core" },
+  { key: "max_tasks", label: "任务总数", group: "core" },
+  { key: "max_accounts", label: "Telegram 账号", group: "core" },
+  { key: "max_account_groups", label: "账号分组", group: "core" },
+  { key: "max_customers", label: "客户库容量", group: "core" },
+  { key: "max_contacts", label: "联系人库容量", group: "core" },
+  { key: "max_tg_resources", label: "群/频道资源库", group: "core" },
+  { key: "max_ai_requests_monthly", label: "每月内置 AI 请求", group: "core" },
+  { key: "allow_export", label: "允许导出", group: "core", type: "boolean" },
+  { key: "allow_group_monitor", label: "允许创建和运行", group: "monitor", type: "boolean" },
+  { key: "max_groups_per_task", label: "每任务目标群", group: "monitor" },
+  { key: "max_keywords_per_task", label: "每任务关键词", group: "monitor" },
+  { key: "max_daily_hits", label: "每日获客命中", group: "monitor" },
+  { key: "allow_active_user_collect", label: "允许创建和运行", group: "collect", type: "boolean" },
+  { key: "allow_asset_group_message", label: "允许创建和运行", group: "group_message", type: "boolean" },
+  { key: "allow_bulk_invite", label: "允许创建和运行", group: "bulk_invite", type: "boolean" },
+  { key: "max_bulk_invite_per_account", label: "每账号邀请数", group: "bulk_invite" },
+  { key: "max_bulk_invite_contacts_import", label: "导入联系人上限", group: "bulk_invite" },
+  { key: "allow_bulk_join_groups", label: "允许创建和运行", group: "bulk_join", type: "boolean" },
+  { key: "max_bulk_join_groups_per_task", label: "每任务目标群", group: "bulk_join" },
+  { key: "max_bulk_join_accounts_per_group", label: "每群加入账号", group: "bulk_join" },
+  { key: "max_bulk_join_concurrent_accounts", label: "同时执行账号", group: "bulk_join" },
+  { key: "max_daily_bulk_join_attempts", label: "每日加群尝试", group: "bulk_join" },
+  { key: "allow_group_engagement", label: "允许创建和运行", group: "engagement", type: "boolean" },
+  { key: "max_group_engagement_targets_per_task", label: "每任务监听群", group: "engagement" },
+  { key: "max_group_engagement_targets_total", label: "监听群总量", group: "engagement" },
+  { key: "max_daily_group_engagement_sends", label: "每日互动发送", group: "engagement" },
+  { key: "allow_group_engagement_auto_send", label: "允许自动发送", group: "engagement", type: "boolean" },
+  { key: "allow_group_engagement_proactive", label: "允许主动互动", group: "engagement", type: "boolean" },
+  { key: "allow_account_nurture", label: "允许创建和运行", group: "nurture", type: "boolean" },
 ];
 
 const CORS_HEADERS: Record<string, string> = {
@@ -95,51 +105,83 @@ const DEFAULT_QUOTAS: Record<Plan, QuotaMap> = {
   free: {
     max_running_tasks: 1,
     max_tasks: 3,
-    max_accounts: 100,
-    max_account_groups: 2,
+    max_accounts: 10,
+    max_account_groups: 0,
     max_groups_per_task: 50,
     max_keywords_per_task: 10,
     max_customers: 200,
-    max_contacts: 500,
+    max_contacts: 1000,
     max_tg_resources: 100,
     max_daily_hits: 50,
-    max_daily_dm_sends: 10,
-    max_daily_forward_records: 20,
-    max_daily_group_message_groups: 5,
-    max_daily_collected_contacts: 100,
+    max_daily_dm_sends: 0,
+    max_daily_forward_records: 0,
+    max_daily_group_message_groups: 0,
+    max_daily_collected_contacts: 0,
+    allow_group_monitor: true,
+    allow_active_user_collect: true,
+    allow_asset_group_message: true,
+    allow_bulk_invite: true,
     max_bulk_invite_per_account: 5,
     max_bulk_invite_contacts_import: 1000,
+    allow_bulk_join_groups: true,
+    max_bulk_join_groups_per_task: 10,
+    max_bulk_join_accounts_per_group: 1,
+    max_bulk_join_concurrent_accounts: 1,
+    max_daily_bulk_join_attempts: 20,
+    max_group_engagement_targets_per_task: 2,
+    max_group_engagement_targets_total: 2,
+    max_daily_group_engagement_sends: 10,
+    allow_group_engagement: true,
+    allow_group_engagement_auto_send: false,
+    allow_group_engagement_proactive: false,
+    allow_account_nurture: true,
     max_ai_requests_monthly: 500,
-    log_retention_count: 100,
-    log_retention_days: 7,
-    allow_export: false,
+    log_retention_count: 0,
+    log_retention_days: 0,
+    allow_export: true,
   },
   pro: {
     max_running_tasks: 10,
     max_tasks: 100,
-    max_accounts: 20,
-    max_account_groups: 50,
-    max_groups_per_task: 100,
-    max_keywords_per_task: 500,
+    max_accounts: 0,
+    max_account_groups: 0,
+    max_groups_per_task: 1000,
+    max_keywords_per_task: 0,
     max_customers: 50000,
     max_contacts: 100000,
     max_tg_resources: 50000,
     max_daily_hits: 5000,
     max_daily_dm_sends: 0,
-    max_daily_forward_records: 5000,
+    max_daily_forward_records: 0,
     max_daily_group_message_groups: 0,
     max_daily_collected_contacts: 0,
+    allow_group_monitor: true,
+    allow_active_user_collect: true,
+    allow_asset_group_message: true,
+    allow_bulk_invite: true,
     max_bulk_invite_per_account: 0,
     max_bulk_invite_contacts_import: 10000,
-    max_ai_requests_monthly: 0,
-    log_retention_count: 10000,
-    log_retention_days: 90,
+    allow_bulk_join_groups: true,
+    max_bulk_join_groups_per_task: 500,
+    max_bulk_join_accounts_per_group: 10,
+    max_bulk_join_concurrent_accounts: 10,
+    max_daily_bulk_join_attempts: 1000,
+    max_group_engagement_targets_per_task: 50,
+    max_group_engagement_targets_total: 100,
+    max_daily_group_engagement_sends: 200,
+    allow_group_engagement: true,
+    allow_group_engagement_auto_send: true,
+    allow_group_engagement_proactive: true,
+    allow_account_nurture: true,
+    max_ai_requests_monthly: 5000,
+    log_retention_count: 0,
+    log_retention_days: 0,
     allow_export: true,
   },
   team: {
-    max_running_tasks: 50,
+    max_running_tasks: 0,
     max_tasks: 0,
-    max_accounts: 100,
+    max_accounts: 0,
     max_account_groups: 0,
     max_groups_per_task: 0,
     max_keywords_per_task: 0,
@@ -151,9 +193,25 @@ const DEFAULT_QUOTAS: Record<Plan, QuotaMap> = {
     max_daily_forward_records: 0,
     max_daily_group_message_groups: 0,
     max_daily_collected_contacts: 0,
+    allow_group_monitor: true,
+    allow_active_user_collect: true,
+    allow_asset_group_message: true,
+    allow_bulk_invite: true,
     max_bulk_invite_per_account: 0,
     max_bulk_invite_contacts_import: 0,
-    max_ai_requests_monthly: 0,
+    allow_bulk_join_groups: true,
+    max_bulk_join_groups_per_task: 0,
+    max_bulk_join_accounts_per_group: 0,
+    max_bulk_join_concurrent_accounts: 30,
+    max_daily_bulk_join_attempts: 5000,
+    max_group_engagement_targets_per_task: 300,
+    max_group_engagement_targets_total: 1000,
+    max_daily_group_engagement_sends: 2000,
+    allow_group_engagement: true,
+    allow_group_engagement_auto_send: true,
+    allow_group_engagement_proactive: true,
+    allow_account_nurture: true,
+    max_ai_requests_monthly: 30000,
     log_retention_count: 0,
     log_retention_days: 0,
     allow_export: true,
@@ -829,7 +887,8 @@ async function handleAiChat(request: Request, env: Env): Promise<Response> {
   const used = await ensureAiUsageRow(env, resolved.license.license_key, resolved.deviceId, resolved.license.plan, limit);
   if (limit > 0 && used >= limit) {
     const usage = aiUsagePayload(resolved.license.plan, used, limit);
-    return jsonResponse({ ok: false, license_blocked: true, message: "免费版本月 500 次 AI 请求额度已用完，升级 PRO 版可继续使用。", ai_usage: usage }, { status: 429 });
+    const planName = resolved.license.plan === "free" ? "免费版" : resolved.license.plan === "pro" ? "PRO 版" : "Team 版";
+    return jsonResponse({ ok: false, license_blocked: true, message: `${planName}每月 ${limit.toLocaleString("zh-CN")} 次内置 AI 请求额度已用完，额度将在下月重置。`, ai_usage: usage }, { status: 429 });
   }
 
   const apiKey = getProviderApiKey(env, config.provider);
@@ -1163,7 +1222,9 @@ function renderAdminPage(appName: string, authorizationHeader: string): string {
       .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px,1fr)); gap: 12px; }
       .quota-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px,1fr)); gap: 12px; margin-top: 12px; }
       .quota-card h3 { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 12px; }
-      .quota-fields { display: grid; gap: 8px; }
+      .quota-fields { display: grid; gap: 14px; }
+      .quota-section { border: 0; border-top: 1px solid #26314f; margin: 0; padding: 12px 0 0; display: grid; gap: 8px; }
+      .quota-section legend { padding: 0 8px 0 0; color: #e8eefc; font-size: 12px; font-weight: 700; }
       .quota-fields label { display: grid; grid-template-columns: 1fr 110px; gap: 8px; align-items: center; color: #94a3b8; font-size: 13px; }
       .quota-fields input, .quota-fields select { padding: 8px 10px; }
       .ai-config-grid { display: grid; grid-template-columns: 130px minmax(150px, .8fr) minmax(220px, 1fr) minmax(320px, 1.4fr); gap: 12px; align-items: end; margin-top: 12px; }
@@ -1349,14 +1410,27 @@ function renderAdminPage(appName: string, authorizationHeader: string): string {
         const fields = state.quotas?.fields || [];
         const quotas = state.quotas?.quotas || {};
         const plans = ['free', 'pro', 'team'];
+        const groups = [
+          ['core', '基础配额'],
+          ['monitor', '群组信息监控'],
+          ['collect', '采集用户'],
+          ['group_message', '批量群组信息'],
+          ['bulk_invite', '批量邀请'],
+          ['bulk_join', '批量加群'],
+          ['engagement', 'AI 群互动'],
+          ['nurture', '账号养号'],
+        ];
         quotaEditor.innerHTML = plans.map(plan => {
           const quota = quotas[plan] || {};
-          const fieldsHtml = fields.map(field => {
-            const value = quota[field.key];
-            if (field.type === 'boolean') {
-              return '<label><span>' + escapeHtml(field.label) + '</span><select data-plan="' + plan + '" data-key="' + escapeHtml(field.key) + '"><option value="true"' + (value ? ' selected' : '') + '>允许</option><option value="false"' + (!value ? ' selected' : '') + '>不允许</option></select></label>';
-            }
-            return '<label><span>' + escapeHtml(field.label) + '</span><input data-plan="' + plan + '" data-key="' + escapeHtml(field.key) + '" min="0" step="1" type="number" value="' + escapeHtml(value ?? 0) + '" /></label>';
+          const fieldsHtml = groups.map(([groupKey, groupLabel]) => {
+            const controls = fields.filter(field => field.group === groupKey).map(field => {
+              const value = quota[field.key];
+              if (field.type === 'boolean') {
+                return '<label><span>' + escapeHtml(field.label) + '</span><select data-plan="' + plan + '" data-key="' + escapeHtml(field.key) + '"><option value="true"' + (value ? ' selected' : '') + '>允许</option><option value="false"' + (!value ? ' selected' : '') + '>不允许</option></select></label>';
+              }
+              return '<label><span>' + escapeHtml(field.label) + '</span><input data-plan="' + plan + '" data-key="' + escapeHtml(field.key) + '" min="0" step="1" type="number" value="' + escapeHtml(value ?? 0) + '" /></label>';
+            }).join('');
+            return '<fieldset class="quota-section"><legend>' + escapeHtml(groupLabel) + '</legend>' + controls + '</fieldset>';
           }).join('');
           return '<div class="card quota-card"><h3><span>' + planLabel(plan) + '</span><code>' + plan + '</code></h3><div class="quota-fields">' + fieldsHtml + '</div></div>';
         }).join('');

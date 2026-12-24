@@ -1,18 +1,25 @@
 {
   "name": "tg-fusion-tauri-frontend",
   "private": true,
-  "version": "2.0.4",
+  "version": "3.0.2",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 1420",
     "build": "tsc && vite build",
-    "preview": "vite preview --host 127.0.0.1 --port 1420"
+    "preview": "vite preview --host 127.0.0.1 --port 1420",
+    "web:dev": "vite web --host 127.0.0.1 --port 5178 --strictPort",
+    "web:build": "tsc -p web && vite build web",
+    "web:demo": "tsc -p web && vite build web --mode demo --outDir demo-dist && node web/portable.mjs",
+    "saas:dev": "vite saas --host 127.0.0.1 --port 5179 --strictPort",
+    "saas:build": "tsc -p saas && vite build saas"
   },
   "dependencies": {
     "@fluentui/react-components": "latest",
+    "@fluentui/react-icons": "2.0.326",
     "@tauri-apps/api": "latest",
     "@tauri-apps/plugin-dialog": "latest",
     "@tauri-apps/plugin-process": "latest",
+    "@tauri-apps/plugin-shell": "^2.3.5",
     "@tauri-apps/plugin-updater": "latest",
     "@vitejs/plugin-react": "latest",
     "pinyin-pro": "^3.28.1",

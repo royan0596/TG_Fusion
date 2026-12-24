@@ -20,6 +20,7 @@ from typing import Any
 import aiosqlite
 
 from app.db import DB_PATH, _append_event_log
+from app.telegram_feedback import typing_feedback
 
 
 class VerificationType(Enum):
@@ -402,26 +403,10 @@ class ButtonQuizHandler:
         # 构建 AI 提示词
         options_text = "\n".join(f"{i+1}. {opt}" for i, opt in enumerate(options))
         
-        prompt = f"""你是一个 Telegram 群组验证助手。请分析以下验证问题并选择正确答案。
-
+        prompt = f"""验证类型：选择题
 问题：{question}
-
-选项：
-{options_text}
-
-请按以下 JSON 格式返回（只返回 JSON，不要其他解释）：
-{{
-  "answer_index": 选择的选项索引（0-based，例如选择第1个选项返回0），
-  "confidence": 置信度（0.0-1.0之间的小数），
-  "reasoning": "简短的推理说明"
-}}
-
-注意：
-- 如果是群规确认，选择"同意"、"接受"、"确认"等选项
-- 如果是数学题，计算后选择正确答案
-- 如果是常识问题，根据常识选择
-- 如果无法确定答案，confidence 设为 0.5 以下
-- 必须返回有效的 JSON 格式"""
+选项（回答中的 answer_index 从 0 开始）：
+{options_text}"""
 
         try:
             # 调用 AI
@@ -557,7 +542,8 @@ class TextAnswerHandler:
                             "error": str(risk.get("reason") or "风控阻止"),
                             "cooldown_seconds": int(risk.get("cooldown_seconds") or 0),
                         }
-                await client.send_message(chat_id, answer)
+                async with typing_feedback(client, chat_id):
+                    await client.send_message(chat_id, answer)
                 if account_id:
                     from app.db import DB_PATH
                     import aiosqlite
@@ -600,23 +586,8 @@ class TextAnswerHandler:
         from app.ai_preview import generate_ai_text
         
         # 构建 AI 提示词
-        prompt = f"""你是一个 Telegram 群组验证助手。请回答以下验证问题。
-
-问题：{question}
-
-请按以下 JSON 格式返回（只返回 JSON，不要其他解释）：
-{{
-  "answer": "你的答案（简短、自然）",
-  "confidence": 置信度（0.0-1.0之间的小数）
-}}
-
-注意：
-- 如果是群规确认，回答"同意"或"接受"
-- 如果是数学题，直接给出计算结果
-- 如果是常识问题，给出简短答案
-- 答案要简短、自然，像真人回答
-- 如果无法确定答案，confidence 设为 0.5 以下
-- 必须返回有效的 JSON 格式"""
+        prompt = f"""验证类型：文字回答
+问题：{question}"""
 
         try:
             # 调用 AI

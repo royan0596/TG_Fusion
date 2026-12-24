@@ -14,6 +14,7 @@ import {
   Tab,
   TabList,
 } from "@fluentui/react-components";
+import { useI18n } from "./i18n";
 
 type Account = {
   id: number;
@@ -75,6 +76,7 @@ type ContactLibraryRow = {
   display_name: string;
   tags: string;
   access_hash: string;
+  can_invite: boolean | null;
   created_at?: string;
 };
 
@@ -150,6 +152,7 @@ type Props = {
   onSave: (
     draft: BulkInviteTaskPayload,
     nextStatus: "draft" | "running",
+    options?: { keepOpen?: boolean },
   ) => Promise<{ ok: boolean; id?: number }>;
   onSetStatus?: (taskId: number, status: "running" | "stopped") => Promise<void>;
 };
@@ -187,40 +190,10 @@ const DEFAULT_PAYLOAD: Omit<BulkInviteTaskPayload, "id"> = {
 
 const PREPARE_STRATEGIES: Array<{
   value: AccountPrepareStrategy;
-  title: string;
-  speed: string;
-  flow: string;
-  pros: string;
-  cons: string;
-  bestFor: string;
 }> = [
-  {
-    value: "auto_join_admin",
-    title: "自动加入目标 + 主控授权",
-    speed: "中等：100 个账号约 8-15 分钟",
-    flow: "执行账号先自动进入目标群/频道，再由主控账号逐个授予邀请权限，最后各账号开始邀请联系人。",
-    pros: "流程最简单，适合公开群/频道或可用邀请链接；风险集中但可控。",
-    cons: "管理员授权都由主控账号完成，账号多时主控账号更容易触发 FloodWait。",
-    bestFor: "几十到一两百个执行账号，准备频率不高的任务。",
-  },
-  {
-    value: "rotating_invite",
-    title: "分批邀请 + 轮换邀请者",
-    speed: "较快：先引导首批账号，再轮换邀请剩余账号",
-    flow: "主控先把首批账号拉进目标，首批账号再轮流邀请后续执行账号入场，准备完成后统一开始邀请联系人。",
-    pros: "适合私密群或链接不可直接加入；邀请压力可分散到首批账号。",
-    cons: "最后仍需主控账号给执行账号授权；流程比自动加入目标更复杂。",
-    bestFor: "私密大群/频道、链接受限或需要逐步扩容执行账号的场景。",
-  },
-  {
-    value: "hierarchical_admin",
-    title: "分层副管理员授权",
-    speed: "最快：100+ 账号可由多个副管理员并行授权",
-    flow: "主控先授权少量可信副管理员，副管理员再分批给执行账号授权，多个授权链路并行推进。",
-    pros: "最适合 1W 人大群和大量执行账号；显著降低单群主授权压力。",
-    cons: "需要给副管理员 add_admins 权限，必须选择可信账号。",
-    bestFor: "1W 人以上大群、100 个以上执行账号、长期重复使用。",
-  },
+  { value: "auto_join_admin" },
+  { value: "rotating_invite" },
+  { value: "hierarchical_admin" },
 ];
 
 const CONTACT_LIBRARY_PAGE_SIZE = 30;
@@ -234,26 +207,26 @@ function formatDuration(seconds: number): string {
   return `${seconds}s`;
 }
 
-function formatReadableDuration(seconds: number): string {
+function formatReadableDuration(seconds: number, t: (key: string, params?: Record<string, string | number>) => string): string {
   const safeSeconds = Math.max(0, Math.floor(seconds || 0));
   const h = Math.floor(safeSeconds / 3600);
   const m = Math.floor((safeSeconds % 3600) / 60);
-  if (h > 0) return `${h}小时${m}分`;
-  if (m > 0) return `${m}分`;
-  return `${safeSeconds}秒`;
+  if (h > 0) return `${h}${t("bulkInviteDialog.hourShort")} ${m}${t("bulkInviteDialog.minuteShort")}`;
+  if (m > 0) return `${m}${t("bulkInviteDialog.minuteShort")}`;
+  return `${safeSeconds}${t("bulkInviteDialog.secondShort")}`;
 }
 
-function formatNextInviteTime(seconds: number | null | undefined): string {
+function formatNextInviteTime(seconds: number | null | undefined, t: (key: string, params?: Record<string, string | number>) => string): string {
   if (seconds === null || seconds === undefined || !Number.isFinite(Number(seconds))) return "--";
   const safeSeconds = Math.max(0, Math.floor(Number(seconds)));
-  if (safeSeconds <= 0) return "现在";
-  return `${formatReadableDuration(safeSeconds)}后`;
+  if (safeSeconds <= 0) return t("bulkInviteDialog.now");
+  return t("bulkInviteDialog.later", { duration: formatReadableDuration(safeSeconds, t) });
 }
 
-function formatAccountLabel(account?: Account): string {
+function formatAccountLabel(account: Account | undefined, t: (key: string, params?: Record<string, string | number>) => string): string {
   if (!account) return "-";
   if (account.phone) return account.phone.replace(/(\+?\d{3})\d+(\d{4})$/, "$1***$2");
-  return account.display_name || `账号 ${account.id}`;
+  return account.display_name || t("bulkInviteDialog.accountFallback", { id: account.id });
 }
 
 function formatCount(value: unknown): string {
@@ -264,6 +237,12 @@ function formatCount(value: unknown): string {
 function normalizeLibraryText(value: unknown): string {
   const text = String(value ?? "").trim();
   return text && text.toLowerCase() !== "none" && text.toLowerCase() !== "null" ? text : "";
+}
+
+function normalizeInviteEligibility(value: unknown): boolean | null {
+  if (value === true || value === 1) return true;
+  if (value === false || value === 0) return false;
+  return null;
 }
 
 function formatLibraryTags(value: unknown): string {
@@ -307,9 +286,21 @@ function normalizeContactIdentity(value: string): string {
   return value.trim().replace(/^@+/, "").toLowerCase();
 }
 
-function formatAccountOption(account: Account): string {
-  const name = account.display_name || account.phone || `账号 ${account.id}`;
+function formatAccountOption(account: Account, t: (key: string, params?: Record<string, string | number>) => string): string {
+  const name = account.display_name || account.phone || t("bulkInviteDialog.accountFallback", { id: account.id });
   return `${name} (${account.phone}) #${account.id}`;
+}
+
+function getPrepareStrategyText(value: AccountPrepareStrategy, t: (key: string, params?: Record<string, string | number>) => string) {
+  const prefix = value === "auto_join_admin" ? "strategyAutoJoin" : value === "rotating_invite" ? "strategyRotating" : "strategyHierarchical";
+  return {
+    title: t(`bulkInviteDialog.${prefix}Title`),
+    speed: t(`bulkInviteDialog.${prefix}Speed`),
+    flow: t(`bulkInviteDialog.${prefix}Flow`),
+    pros: t(`bulkInviteDialog.${prefix}Pros`),
+    cons: t(`bulkInviteDialog.${prefix}Cons`),
+    bestFor: t(`bulkInviteDialog.${prefix}BestFor`),
+  };
 }
 
 export function BulkInviteTaskDialog({
@@ -325,6 +316,7 @@ export function BulkInviteTaskDialog({
   onSave,
   onSetStatus,
 }: Props) {
+  const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<DialogTab>("basic");
   const [draft, setDraft] = useState<BulkInviteTaskPayload>({
     ...DEFAULT_PAYLOAD,
@@ -353,6 +345,7 @@ export function BulkInviteTaskDialog({
   const [progressError, setProgressError] = useState<string | null>(null);
   const [progressSummary, setProgressSummary] = useState<BulkInviteProgress | null>(null);
   const [resettingAccountStates, setResettingAccountStates] = useState(false);
+  const [filteredImporting, setFilteredImporting] = useState(false);
 
   // 初始化或编辑时加载数据
   useEffect(() => {
@@ -390,7 +383,7 @@ export function BulkInviteTaskDialog({
   useEffect(() => {
     if (!open) return;
     const selected = accounts.find((account) => account.id === draft.creator_account_id);
-    setCreatorAccountQuery(selected ? formatAccountOption(selected) : "");
+    setCreatorAccountQuery(selected ? formatAccountOption(selected, t) : "");
   }, [accounts, draft.creator_account_id, open]);
 
   const loadProgress = async () => {
@@ -401,7 +394,7 @@ export function BulkInviteTaskDialog({
       const progressRes = await fetch(`${apiBase}/api/tasks/bulk-invite/${editingTask.id}/progress`);
       
       if (!progressRes.ok) {
-        const errorMsg = `加载失败: ${progressRes.status}`;
+        const errorMsg = `HTTP ${progressRes.status}`;
         console.error(errorMsg);
         setProgressError(errorMsg);
         return;
@@ -411,7 +404,7 @@ export function BulkInviteTaskDialog({
       
       setProgressSummary(progressData.ok ? progressData : null);
     } catch (err) {
-      const errorMsg = err instanceof Error ? err.message : "加载进度失败";
+      const errorMsg = err instanceof Error ? err.message : t("bulkInviteDialog.progressLoadFailed", { message: "unknown" });
       console.error("加载批量邀请进度失败:", err);
       setProgressError(errorMsg);
       // 出错时清空数据，防止渲染错误导致白屏
@@ -421,11 +414,12 @@ export function BulkInviteTaskDialog({
     }
   };
 
-  const loadContactPage = async (page: number) => {
-    if (!editingTask?.id) return;
+  const loadContactPage = async (page: number, taskIdOverride?: number) => {
+    const taskId = taskIdOverride || editingTask?.id;
+    if (!taskId) return;
     setContactLoading(true);
     try {
-      const res = await fetch(`${apiBase}/api/tasks/bulk-invite/${editingTask.id}/contacts?page=${page}&page_size=${CONTACT_TABLE_PAGE_SIZE}`);
+      const res = await fetch(`${apiBase}/api/tasks/bulk-invite/${taskId}/contacts?page=${page}&page_size=${CONTACT_TABLE_PAGE_SIZE}`);
       if (!res.ok) return;
       const data = await res.json();
       const items = ((data.items || []) as BulkInviteRecord[]).map((item, index) => ({
@@ -467,9 +461,9 @@ export function BulkInviteTaskDialog({
   }, [open, activeTab, editingTask?.id, apiBase]);
 
   useEffect(() => {
-    if (!open || activeTab !== "contacts" || !editingTask?.id) return;
+    if (!open || activeTab !== "contacts" || !editingTask?.id || contactListDirty) return;
     void loadContactPage(contactPage);
-  }, [open, activeTab, editingTask?.id, apiBase, contactPage]);
+  }, [open, activeTab, editingTask?.id, apiBase, contactPage, contactListDirty]);
 
   // 更新draft
   const updateDraft = (updates: Partial<BulkInviteTaskPayload>) => {
@@ -504,7 +498,7 @@ export function BulkInviteTaskDialog({
     });
     const data = await res.json();
     if (!res.ok || !data.ok) {
-      throw new Error(data.message || "追加联系人失败");
+      throw new Error(data.message || t("bulkInviteDialog.appendContactsFailed"));
     }
     const nextTotal = Number(data.total || 0);
     const nextPage = Math.max(1, Math.ceil(nextTotal / CONTACT_TABLE_PAGE_SIZE));
@@ -531,7 +525,7 @@ export function BulkInviteTaskDialog({
     });
     const data = await res.json();
     if (!res.ok || !data.ok) {
-      throw new Error(data.message || "追加联系人失败");
+      throw new Error(data.message || t("bulkInviteDialog.appendContactsFailed"));
     }
     const nextTotal = Number(data.total || 0);
     const nextPage = Math.max(1, Math.ceil(nextTotal / CONTACT_TABLE_PAGE_SIZE));
@@ -539,20 +533,19 @@ export function BulkInviteTaskDialog({
     await loadContactPage(nextPage);
   };
 
-  const importFilteredLibraryContactsToServer = async (search: string, source: LibrarySource) => {
-    if (!editingTask?.id) return { inserted: 0, total: 0 };
-    const res = await fetch(`${apiBase}/api/tasks/bulk-invite/${editingTask.id}/contacts/import-filter`, {
+  const importFilteredLibraryContactsToServer = async (taskId: number, search: string, source: LibrarySource) => {
+    const res = await fetch(`${apiBase}/api/tasks/bulk-invite/${taskId}/contacts/import-filter`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ source, search }),
     });
     const data = await res.json();
     if (!res.ok || !data.ok) {
-      throw new Error(data.message || "导入联系人失败");
+      throw new Error(data.message || t("bulkInviteDialog.importContactsFailed"));
     }
     const nextTotal = Number(data.total || 0);
     setContactPage(1);
-    await loadContactPage(1);
+    await loadContactPage(1, taskId);
     return { inserted: Number(data.inserted || 0), total: nextTotal };
   };
 
@@ -565,7 +558,7 @@ export function BulkInviteTaskDialog({
     });
     const data = await res.json();
     if (!res.ok || !data.ok) {
-      throw new Error(data.message || "删除联系人失败");
+      throw new Error(data.message || t("bulkInviteDialog.deleteContactsFailed"));
     }
     const nextTotal = Number(data.total || 0);
     const nextPage = Math.min(contactPage, Math.max(1, Math.ceil(nextTotal / CONTACT_TABLE_PAGE_SIZE)));
@@ -583,7 +576,7 @@ export function BulkInviteTaskDialog({
     });
     const data = await res.json();
     if (!res.ok || !data.ok) {
-      throw new Error(data.message || "清空联系人失败");
+      throw new Error(data.message || t("bulkInviteDialog.clearContactsFailed"));
     }
     setSelectedContactIds(new Set());
     setContactPage(1);
@@ -598,7 +591,7 @@ export function BulkInviteTaskDialog({
         setContactImportText("");
         setContactImportOpen(false);
       } catch (err) {
-        alert(err instanceof Error ? err.message : "追加联系人失败");
+        alert(err instanceof Error ? err.message : t("bulkInviteDialog.appendContactsFailed"));
       }
       return;
     }
@@ -662,8 +655,10 @@ export function BulkInviteTaskDialog({
           display_name: normalizeLibraryText(item.display_name),
           tags: formatLibraryTags(item.tags),
           access_hash: normalizeLibraryText(item.access_hash),
+          can_invite: normalizeInviteEligibility(item.can_invite),
           created_at: formatBeijingDateTime(item.created_at),
         })).filter((c) => {
+          if (c.can_invite === false) return false;
           if (!c.id || !c.username || /^\d+$/.test(c.username)) return false;
           const usernameKey = normalizeContactIdentity(c.username);
           return Boolean(usernameKey) && !existingIdentities.has(usernameKey);
@@ -732,7 +727,7 @@ export function BulkInviteTaskDialog({
         setSelectedLibraryKeys(new Set());
         setSelectedLibraryRows({});
       } catch (err) {
-        alert(err instanceof Error ? err.message : "追加联系人失败");
+        alert(err instanceof Error ? err.message : t("bulkInviteDialog.appendContactsFailed"));
       }
       return;
     }
@@ -748,33 +743,42 @@ export function BulkInviteTaskDialog({
   const importFilteredContactsFromLibrary = async () => {
     const source = librarySource;
     const search = librarySearch.trim();
-    if (editingTask?.id) {
-      try {
-        const result = await importFilteredLibraryContactsToServer(search, source);
-        if (result.inserted === 0) {
-          alert("当前筛选条件下没有可导入的新联系人");
-          return;
+    setFilteredImporting(true);
+    try {
+      let taskId = editingTask?.id || draft.id || 0;
+      if (!taskId) {
+        const saved = await handleSave("draft", { keepOpen: true });
+        if (!saved.ok || !saved.id) {
+          throw new Error(t("bulkInviteDialog.saveDraftBeforeImportFailed"));
         }
-        setContactLibraryOpen(false);
-        setSelectedLibraryKeys(new Set());
-        setSelectedLibraryRows({});
-        return;
-      } catch (err) {
-        alert(err instanceof Error ? err.message : "导入联系人失败");
+        taskId = saved.id;
+        updateDraft({ id: taskId, status: "draft" });
+      }
+
+      const result = await importFilteredLibraryContactsToServer(taskId, search, source);
+      if (result.inserted === 0) {
+        alert(t("bulkInviteDialog.noImportableContacts"));
         return;
       }
+      setContactLibraryOpen(false);
+      setSelectedLibraryKeys(new Set());
+      setSelectedLibraryRows({});
+      setActiveTab("contacts");
+    } catch (err) {
+      alert(err instanceof Error ? err.message : t("bulkInviteDialog.importContactsFailed"));
+    } finally {
+      setFilteredImporting(false);
     }
-    alert("大批量导入需要先保存任务草稿。请先点击保存，再重新打开任务导入筛选联系人。");
   };
 
   const clearContactRows = async () => {
     if (contactCount === 0) return;
-    if (!window.confirm("确定要清空联系人列表吗？")) return;
+    if (!window.confirm(t("bulkInviteDialog.confirmClearContacts"))) return;
     if (serverPagedContacts) {
       try {
         await clearContactsFromServer();
       } catch (err) {
-        alert(err instanceof Error ? err.message : "清空联系人失败");
+        alert(err instanceof Error ? err.message : t("bulkInviteDialog.clearContactsFailed"));
       }
       return;
     }
@@ -830,7 +834,7 @@ export function BulkInviteTaskDialog({
       try {
         await deleteContactsFromServer([id]);
       } catch (err) {
-        alert(err instanceof Error ? err.message : "删除联系人失败");
+        alert(err instanceof Error ? err.message : t("bulkInviteDialog.deleteContactsFailed"));
       }
       return;
     }
@@ -846,7 +850,7 @@ export function BulkInviteTaskDialog({
       try {
         await deleteContactsFromServer(Array.from(selectedContactIds));
       } catch (err) {
-        alert(err instanceof Error ? err.message : "删除联系人失败");
+        alert(err instanceof Error ? err.message : t("bulkInviteDialog.deleteContactsFailed"));
       }
       return;
     }
@@ -950,7 +954,7 @@ export function BulkInviteTaskDialog({
   const progressPercent = progressTotal > 0 ? Math.min(100, (progressDone / progressTotal) * 100) : 0;
   const waitingCount = Math.max(0, progressTotal - progressDone - Number(progress.running || 0));
   const runtimeSeconds = Number(progress.runtime_seconds || 0);
-  const nextInviteText = formatNextInviteTime(progress.next_invite_seconds);
+  const nextInviteText = formatNextInviteTime(progress.next_invite_seconds, t);
   const actualMemberCount = progress.actual_member_count;
   const rotationCheckMinutes = Math.max(
     MIN_ROTATION_CHECK_MINUTES,
@@ -963,25 +967,25 @@ export function BulkInviteTaskDialog({
     ? `--/${formatCount(executionAccountsTotal)}`
     : `${formatCount(executionAccountsInGroup)}/${formatCount(executionAccountsTotal)}`;
   const executionAccountsInGroupTitle = progress.execution_accounts_in_group_error
-    ? `检查失败：${progress.execution_accounts_in_group_error}`
+    ? t("bulkInviteDialog.checkFailed", { message: progress.execution_accounts_in_group_error })
     : executionAccountsUnchecked > 0
-      ? `已确认在目标内；还有 ${formatCount(executionAccountsUnchecked)} 个账号暂未检查，未检查不代表不在目标内`
-      : "已确认执行账号是否在目标内";
+      ? t("bulkInviteDialog.inTargetUnchecked", { count: formatCount(executionAccountsUnchecked) })
+      : t("bulkInviteDialog.inTargetConfirmed");
   const isChannelTarget = draft.target_kind === "channel";
-  const targetLinkLabel = isChannelTarget ? "频道链接" : "群组链接";
-  const accountGroupLabel = isChannelTarget ? "后备邀请账号池" : "执行账号分组配置";
-  const concurrentLabel = isChannelTarget ? "当前邀请坑位数" : "同时执行账号上限";
-  const invitesPerAccountLabel = isChannelTarget ? "每个邀请号直添人数" : "每个账号邀请人数";
-  const joinIntervalLabel = isChannelTarget ? "邀请号自助订阅间隔" : "自动加入目标间隔";
-  const rotationLabel = isChannelTarget ? "启用邀请号异常补位" : "启用账号冷却轮换";
+  const targetLinkLabel = isChannelTarget ? t("bulkInviteDialog.channelLink") : t("bulkInviteDialog.groupLink");
+  const accountGroupLabel = isChannelTarget ? t("bulkInviteDialog.backupInvitePool") : t("bulkInviteDialog.executionAccountGroup");
+  const concurrentLabel = isChannelTarget ? t("bulkInviteDialog.currentInviteSlots") : t("bulkInviteDialog.maxConcurrentAccounts");
+  const invitesPerAccountLabel = isChannelTarget ? t("bulkInviteDialog.invitesPerInviteAccount") : t("bulkInviteDialog.invitesPerAccount");
+  const joinIntervalLabel = isChannelTarget ? t("bulkInviteDialog.inviteSelfSubscribeInterval") : t("bulkInviteDialog.autoJoinInterval");
+  const rotationLabel = isChannelTarget ? t("bulkInviteDialog.enableInviteFailover") : t("bulkInviteDialog.enableAccountRotation");
   const rotationHint = isChannelTarget
-    ? "邀请号风控或异常后，从后备账号池补位；全部不可用时停止任务。"
-    : "账号完成后冷却，到期自动接收新联系人继续执行。";
-  const selectedPrepareStrategy = PREPARE_STRATEGIES.find((item) => item.value === draft.account_prepare_strategy) || PREPARE_STRATEGIES[0];
+    ? t("bulkInviteDialog.inviteFailoverHint")
+    : t("bulkInviteDialog.accountRotationHint");
+  const selectedPrepareStrategy = getPrepareStrategyText((PREPARE_STRATEGIES.find((item) => item.value === draft.account_prepare_strategy) || PREPARE_STRATEGIES[0]).value, t);
   const filteredCreatorAccounts = accounts.filter((account) => {
     const query = creatorAccountQuery.trim().toLowerCase();
     if (!query) return true;
-    return formatAccountOption(account).toLowerCase().includes(query)
+    return formatAccountOption(account, t).toLowerCase().includes(query)
       || String(account.id).includes(query)
       || account.phone.toLowerCase().includes(query)
       || account.display_name.toLowerCase().includes(query);
@@ -989,7 +993,7 @@ export function BulkInviteTaskDialog({
 
   const handleCreatorAccountQueryChange = (value: string) => {
     setCreatorAccountQuery(value);
-    const selected = accounts.find((account) => formatAccountOption(account) === value);
+    const selected = accounts.find((account) => formatAccountOption(account, t) === value);
     if (selected) {
       updateDraft({ creator_account_id: selected.id });
     } else if (!value.trim()) {
@@ -999,44 +1003,47 @@ export function BulkInviteTaskDialog({
 
   const normalizeCreatorAccountQuery = () => {
     const selected = accounts.find((account) => account.id === draft.creator_account_id);
-    setCreatorAccountQuery(selected ? formatAccountOption(selected) : "");
+    setCreatorAccountQuery(selected ? formatAccountOption(selected, t) : "");
   };
 
   const handleCreatorAccountSelect = (optionValue: string | undefined) => {
     const accountId = Number(optionValue || 0);
     const selected = accounts.find((account) => account.id === accountId);
     updateDraft({ creator_account_id: selected?.id || 0 });
-    setCreatorAccountQuery(selected ? formatAccountOption(selected) : "");
+    setCreatorAccountQuery(selected ? formatAccountOption(selected, t) : "");
   };
 
   // 保存处理
-  const handleSave = async (nextStatus: "draft" | "running") => {
+  const handleSave = async (
+    nextStatus: "draft" | "running",
+    options?: { keepOpen?: boolean },
+  ) => {
     // 基本验证
     if (!draft.name.trim()) {
-      alert("请输入任务名称");
-      return;
+      alert(t("bulkInviteDialog.taskNameRequired"));
+      return { ok: false };
     }
     if (!draft.group_link.trim()) {
-      alert("请输入目标群/频道链接");
-      return;
+      alert(t("bulkInviteDialog.targetLinkRequired"));
+      return { ok: false };
     }
     if (!draft.creator_account_id) {
-      alert("请选择主控账号");
-      return;
+      alert(t("bulkInviteDialog.creatorRequired"));
+      return { ok: false };
     }
     if (nextStatus === "running" && uniqueCount === 0) {
-      alert("请添加至少1个联系人");
-      return;
+      alert(t("bulkInviteDialog.contactRequired"));
+      return { ok: false };
     }
     if (!draft.account_group_id) {
-      alert("请选择账号组");
-      return;
+      alert(t("bulkInviteDialog.accountGroupRequired"));
+      return { ok: false };
     }
     if (!draft.enable_account_rotation && neededAccounts > availableAccountCount) {
       alert(
-        `账号数量不足！需要${neededAccounts}个账号，但账号组内只有${availableAccountCount}个账号`,
+        t("bulkInviteDialog.insufficientAccounts", { needed: neededAccounts, available: availableAccountCount }),
       );
-      return;
+      return { ok: false };
     }
     if (draft.enable_account_rotation) {
       const safeRotationCheckMinutes = Math.max(
@@ -1044,12 +1051,12 @@ export function BulkInviteTaskDialog({
         Math.ceil(Number(draft.rotation_check_interval_seconds || 0) / 60),
       );
       if (safeRotationCheckMinutes < MIN_ROTATION_CHECK_MINUTES) {
-        alert("冷却检查间隔最小为30分钟");
-        return;
+        alert(t("bulkInviteDialog.rotationCheckMin"));
+        return { ok: false };
       }
       if (Number(draft.account_cooldown_hours || 0) * 60 <= safeRotationCheckMinutes) {
-        alert("账号冷却时间必须大于冷却检查间隔");
-        return;
+        alert(t("bulkInviteDialog.cooldownTooShort"));
+        return { ok: false };
       }
     }
 
@@ -1073,7 +1080,7 @@ export function BulkInviteTaskDialog({
       account_ids: availableAccounts.slice(0, draft.enable_account_rotation ? availableAccountCount : neededAccounts).map((a) => a.id),
     };
 
-    await onSave(payload, nextStatus);
+    return await onSave(payload, nextStatus, options);
   };
 
   const handleToggleStatus = async () => {
@@ -1095,7 +1102,7 @@ export function BulkInviteTaskDialog({
   const handleResetAccountStates = async () => {
     if (!editingTask?.id || resettingAccountStates) return;
     const confirmed = window.confirm(
-      "重置账号状态会把本任务中冷却中和遇限流的执行账号恢复为待执行，并清除它们的冷却时间与限流等待时间。\n\n不会删除联系人，也不会清空已成功、失败或跳过的邀请记录。重置后任务运行时可能立刻重新使用这些账号，请确认你要继续。",
+      t("bulkInviteDialog.resetConfirm"),
     );
     if (!confirmed) return;
 
@@ -1104,35 +1111,35 @@ export function BulkInviteTaskDialog({
       const res = await fetch(`${apiBase}/api/tasks/bulk-invite/${editingTask.id}/reset-account-states`, { method: "POST" });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.ok) {
-        throw new Error(data.message || `重置失败: ${res.status}`);
+        throw new Error(data.message || t("bulkInviteDialog.resetFailedStatus", { status: res.status }));
       }
-      alert(data.message || "账号状态已重置");
+      alert(data.message || t("bulkInviteDialog.resetDone"));
       await loadProgress();
     } catch (err) {
-      alert(err instanceof Error ? err.message : "重置账号状态失败");
+      alert(err instanceof Error ? err.message : t("bulkInviteDialog.resetFailed"));
     } finally {
       setResettingAccountStates(false);
     }
   };
 
   const isStopping = draft.status === "stopping";
-  const busy = saving || starting || statusChanging || resettingAccountStates || isStopping;
+  const busy = saving || starting || statusChanging || resettingAccountStates || filteredImporting || isStopping;
   const showAccountsTab = Boolean(editingTask?.id);
   const statusButtonLabel = editingTask?.id
     ? isStopping
-      ? "停止中..."
+      ? t("taskDialog.stopping")
       : draft.status === "running"
-      ? statusChanging ? "停止中..." : "停止"
-      : statusChanging ? "启动中..." : "启动"
-    : starting ? "启动中..." : "启动";
+      ? statusChanging ? t("taskDialog.stopping") : t("common.stop")
+      : statusChanging ? t("taskDialog.starting") : t("common.start")
+    : starting ? t("taskDialog.starting") : t("common.start");
 
   return (
     <>
-      <Dialog open={open}>
+      <Dialog open={open} onOpenChange={(_, data) => !data.open && onClose()}>
         <DialogSurface className="group-message-dialog-surface bulk-invite-dialog-surface">
           <DialogBody className="group-message-dialog-body">
             <DialogTitle>
-              {editingTask?.id ? "编辑批量邀请群/频道任务" : "批量邀请群/频道任务"}
+              {editingTask?.id ? t("bulkInviteDialog.editTitle") : t("bulkInviteDialog.newTitle")}
             </DialogTitle>
 
           <DialogContent className="group-message-dialog-content gmt-dialog-content-fixed">
@@ -1141,9 +1148,9 @@ export function BulkInviteTaskDialog({
               selectedValue={activeTab}
               onTabSelect={(_, data) => setActiveTab(data.value as DialogTab)}
             >
-              <Tab value="basic">任务配置</Tab>
-              <Tab value="contacts">联系人列表（{formatCount(uniqueCount)}）</Tab>
-              {showAccountsTab && <Tab value="accounts">任务执行进度</Tab>}
+              <Tab value="basic">{t("bulkInviteDialog.basicTab")}</Tab>
+              <Tab value="contacts">{t("bulkInviteDialog.contactsTab", { count: formatCount(uniqueCount) })}</Tab>
+              {showAccountsTab && <Tab value="accounts">{t("bulkInviteDialog.accountsTab")}</Tab>}
             </TabList>
 
             <div className="gmt-scroll-body">
@@ -1154,25 +1161,25 @@ export function BulkInviteTaskDialog({
                     <div className="gmt-row bulk-invite-target-row">
                       <label className="gmt-field">
                         <span className="task-field-label">
-                          任务名称 <span className="required-mark">*</span>
+                          {t("taskDialog.taskName")} <span className="required-mark">*</span>
                         </span>
                         <Input
                           className="task-field-input"
                           value={draft.name}
                           onChange={(_, data) => updateDraft({ name: data.value })}
-                          placeholder="例如：邀请10000人加入XX频道"
+                          placeholder={t("bulkInviteDialog.taskNamePlaceholder")}
                         />
                       </label>
 
                       <label className="gmt-field bulk-invite-target-kind-field">
-                        <span className="task-field-label">目标类型 <span className="required-mark">*</span></span>
+                        <span className="task-field-label">{t("bulkInviteDialog.targetType")} <span className="required-mark">*</span></span>
                         <select
                           className="task-field-select"
                           value={draft.target_kind}
                           onChange={(event) => updateDraft({ target_kind: event.target.value as TargetKind })}
                         >
-                          <option value="group">群组</option>
-                          <option value="channel">频道</option>
+                          <option value="group">{t("bulkInviteDialog.group")}</option>
+                          <option value="channel">{t("bulkInviteDialog.channel")}</option>
                         </select>
                       </label>
 
@@ -1192,7 +1199,7 @@ export function BulkInviteTaskDialog({
 
                       <label className="gmt-field">
                         <span className="task-field-label">
-                          主控账号 <span className="required-mark">*</span>
+                          {t("bulkInviteDialog.creatorAccount")} <span className="required-mark">*</span>
                         </span>
                         <Combobox
                           className="task-field-input bulk-invite-creator-combobox"
@@ -1202,13 +1209,13 @@ export function BulkInviteTaskDialog({
                           onBlur={normalizeCreatorAccountQuery}
                           onInput={(event) => handleCreatorAccountQueryChange(event.currentTarget.value)}
                           onOptionSelect={(_, data) => handleCreatorAccountSelect(data.optionValue)}
-                          placeholder="搜索账号名称、手机号或ID"
+                          placeholder={t("bulkInviteDialog.searchAccountPlaceholder")}
                           selectedOptions={draft.creator_account_id ? [String(draft.creator_account_id)] : []}
                           value={creatorAccountQuery}
                         >
                           {filteredCreatorAccounts.map((acc) => (
-                            <Option key={acc.id} text={formatAccountOption(acc)} value={String(acc.id)}>
-                              {formatAccountOption(acc)}
+                            <Option key={acc.id} text={formatAccountOption(acc, t)} value={String(acc.id)}>
+                              {formatAccountOption(acc, t)}
                             </Option>
                           ))}
                         </Combobox>
@@ -1218,23 +1225,23 @@ export function BulkInviteTaskDialog({
 
                   <div className="gmt-block">
                     <div className="gmt-block-head">
-                      <h3 className="gmt-block-title">风控与轮换</h3>
+                      <h3 className="gmt-block-title">{t("bulkInviteDialog.riskRotation")}</h3>
                     </div>
                     <div className="bulk-rotation-summary">
                       <div className="bulk-rotation-metric">
-                        <span>单轮处理容量</span>
+                        <span>{t("bulkInviteDialog.perRoundCapacity")}</span>
                         <strong>{perRoundCapacity || 0}</strong>
-                        <em>账号组 × 每号邀请</em>
+                        <em>{t("bulkInviteDialog.accountGroupInvites")}</em>
                       </div>
                       <div className="bulk-rotation-metric">
-                        <span>预计轮次</span>
+                        <span>{t("bulkInviteDialog.estimatedRounds")}</span>
                         <strong>{estimatedRounds || 0}</strong>
-                        <em>轮换模式自动续跑</em>
+                        <em>{t("bulkInviteDialog.rotationAutoRun")}</em>
                       </div>
                       <div className="bulk-rotation-metric">
-                        <span>账号组账号</span>
+                        <span>{t("bulkInviteDialog.accountGroupAccounts")}</span>
                         <strong>{availableAccountCount}</strong>
-                        <em>流水线逐个上线执行</em>
+                        <em>{t("bulkInviteDialog.pipelineExecution")}</em>
                       </div>
                     </div>
                     <div className="gmt-row gmt-row-3col">
@@ -1249,12 +1256,12 @@ export function BulkInviteTaskDialog({
                               invites_per_account: Number(data.value),
                             })
                           }
-                          contentAfter={<span>人</span>}
+                          contentAfter={<span>{t("bulkInviteDialog.peopleUnit")}</span>}
                         />
                       </label>
 
                       <label className="gmt-field">
-                        <span className="task-field-label">邀请间隔时间</span>
+                        <span className="task-field-label">{t("bulkInviteDialog.inviteInterval")}</span>
                         <Input
                           className="task-field-input"
                           type="number"
@@ -1264,7 +1271,7 @@ export function BulkInviteTaskDialog({
                               invite_interval_seconds: Number(data.value),
                             })
                           }
-                          contentAfter={<span>秒</span>}
+                          contentAfter={<span>{t("bulkInviteDialog.secondsUnit")}</span>}
                         />
                       </label>
 
@@ -1279,7 +1286,7 @@ export function BulkInviteTaskDialog({
                               max_concurrent_accounts: Number(data.value),
                             })
                           }
-                          contentAfter={<span>个</span>}
+                          contentAfter={<span>{t("bulkInviteDialog.countUnit")}</span>}
                         />
                       </label>
                     </div>
@@ -1294,18 +1301,18 @@ export function BulkInviteTaskDialog({
                       </label>
                       <div className="gmt-row gmt-row-2col">
                         <label className="gmt-field">
-                          <span className="task-field-label">账号冷却时间</span>
+                          <span className="task-field-label">{t("bulkInviteDialog.accountCooldown")}</span>
                           <Input
                             className="task-field-input"
                             disabled={!draft.enable_account_rotation}
                             type="number"
                             value={String(draft.account_cooldown_hours)}
                             onChange={(_, data) => updateDraft({ account_cooldown_hours: Number(data.value) })}
-                            contentAfter={<span>小时</span>}
+                            contentAfter={<span>{t("bulkInviteDialog.hoursUnit")}</span>}
                           />
                         </label>
                         <label className="gmt-field">
-                          <span className="task-field-label">冷却检查间隔</span>
+                          <span className="task-field-label">{t("bulkInviteDialog.cooldownCheckInterval")}</span>
                           <Input
                             className="task-field-input"
                             disabled={!draft.enable_account_rotation}
@@ -1316,7 +1323,7 @@ export function BulkInviteTaskDialog({
                               const minutes = Math.max(MIN_ROTATION_CHECK_MINUTES, Number(data.value) || MIN_ROTATION_CHECK_MINUTES);
                               updateDraft({ rotation_check_interval_seconds: minutes * 60 });
                             }}
-                            contentAfter={<span>分钟</span>}
+                            contentAfter={<span>{t("bulkInviteDialog.minutesUnit")}</span>}
                           />
                         </label>
                       </div>
@@ -1336,7 +1343,7 @@ export function BulkInviteTaskDialog({
                             updateDraft({ account_group_id: Number(e.target.value) })
                           }
                         >
-                          <option value={0}>选择账号组</option>
+                          <option value={0}>{t("bulkInviteDialog.selectAccountGroup")}</option>
                           {accountGroups.map((group) => (
                             <option key={group.id} value={group.id}>
                               {group.name}
@@ -1346,7 +1353,7 @@ export function BulkInviteTaskDialog({
                       </label>
 
                       <label className="gmt-field">
-                        <span className="task-field-label">执行策略</span>
+                        <span className="task-field-label">{t("bulkInviteDialog.executionStrategy")}</span>
                         <select
                           className="task-field-select"
                           disabled={isChannelTarget}
@@ -1355,7 +1362,7 @@ export function BulkInviteTaskDialog({
                         >
                           {PREPARE_STRATEGIES.map((strategy) => (
                             <option key={strategy.value} value={strategy.value}>
-                              {strategy.title}
+                              {getPrepareStrategyText(strategy.value, t).title}
                             </option>
                           ))}
                         </select>
@@ -1367,19 +1374,19 @@ export function BulkInviteTaskDialog({
                     <div className="estimate-banner" style={{ display: "block", lineHeight: 1.7 }}>
                       {isChannelTarget ? (
                         <>
-                          <strong>频道坑位轮换直添</strong>
-                          <div>流程：邀请坑位账号通过链接自行订阅频道，主控授权邀请权限，再轮询主动添加目标联系人。</div>
-                          <div>账号组：作为后备邀请账号池，不会全部加入频道；同时执行账号上限表示当前邀请坑位数。</div>
-                          <div>保护：不私信发送链接；保存和启动时会校验链接必须真实为频道。</div>
+                          <strong>{t("bulkInviteDialog.channelStrategyTitle")}</strong>
+                          <div>{t("bulkInviteDialog.channelStrategyFlow")}</div>
+                          <div>{t("bulkInviteDialog.channelStrategyPool")}</div>
+                          <div>{t("bulkInviteDialog.channelStrategyProtection")}</div>
                         </>
                       ) : (
                         <>
                           <strong>{selectedPrepareStrategy.title}</strong>
-                          <div>速度：{selectedPrepareStrategy.speed}</div>
-                          <div>流程：{selectedPrepareStrategy.flow}</div>
-                          <div>优点：{selectedPrepareStrategy.pros}</div>
-                          <div>缺点：{selectedPrepareStrategy.cons}</div>
-                          <div>适合：{selectedPrepareStrategy.bestFor}</div>
+                          <div>{t("bulkInviteDialog.speed")}：{selectedPrepareStrategy.speed}</div>
+                          <div>{t("bulkInviteDialog.flow")}：{selectedPrepareStrategy.flow}</div>
+                          <div>{t("bulkInviteDialog.pros")}：{selectedPrepareStrategy.pros}</div>
+                          <div>{t("bulkInviteDialog.cons")}：{selectedPrepareStrategy.cons}</div>
+                          <div>{t("bulkInviteDialog.bestFor")}：{selectedPrepareStrategy.bestFor}</div>
                         </>
                       )}
                     </div>
@@ -1391,17 +1398,17 @@ export function BulkInviteTaskDialog({
                           type="number"
                           value={String(draft.join_interval_seconds)}
                           onChange={(_, data) => updateDraft({ join_interval_seconds: Number(data.value) })}
-                          contentAfter={<span>秒</span>}
+                          contentAfter={<span>{t("bulkInviteDialog.secondsUnit")}</span>}
                         />
                       </label>
                       <label className="gmt-field">
-                        <span className="task-field-label">授权管理员间隔</span>
+                        <span className="task-field-label">{t("bulkInviteDialog.adminSetupInterval")}</span>
                         <Input
                           className="task-field-input"
                           type="number"
                           value={String(draft.admin_setup_interval_seconds)}
                           onChange={(_, data) => updateDraft({ admin_setup_interval_seconds: Number(data.value) })}
-                          contentAfter={<span>秒</span>}
+                          contentAfter={<span>{t("bulkInviteDialog.secondsUnit")}</span>}
                         />
                       </label>
                     </div>
@@ -1414,24 +1421,24 @@ export function BulkInviteTaskDialog({
                 <section className="group-message-section group-message-tab-panel group-message-list-panel bulk-invite-contact-panel">
                   <div className="monitor-task-group-toolbar">
                     <Button onClick={() => setContactImportOpen(true)}>
-                      外部导入
+                      {t("taskDialog.externalImport")}
                     </Button>
                     <Button appearance="secondary" onClick={openContactLibrary}>
-                      从联系人库选择
+                      {t("bulkInviteDialog.chooseFromContactLibrary")}
                     </Button>
                     <Button
                       appearance="secondary"
                       disabled={contactCount === 0}
                       onClick={() => void clearContactRows()}
                     >
-                      清空
+                      {t("taskDialog.clear")}
                     </Button>
                     <Button
                       appearance="secondary"
                       disabled={selectedContactCount === 0}
                       onClick={() => void removeSelectedContacts()}
                     >
-                      批量删除{selectedContactCount ? `（${selectedContactCount}）` : ""}
+                      {t("taskDialog.batchDelete")}{selectedContactCount ? `(${selectedContactCount})` : ""}
                     </Button>
                   </div>
 
@@ -1439,21 +1446,21 @@ export function BulkInviteTaskDialog({
                     <div className="customers-table-header gmt-contact-table-header">
                       <span className="customers-cell-check">
                         <input
-                          aria-label="全选联系人"
+                          aria-label={t("bulkInviteDialog.selectAllContacts")}
                           checked={allContactsSelected}
                           disabled={pagedContactRows.length === 0}
                           onChange={(e) => toggleAllContacts(e.target.checked)}
                           type="checkbox"
                         />
                       </span>
-                      <span>联系人</span>
-                      <span>状态</span>
-                      <span>操作</span>
+                      <span>{t("bulkInviteDialog.contact")}</span>
+                      <span>{t("taskDialog.status")}</span>
+                      <span>{t("taskDialog.actions")}</span>
                     </div>
                     <div className="customers-table-body">
                       {contactRows.length === 0 ? (
                         <div className="customers-table-empty">
-                          暂无联系人，点击"外部导入"或"从联系人库选择"添加。
+                          {t("bulkInviteDialog.noContacts")}
                         </div>
                       ) : (
                         pagedContactRows.map((item) => (
@@ -1463,7 +1470,7 @@ export function BulkInviteTaskDialog({
                           >
                             <span className="customers-cell-check">
                               <input
-                                aria-label={`选择联系人 ${item.username}`}
+                                aria-label={t("bulkInviteDialog.selectContact", { name: item.username })}
                                 checked={selectedContactIds.has(item.id)}
                                 onChange={(e) =>
                                   toggleContactSelection(item.id, e.target.checked)
@@ -1480,22 +1487,22 @@ export function BulkInviteTaskDialog({
                             <span>
                               {item.status === "success" && (
                                 <span className="status-chip account-status-online">
-                                  已邀请
+                                  {t("bulkInviteDialog.invited")}
                                 </span>
                               )}
                               {item.status === "failed" && (
                                 <span className="status-chip account-status-frozen" title={item.error_message}>
-                                  失败
+                                  {t("bulkInviteDialog.failed")}
                                 </span>
                               )}
                               {item.status === "skipped" && (
                                 <span className="status-chip account-status-offline">
-                                  已跳过
+                                  {t("bulkInviteDialog.skipped")}
                                 </span>
                               )}
                               {item.status === "pending" && (
                                 <span className="status-chip account-status-connecting">
-                                  待邀请
+                                  {t("bulkInviteDialog.pendingInvite")}
                                 </span>
                               )}
                             </span>
@@ -1503,10 +1510,10 @@ export function BulkInviteTaskDialog({
                               <button
                                 className="customers-action-btn delete"
                                 onClick={() => void removeContactRow(item.id)}
-                                title="删除"
+                                title={t("common.delete")}
                                 type="button"
                               >
-                                删除
+                                {t("common.delete")}
                               </button>
                             </div>
                           </div>
@@ -1517,7 +1524,7 @@ export function BulkInviteTaskDialog({
 
                   <div className="bulk-progress-record-pager">
                     <span>
-                      当前第 {safeContactPage}/{contactTotalPages} 页，每页 {CONTACT_TABLE_PAGE_SIZE} 条；当前页 {formatCount(loadedContactCount)} 条。
+                      {t("bulkInviteDialog.contactPager", { page: safeContactPage, totalPages: contactTotalPages, pageSize: CONTACT_TABLE_PAGE_SIZE, count: formatCount(loadedContactCount) })}
                     </span>
                     <div>
                       <Button
@@ -1526,7 +1533,7 @@ export function BulkInviteTaskDialog({
                         disabled={safeContactPage <= 1}
                         onClick={() => setContactPage((page) => Math.max(1, page - 1))}
                       >
-                        上一页
+                        {t("taskDialog.previousPage")}
                       </Button>
                       <Button
                         size="small"
@@ -1534,31 +1541,31 @@ export function BulkInviteTaskDialog({
                         disabled={safeContactPage >= contactTotalPages}
                         onClick={() => setContactPage((page) => Math.min(contactTotalPages, page + 1))}
                       >
-                        下一页
+                        {t("taskDialog.nextPage")}
                       </Button>
                     </div>
                   </div>
 
                   <div className="contact-stats" style={{ marginTop: "12px" }}>
                     <span>
-                      总计：<strong>{formatCount(contactCount)}</strong>
+                      {t("bulkInviteDialog.total")}：<strong>{formatCount(contactCount)}</strong>
                     </span>
                     {draft.contact_list_truncated ? (
                       <span>
-                        当前为分页查看模式，仅加载当前页数据
+                        {t("bulkInviteDialog.pagedMode")}
                       </span>
                     ) : null}
                     <span>
-                      有效：<strong>{formatCount(uniqueCount)}</strong>
+                      {t("bulkInviteDialog.valid")}：<strong>{formatCount(uniqueCount)}</strong>
                     </span>
                     <span>
-                      重复：<strong>{formatCount(duplicateCount)}</strong>
+                      {t("bulkInviteDialog.duplicate")}：<strong>{formatCount(duplicateCount)}</strong>
                     </span>
                   </div>
 
                   <div className="gmt-block" style={{ marginTop: "16px" }}>
                     <div className="gmt-block-head">
-                      <h3 className="gmt-block-title">过滤选项</h3>
+                      <h3 className="gmt-block-title">{t("bulkInviteDialog.filters")}</h3>
                     </div>
                     <div style={{ display: "flex", gap: "20px", flexWrap: "wrap" }}>
                       <Checkbox
@@ -1566,7 +1573,7 @@ export function BulkInviteTaskDialog({
                         onChange={(_, data) =>
                           updateDraft({ exclude_in_group: data.checked as boolean })
                         }
-                            label="排除已在目标内的用户"
+                            label={t("bulkInviteDialog.excludeInTarget")}
                       />
                       <Checkbox
                         checked={draft.exclude_privacy_restricted}
@@ -1575,7 +1582,7 @@ export function BulkInviteTaskDialog({
                             exclude_privacy_restricted: data.checked as boolean,
                           })
                         }
-                        label="排除隐私受限的用户"
+                        label={t("bulkInviteDialog.excludePrivacyRestricted")}
                       />
                       <Checkbox
                         checked={draft.require_username}
@@ -1584,7 +1591,7 @@ export function BulkInviteTaskDialog({
                             require_username: data.checked as boolean,
                           })
                         }
-                        label="仅邀请有username的用户"
+                        label={t("bulkInviteDialog.requireUsername")}
                       />
                     </div>
                   </div>
@@ -1596,46 +1603,46 @@ export function BulkInviteTaskDialog({
                 <section className="bulk-progress-panel">
                   <div className="bulk-progress-card">
                     <div className="gmt-block-head">
-                      <h3 className="gmt-block-title">任务执行进度</h3>
+                      <h3 className="gmt-block-title">{t("bulkInviteDialog.progressTitle")}</h3>
                       <Button size="small" appearance="secondary" onClick={() => void loadProgress()} disabled={progressLoading}>
-                        {progressLoading ? "刷新中..." : "刷新"}
+                        {progressLoading ? t("bulkInviteDialog.refreshing") : t("bulkInviteDialog.refresh")}
                       </Button>
                     </div>
                     {progressError ? (
                       <div className="bulk-progress-error" role="alert">
-                        执行进度加载失败：{progressError}
+                        {t("bulkInviteDialog.progressLoadFailed", { message: progressError })}
                       </div>
                     ) : null}
                     <div className="bulk-progress-overview">
                       <div className="bulk-progress-bar-head">
-                        <span>总体进度</span>
+                        <span>{t("bulkInviteDialog.overallProgress")}</span>
                         <strong>{formatCount(progressDone)}/{formatCount(progressTotal)}</strong>
                       </div>
                       <div className="bulk-progress-track">
                         <div className="bulk-progress-fill" style={{ width: `${progressPercent}%` }} />
                       </div>
-                      <div className="bulk-progress-percent">{progressPercent.toFixed(2)}% 完成</div>
+                      <div className="bulk-progress-percent">{t("bulkInviteDialog.percentDone", { percent: progressPercent.toFixed(2) })}</div>
                     </div>
                   </div>
 
                   <div className="bulk-progress-card">
-                    <h3 className="gmt-block-title">实时统计</h3>
-                    {isStopping ? <div className="bulk-progress-error" role="status">正在停止任务，系统正在取消执行账号并移除群/频道管理员权限。</div> : null}
+                    <h3 className="gmt-block-title">{t("bulkInviteDialog.realtimeStats")}</h3>
+                    {isStopping ? <div className="bulk-progress-error" role="status">{t("bulkInviteDialog.stoppingMessage")}</div> : null}
                     <div className="bulk-progress-stats-grid">
-                      <div><span>成功邀请</span><strong>{formatCount(progress.success)} 人</strong></div>
-                      <div><span>实际成员/订阅者</span><strong>{actualMemberCount === null || actualMemberCount === undefined ? "--" : `${formatCount(actualMemberCount)} 人`}</strong></div>
-                      <div><span>等待中</span><strong>{formatCount(waitingCount)} 人</strong></div>
-                      <div><span>失败</span><strong>{formatCount(progress.failed)} 人</strong></div>
-                      <div><span>已跳过</span><strong>{formatCount(progress.skipped)} 人</strong></div>
-                      <div><span>准备中账号</span><strong>{formatCount(progress.preparing_accounts)} 个</strong></div>
-                      <div><span>邀请中账号</span><strong>{formatCount(progress.working_accounts)} 个</strong></div>
-                      <div><span>冷却中账号</span><strong>{formatCount(progress.cooling_accounts)} 个</strong></div>
-                      <div><span>遇限流账号</span><strong>{formatCount(progress.floodwait_accounts)} 个</strong></div>
-                      <div><span>异常账号</span><strong>{formatCount(progress.error_accounts)} 个</strong></div>
-                      <div><span>已运行时间</span><strong>{formatReadableDuration(runtimeSeconds)}</strong></div>
-                      <div><span>下次邀请时间</span><strong>{nextInviteText}</strong></div>
-                      <div><span>已完成账号</span><strong>{formatCount(progress.completed_accounts)} 个</strong></div>
-                      <div title={executionAccountsInGroupTitle}><span>执行账号在目标内</span><strong className={progress.execution_accounts_in_group_error ? "bulk-progress-stat-error" : undefined}>{executionAccountsInGroupText} 个</strong></div>
+                      <div><span>{t("bulkInviteDialog.successInvites")}</span><strong>{formatCount(progress.success)} {t("bulkInviteDialog.peopleUnit")}</strong></div>
+                      <div><span>{t("bulkInviteDialog.actualMembers")}</span><strong>{actualMemberCount === null || actualMemberCount === undefined ? "--" : `${formatCount(actualMemberCount)} ${t("bulkInviteDialog.peopleUnit")}`}</strong></div>
+                      <div><span>{t("bulkInviteDialog.waiting")}</span><strong>{formatCount(waitingCount)} {t("bulkInviteDialog.peopleUnit")}</strong></div>
+                      <div><span>{t("bulkInviteDialog.failed")}</span><strong>{formatCount(progress.failed)} {t("bulkInviteDialog.peopleUnit")}</strong></div>
+                      <div><span>{t("bulkInviteDialog.skipped")}</span><strong>{formatCount(progress.skipped)} {t("bulkInviteDialog.peopleUnit")}</strong></div>
+                      <div><span>{t("bulkInviteDialog.preparingAccounts")}</span><strong>{formatCount(progress.preparing_accounts)} {t("bulkInviteDialog.countUnit")}</strong></div>
+                      <div><span>{t("bulkInviteDialog.workingAccounts")}</span><strong>{formatCount(progress.working_accounts)} {t("bulkInviteDialog.countUnit")}</strong></div>
+                      <div><span>{t("bulkInviteDialog.coolingAccounts")}</span><strong>{formatCount(progress.cooling_accounts)} {t("bulkInviteDialog.countUnit")}</strong></div>
+                      <div><span>{t("bulkInviteDialog.floodwaitAccounts")}</span><strong>{formatCount(progress.floodwait_accounts)} {t("bulkInviteDialog.countUnit")}</strong></div>
+                      <div><span>{t("bulkInviteDialog.errorAccounts")}</span><strong>{formatCount(progress.error_accounts)} {t("bulkInviteDialog.countUnit")}</strong></div>
+                      <div><span>{t("bulkInviteDialog.runtime")}</span><strong>{formatReadableDuration(runtimeSeconds, t)}</strong></div>
+                      <div><span>{t("bulkInviteDialog.nextInviteTime")}</span><strong>{nextInviteText}</strong></div>
+                      <div><span>{t("bulkInviteDialog.completedAccounts")}</span><strong>{formatCount(progress.completed_accounts)} {t("bulkInviteDialog.countUnit")}</strong></div>
+                      <div title={executionAccountsInGroupTitle}><span>{t("bulkInviteDialog.accountsInTarget")}</span><strong className={progress.execution_accounts_in_group_error ? "bulk-progress-stat-error" : undefined}>{executionAccountsInGroupText} {t("bulkInviteDialog.countUnit")}</strong></div>
                     </div>
                   </div>
 
@@ -1646,7 +1653,7 @@ export function BulkInviteTaskDialog({
 
           <DialogActions className="bulk-invite-dialog-actions">
             <Button onClick={onClose} disabled={busy}>
-              取消
+              {t("taskDialog.cancel")}
             </Button>
             {editingTask?.id ? (
               <Button
@@ -1654,7 +1661,7 @@ export function BulkInviteTaskDialog({
                 onClick={() => void handleResetAccountStates()}
                 disabled={busy}
               >
-                {resettingAccountStates ? "重置中..." : "重置账号状态"}
+                {resettingAccountStates ? t("bulkInviteDialog.resetting") : t("bulkInviteDialog.resetAccountStates")}
               </Button>
             ) : null}
             <Button
@@ -1662,7 +1669,7 @@ export function BulkInviteTaskDialog({
               onClick={() => handleSave("draft")}
               disabled={busy}
             >
-              {saving && !starting ? "保存中..." : "保存"}
+              {saving && !starting ? t("taskDialog.saving") : t("taskDialog.save")}
             </Button>
             <Button
               appearance="primary"
@@ -1681,32 +1688,32 @@ export function BulkInviteTaskDialog({
                 onClick={() => setContactImportOpen(false)}
               />
               <section
-                aria-label="外部导入联系人"
+                aria-label={t("bulkInviteDialog.externalImportContacts")}
                 className="task-inline-panel task-inline-panel-wide bulk-contact-library-panel"
                 role="dialog"
               >
                 <div className="task-inline-panel-head">
-                  <h3>外部导入联系人</h3>
+                  <h3>{t("bulkInviteDialog.externalImportContacts")}</h3>
                 </div>
                 <div className="task-inline-panel-body">
                   <textarea
                     className="group-message-textarea group-message-import-textarea"
                     value={contactImportText}
                     onChange={(e) => setContactImportText(e.target.value)}
-                    placeholder="每行一个 username 或 user_id"
+                    placeholder={t("bulkInviteDialog.usernameOrIdPlaceholder")}
                   />
                 </div>
                 <div className="task-inline-panel-actions">
-                  <Button onClick={() => setContactImportOpen(false)}>取消</Button>
+                  <Button onClick={() => setContactImportOpen(false)}>{t("taskDialog.cancel")}</Button>
                   <Button appearance="secondary" onClick={() => setContactImportText("")}>
-                    清空
+                    {t("taskDialog.clear")}
                   </Button>
                   <Button
                     appearance="primary"
                     onClick={() => void importContactsFromText()}
                     disabled={!contactImportText.trim()}
                   >
-                    导入
+                    {t("taskDialog.import")}
                   </Button>
                 </div>
               </section>
@@ -1720,12 +1727,12 @@ export function BulkInviteTaskDialog({
                 onClick={() => setContactLibraryOpen(false)}
               />
               <section
-                aria-label="从联系人库选择"
+                aria-label={t("bulkInviteDialog.contactLibraryTitle")}
                 className="task-inline-panel task-inline-panel-wide"
                 role="dialog"
               >
                 <div className="task-inline-panel-head">
-                  <h3>从联系人库选择</h3>
+                  <h3>{t("bulkInviteDialog.contactLibraryTitle")}</h3>
                   <select
                     className="task-field-select task-resource-picker-filter"
                     value={librarySource}
@@ -1736,20 +1743,20 @@ export function BulkInviteTaskDialog({
                       void loadContactLibrary(librarySearch, nextSource, 1);
                     }}
                   >
-                    <option value="customers">客户</option>
-                    <option value="contacts">普通联系人</option>
+                    <option value="customers">{t("bulkInviteDialog.customersSource")}</option>
+                    <option value="contacts">{t("bulkInviteDialog.contactsSource")}</option>
                   </select>
                   <Input
                     className="task-resource-picker-search"
-                    placeholder="搜索用户名、昵称、ID或标签"
+                    placeholder={t("bulkInviteDialog.librarySearchPlaceholder")}
                     value={librarySearch}
                     onChange={(_, data) => setLibrarySearch(data.value)}
                   />
                   <Button size="small" onClick={() => { setLibraryPage(1); void loadContactLibrary(librarySearch, librarySource, 1); }}>
-                    搜索
+                    {t("bulkInviteDialog.search")}
                   </Button>
                   <Button size="small" appearance="secondary" onClick={() => { setLibrarySearch(""); setLibraryPage(1); void loadContactLibrary("", librarySource, 1); }}>
-                    重置
+                    {t("bulkInviteDialog.reset")}
                   </Button>
                 </div>
 
@@ -1758,23 +1765,23 @@ export function BulkInviteTaskDialog({
                     <div className="task-resource-picker-header">
                       <span>
                         <input
-                          aria-label="全选联系人库"
+                          aria-label={t("bulkInviteDialog.selectAllLibraryContacts")}
                           checked={allLibraryContactsSelected}
                           disabled={libraryContacts.length === 0}
                           onChange={(event) => toggleAllLibraryContacts(event.target.checked)}
                           type="checkbox"
                         />
                       </span>
-                      <span>用户名 / ID</span>
-                      <span>昵称</span>
-                      <span>标签</span>
-                      <span>入库时间</span>
+                      <span>{t("bulkInviteDialog.usernameOrId")}</span>
+                      <span>{t("bulkInviteDialog.nickname")}</span>
+                      <span>{t("bulkInviteDialog.tags")}</span>
+                      <span>{t("bulkInviteDialog.createdAt")}</span>
                     </div>
                     <div className="task-resource-picker-body bulk-contact-library-body">
                       {libraryLoading ? (
-                        <div className="group-message-data-table-empty">正在加载联系人库...</div>
+                        <div className="group-message-data-table-empty">{t("bulkInviteDialog.libraryLoading")}</div>
                       ) : libraryContacts.length === 0 ? (
-                        <div className="group-message-data-table-empty">联系人库暂无可选联系人。</div>
+                        <div className="group-message-data-table-empty">{t("bulkInviteDialog.libraryEmpty")}</div>
                       ) : (
                         libraryContacts.map((item) => {
                           const identity = item.username || item.telegram_user_id;
@@ -1782,7 +1789,7 @@ export function BulkInviteTaskDialog({
                             <label className="task-resource-picker-row" key={item.id}>
                               <span>
                                 <input
-                                  aria-label={`选择联系人 ${identity}`}
+                                  aria-label={t("bulkInviteDialog.selectContact", { name: identity })}
                                   checked={selectedLibraryKeys.has(libraryKey(item))}
                                   onChange={(event) => toggleLibrarySelection(item, event.target.checked)}
                                   type="checkbox"
@@ -1801,7 +1808,7 @@ export function BulkInviteTaskDialog({
                   {libraryTotal > CONTACT_LIBRARY_PAGE_SIZE && (
                     <div className="task-picker-pagination">
                       <span>
-                        {libraryTotal} 条 · 第 {libraryPage}/{libraryTotalPages} 页
+                        {t("taskDialog.pagination", { total: libraryTotal, page: libraryPage, totalPages: libraryTotalPages })}
                       </span>
                       <div className="task-picker-pagination-actions">
                         <button
@@ -1812,7 +1819,7 @@ export function BulkInviteTaskDialog({
                           }}
                           type="button"
                         >
-                          上一页
+                          {t("taskDialog.previousPage")}
                         </button>
                         <button
                           disabled={libraryPage >= libraryTotalPages || libraryLoading}
@@ -1822,7 +1829,7 @@ export function BulkInviteTaskDialog({
                           }}
                           type="button"
                         >
-                          下一页
+                          {t("taskDialog.nextPage")}
                         </button>
                       </div>
                     </div>
@@ -1830,22 +1837,24 @@ export function BulkInviteTaskDialog({
                 </div>
                 <div className="task-inline-panel-actions">
                   <span className="task-inline-panel-note">
-                    已选 {selectedLibraryKeys.size} 项
+                    {t("bulkInviteDialog.selectedItems", { count: selectedLibraryKeys.size })}
                   </span>
-                  <Button onClick={() => setContactLibraryOpen(false)}>取消</Button>
+                  <Button onClick={() => setContactLibraryOpen(false)}>{t("taskDialog.cancel")}</Button>
                   <Button
                     appearance="secondary"
-                    disabled={libraryLoading || libraryTotal === 0}
+                    disabled={libraryLoading || filteredImporting || libraryTotal === 0}
                     onClick={() => void importFilteredContactsFromLibrary()}
                   >
-                    导入筛选的所有联系人
+                    {filteredImporting
+                      ? t("bulkInviteDialog.savingDraftAndImporting")
+                      : t("bulkInviteDialog.importFiltered")}
                   </Button>
                   <Button
                     appearance="primary"
                     disabled={selectedLibraryKeys.size === 0}
                     onClick={() => void importFromLibrary()}
                   >
-                    导入选中联系人
+                    {t("bulkInviteDialog.importSelected")}
                   </Button>
                 </div>
               </section>

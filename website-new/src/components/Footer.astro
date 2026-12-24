@@ -1,0 +1,19 @@
+---
+import { localizedPath, type Lang } from "@i18n/index";
+import { site } from "@i18n/content";
+interface Props { lang: Lang; }
+const { lang } = Astro.props;
+const copy = site[lang];
+---
+<footer class="border-t border-border-subtle bg-surface-container-low">
+  <div class="mx-auto grid max-w-7xl gap-10 px-5 py-12 sm:grid-cols-2 lg:grid-cols-4">
+    <div>
+      <div class="mb-4 flex items-center gap-3"><img alt={lang === "zh" ? "星核引擎 Logo" : "StarCore Engine logo"} class="h-8 w-8" src="/assets/images/star-core-logo.svg" /><strong class="text-primary">STARCORE ENGINE</strong></div>
+      <p class="text-body-sm leading-relaxed text-text-muted">{lang === "zh" ? "致力于为全球出海团队提供更安全、高效的 Telegram 自动化增长工具。" : "Safer, more efficient Telegram automation for global growth teams."}</p>
+      <p class="mt-3 text-body-sm text-text-muted">© 2024-2026 Xinghe Studio.</p>
+    </div>
+    <div class="flex flex-col gap-3"><strong>{lang === "zh" ? "解决方案" : "Solutions"}</strong><a class="text-body-sm text-text-muted hover:text-primary" href={localizedPath(lang, "solutions/telegram-multi-account-management")}>{lang === "zh" ? "Telegram 多账号管理" : "Telegram multi-account management"}</a><a class="text-body-sm text-text-muted hover:text-primary" href={localizedPath(lang, "solutions/telegram-group-monitoring")}>{lang === "zh" ? "Telegram 群监控获客" : "Telegram group monitoring"}</a><a class="text-body-sm text-text-muted hover:text-primary" href={localizedPath(lang, "solutions/telegram-group-messaging")}>{lang === "zh" ? "Telegram 群组消息自动化" : "Telegram group messaging"}</a></div>
+    <div class="flex flex-col gap-3"><strong>{lang === "zh" ? "开源社区" : "Community"}</strong><a class="text-body-sm text-text-muted hover:text-primary" href="https://github.com/royan0596/TG_Fusion" target="_blank" rel="noopener noreferrer">GitHub</a><a class="text-body-sm text-text-muted hover:text-primary" href={localizedPath(lang, "scenarios")}>{copy.footer.roadmap}</a><a class="text-body-sm text-text-muted hover:text-primary" href="https://t.me/StarCoreTG" target="_blank" rel="noopener noreferrer">Telegram</a></div>
+    <div class="flex flex-col gap-3"><strong>{lang === "zh" ? "合规与支持" : "Legal & support"}</strong><a class="text-body-sm text-text-muted hover:text-primary" href={localizedPath(lang)}>{copy.footer.terms}</a><a class="text-body-sm text-text-muted hover:text-primary" href={localizedPath(lang)}>{copy.footer.privacy}</a><a class="text-body-sm text-text-muted hover:text-primary" href="https://t.me/StarCoreTG" target="_blank" rel="noopener noreferrer">@StarCoreTG</a></div>
+  </div>
+</footer>

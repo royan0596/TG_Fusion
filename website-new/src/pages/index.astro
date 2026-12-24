@@ -1,0 +1,22 @@
+---
+---
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>StarCore Engine</title>
+    <link rel="canonical" href="/zh" />
+    <meta http-equiv="refresh" content="0;url=/zh" />
+    <script is:inline>
+      (function () {
+        var saved = localStorage.getItem('starcore.language');
+        var language = saved || ((navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en');
+        window.location.replace('/' + language);
+      })();
+    </script>
+  </head>
+  <body>
+    <p><a href="/zh">中文</a> / <a href="/en">English</a></p>
+  </body>
+</html>

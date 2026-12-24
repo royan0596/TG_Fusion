@@ -1,0 +1,79 @@
+/* Color and layout are orthogonal. Themes also apply to sheets, the wizard and the phone viewport. */
+:root {
+  --bg: #f3f6f1; --surface: #fff; --line: #dce5dc;
+  --ink: #152921; --muted: #596d61;
+  --solid: #126849; --on-solid: #fff; --accent: #106343; --tint: #e1f1e6;
+  --hero: #0c3f30; --on-hero: #fcf8e6; --ridge: #87b79b; --sun: #fce6aa;
+  --alt: #945416; --tint-alt: #fff1d6;
+  --green: #18683b; --success-bg: #e0f4e7;
+  --warning: #88450a; --warning-bg: #fff0d7; --danger: #b42318;
+  --soft: color-mix(in srgb, var(--ink) 6%, var(--surface));
+  accent-color: var(--solid);
+}
+:root[data-tone=B] {
+  --bg: #f9f5ed; --surface: #fffefa; --line: #eae0d0;
+  --ink: #35271e; --muted: #766352;
+  --solid: #d34515; --accent: #ac360f; --tint: #ffe7ca;
+  --hero: #583022; --on-hero: #fff2de; --ridge: #ee9050; --sun: #ffdb98;
+  --alt: #736015; --tint-alt: #faf1cb;
+}
+:root[data-tone=C] {
+  --bg: #f7f4fa; --surface: #fff; --line: #e8dfed;
+  --ink: #302136; --muted: #73647a;
+  --solid: #8042a1; --accent: #783899; --tint: #f2e5fb;
+  --hero: #4c275b; --on-hero: #fff5ff; --ridge: #c297dc; --sun: #ffd5c9;
+  --alt: #a53e63; --tint-alt: #fbe5ed;
+}
+:root[data-tone=D] {
+  color-scheme: dark;
+  --bg: #131512; --surface: #1e211d; --line: #363b32;
+  --ink: #f3f6ed; --muted: #b1b6ab;
+  --solid: #c0ed5a; --on-solid: #172005; --accent: #c1ec65; --tint: #303f20;
+  --hero: #10160b; --on-hero: #e7f6c6; --ridge: #5b7132; --sun: #d7f782;
+  --alt: #ffbe76; --tint-alt: #453122;
+  --green: #c1ec65; --success-bg: #35481b;
+  --warning: #f7ba66; --warning-bg: #462f1f; --danger: #ff927d;
+}
+:root[data-tone=E] {
+  --bg: #f7f3eb; --surface: #fffdf8; --line: #dfd6c5;
+  --ink: #2e291f; --muted: #74644a;
+  --solid: #373026; --accent: #805924; --tint: #f3e5ca;
+  --hero: #413725; --on-hero: #fff4db; --ridge: #b69a70; --sun: #f6dc9a;
+  --alt: #754b2c; --tint-alt: #f4e3d7;
+  --green: #556a3d; --success-bg: #ecf0df;
+}
+:root[data-tone=F] {
+  --bg: #fbf5f5; --surface: #fff; --line: #ebdcdf;
+  --ink: #382128; --muted: #7b6167;
+  --solid: #ca2841; --accent: #b51f3a; --tint: #ffe1e5;
+  --hero: #851530; --on-hero: #fff7ee; --ridge: #ec8193; --sun: #ffd69f;
+  --alt: #a25113; --tint-alt: #ffeccd;
+}
+:root.miniature, :root.miniature * { scrollbar-width: none; }
+:root.miniature ::-webkit-scrollbar { width: 0; height: 0; }
+::selection { background: var(--solid); color: var(--on-solid); }
+button, input, summary, textarea, select { touch-action: manipulation; }
+input[type=search]::-webkit-search-cancel-button { filter: grayscale(1); }
+:root[data-tone=D] :is(.brand img, .mobile-logo) { border-radius: 26%; }
+:root[data-tone=D] .button.primary:hover { background: color-mix(in srgb, var(--solid) 84%, white); }
+.badge { vertical-align: middle; }
+@media (max-width: 1020px) {
+  .utilities { gap: 6px; }
+  .search-trigger { width: 44px; justify-content: center; background: transparent; border: 0; }
+  .search-trigger span { display: none; }
+}
+@media (max-width: 719px) {
+  .utilities { gap: 0; }
+  .mast h1 { font-size: clamp(17px, 5.25vw, 20px); line-height: 1.25; }
+  .mast { min-height: calc(68px + env(safe-area-inset-top)); }
+  .mast .badge { font-size: 11px; padding: 2px 5px; }
+  :lang(en) .mast .badge { display: none; }
+}
+@media (max-width: 369px) {
+  .mast { gap: 3px; }
+  .mast .badge { font-size: 10px; }
+  .mast .mobile-logo { margin-right: -1px; }
+}
+@media (max-width: 345px) {
+  .mast .badge { display: none; }
+}
