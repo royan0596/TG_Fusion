@@ -93,6 +93,9 @@ CONTINUOUS_KINDS = {"monitor", "group_engagement", "account_nurture"}
 # =============================================================================
 # PROXY & NODE STATUS AGGREGATION (REAL METRICS FROM PG + SING-BOX GATEWAY)
 # =============================================================================
+TG_SLOW_LATENCY_MS = 1000
+
+
 def _node_status(rt_status: str, proxy: ProxyServer) -> tuple[str, str]:
     if rt_status == "stopped":
         return "off", "核心已停"
@@ -100,7 +103,7 @@ def _node_status(rt_status: str, proxy: ProxyServer) -> tuple[str, str]:
         return "err", "不可用"
     if proxy.nodes_online < proxy.nodes_total:
         return "warn", f"部分离线 ({proxy.nodes_total - proxy.nodes_online})"
-    if proxy.latency_ms >= 140:
+    if proxy.latency_ms >= TG_SLOW_LATENCY_MS:
         return "warn", "延迟偏高"
     return "ok", "正常工作"
 
@@ -165,7 +168,23 @@ async def compute_proxy_summary(db: AsyncSession, tenant_id: str) -> dict[str, A
         nodes_online += no
         nodes_offline += off
         if no > 0:
-            if p.latency_ms >= 140:
+            if p.proxy_type == "订阅" and (p.subscription_nodes or []):
+                sub_ok_nodes = [
+                    n for n in (p.subscription_nodes or [])
+                    if isinstance(n, dict) and bool(n.get("ok", True))
+                ]
+                if sub_ok_nodes:
+                    sub_slow = min(
+                        no,
+                        sum(1 for n in sub_ok_nodes if int(n.get("latency_ms") or 0) >= TG_SLOW_LATENCY_MS),
+                    )
+                    nodes_slow += sub_slow
+                    nodes_healthy += no - sub_slow
+                elif p.latency_ms >= TG_SLOW_LATENCY_MS:
+                    nodes_slow += no
+                else:
+                    nodes_healthy += no
+            elif p.latency_ms >= TG_SLOW_LATENCY_MS:
                 nodes_slow += no
             else:
                 nodes_healthy += no
@@ -200,6 +219,7 @@ async def compute_proxy_summary(db: AsyncSession, tenant_id: str) -> dict[str, A
                         "assigned_port": 0,
                         "ok": raw_ok,
                         "latency_ms": 0 if is_off else int(raw_n.get("latency_ms") or 0),
+                        "handshake_ms": 0 if is_off else int(raw_n.get("handshake_ms") or 0),
                         "bound_accounts": node_bound_map.get((p.id, nk), 0),
                         "last_error": safe_err,
                     }
@@ -218,6 +238,11 @@ async def compute_proxy_summary(db: AsyncSession, tenant_id: str) -> dict[str, A
             if is_sys
             else (p.last_test_result or "")
         )
+        eff_handshake_ms = int(getattr(p, "handshake_ms", 0) or 0)
+        if eff_handshake_ms <= 0 and sub_nodes_fmt:
+            hs_vals = [int(n.get("handshake_ms") or 0) for n in sub_nodes_fmt if n.get("ok") and int(n.get("handshake_ms") or 0) > 0]
+            if hs_vals:
+                eff_handshake_ms = round(sum(hs_vals) / len(hs_vals))
         node_items.append(
             {
                 "id": p.id,
@@ -229,6 +254,7 @@ async def compute_proxy_summary(db: AsyncSession, tenant_id: str) -> dict[str, A
                 "nodes_total": nt,
                 "nodes_online": no,
                 "latency_ms": 0 if is_off else p.latency_ms,
+                "handshake_ms": 0 if is_off else eff_handshake_ms,
                 "status_cls": st_cls,
                 "status_label": st_label,
                 "last_test_result": display_test_res,
@@ -239,7 +265,7 @@ async def compute_proxy_summary(db: AsyncSession, tenant_id: str) -> dict[str, A
 
     avg_latency = round(lat_sum / lat_cnt) if lat_cnt else 0
     effective_state = rt.status
-    if effective_state == "running" and (nodes_offline > 0 or nodes_slow > 0):
+    if effective_state == "running" and nodes_total > 0 and (nodes_online == 0 or nodes_healthy == 0):
         effective_state = "degraded"
 
     return {
@@ -2194,10 +2220,11 @@ async def preview_asset_group_targets(
 
     accounts_with_assets = {r.account_id for r in jg_rows}
 
-    # 3. Index tenant TgResource metadata (tags, manual_policies, kind) by normalized link
+    # 3. Index tenant + platform TgResource metadata (tags, manual_policies, kind) by normalized link
     res_rows = (
         await db.execute(
             select(
+                TgResource.tenant_id,
                 TgResource.id,
                 TgResource.link,
                 TgResource.kind,
@@ -2205,11 +2232,13 @@ async def preview_asset_group_targets(
                 TgResource.tags,
                 TgResource.manual_policies,
                 TgResource.member_count,
-            ).where(TgResource.tenant_id == ctx.tenant_id)
+            ).where(or_(TgResource.tenant_id == ctx.tenant_id, TgResource.tenant_id.is_(None)))
         )
     ).all()
+    # Sort so tenant-owned metadata takes precedence over platform-owned rows on link collision
+    res_rows_ordered = sorted(res_rows, key=lambda r: (0 if r[0] == ctx.tenant_id else 1))
     res_by_key: dict[str, dict[str, Any]] = {}
-    for rid, rlink, rkind, rperm, rtags, rpols, rmem in res_rows:
+    for _rtid, rid, rlink, rkind, rperm, rtags, rpols, rmem in res_rows_ordered:
         nk = _norm_tg_group_key(rlink)
         if nk and nk not in res_by_key:
             pol_list = [p for p in (rpols or []) if isinstance(p, dict)]
@@ -2293,6 +2322,9 @@ async def preview_asset_group_targets(
     restricted_total = 0
 
     for entry in agg.values():
+        # Channels cannot accept group messages / engagements — always exclude from target selection pools
+        if (entry["kind"] or "group") == "channel":
+            continue
         pols = [p for p in entry["manual_policies"] if _is_policy_active(p)]
         excl_reasons: list[str] = []
         if len(entry["available_holder_ids"]) == 0:
@@ -4750,6 +4782,7 @@ async def test_single_proxy_endpoint(
         "proxy_id": rec.id,
         "name": rec.name,
         "latency_ms": int(rec.latency_ms or 0),
+        "handshake_ms": int(getattr(rec, "handshake_ms", 0) or 0),
         "nodes_online": int(rec.nodes_online or 0),
         "nodes_total": int(rec.nodes_total or 0),
         "message": str(res.get("message") or ""),
@@ -5035,12 +5068,47 @@ async def _ensure_tag_catalog_entries(db: AsyncSession, tenant_id: str, tag_name
             )
 
 
+async def _load_system_group_catalog_policy(db: AsyncSession, tenant_id: str) -> dict[str, Any]:
+    catalog_setting = await db.get(PlatformSetting, "system_group_catalog")
+    raw_cfg = dict(catalog_setting.value) if (catalog_setting and isinstance(catalog_setting.value, dict)) else {}
+    enabled = bool(raw_cfg.get("enabled", True)) if catalog_setting else False
+    allowed_plans = [str(p).strip().lower() for p in (raw_cfg.get("allowed_plans") or []) if str(p).strip()]
+    try:
+        free_limit = max(0, int(raw_cfg.get("free_limit") or 0))
+    except Exception:
+        free_limit = 0
+    plan_code = await get_tenant_plan_code(db, tenant_id)
+    available_for_plan = enabled and (not allowed_plans or plan_code in allowed_plans)
+    return {
+        "enabled": enabled,
+        "available_for_plan": available_for_plan,
+        "plan_code": plan_code,
+        "allowed_plans": allowed_plans,
+        "free_limit": free_limit,
+    }
+
+
+async def _get_tenant_group_or_403_if_system(db: AsyncSession, tenant_id: str, group_id: str) -> TgResource:
+    grp = await db.scalar(select(TgResource).where(TgResource.id == group_id, TgResource.tenant_id == tenant_id))
+    if grp is not None:
+        return grp
+    sys_id = await db.scalar(select(TgResource.id).where(TgResource.id == group_id, TgResource.tenant_id.is_(None)))
+    if sys_id is not None:
+        raise HTTPException(
+            status_code=403,
+            detail="系统群库由平台统一维护，不能直接修改或删除；请先复制到我的群库",
+        )
+    raise HTTPException(status_code=404, detail="群资源不存在")
+
+
 @router.get("/groups")
 async def list_groups(
     ctx: Annotated[AuthContext, Depends(get_current_ctx)],
     db: Annotated[AsyncSession, Depends(get_db)],
+    source: str = Query(default="all"),
     q: str | None = Query(default=None),
     kind: str | None = Query(default=None),
+    exclude_channels: bool = Query(default=False),
     permission: str | None = Query(default=None),
     tags: str | None = Query(default=None),
     untagged: bool = Query(default=False),
@@ -5051,28 +5119,114 @@ async def list_groups(
     limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
 ) -> dict:
-    # 1. Compute live tag counts, untagged count & policy stats across tenant
-    summary_rows = (
-        await db.execute(
-            select(TgResource.id, TgResource.tags, TgResource.manual_policies, TgResource.permission).where(
-                TgResource.tenant_id == ctx.tenant_id
-            )
-        )
-    ).all()
-    tenant_summary_rows = list(summary_rows)
-    catalog_setting = await db.get(PlatformSetting, "system_group_catalog")
-    system_catalog_enabled = bool((catalog_setting.value or {}).get("enabled", True)) if catalog_setting else False
-    system_summary_rows = (
-        await db.execute(
-            select(TgResource.id, TgResource.tags, TgResource.manual_policies, TgResource.permission).where(
-                TgResource.tenant_id.is_(None)
-            )
-        )
-    ).all() if system_catalog_enabled else []
-    summary_rows = [*tenant_summary_rows, *system_summary_rows]
-    system_ids = {rid for rid, _tags, _policies, _permission in system_summary_rows}
+    eff_source = (source or "all").strip().lower()
+    if eff_source not in {"all", "system", "tenant"}:
+        eff_source = "all"
 
-    all_total = len(summary_rows)
+    # 1. Load tenant summary rows + system group catalog policy & visible system rows
+    tenant_summary_rows = list(
+        (
+            await db.execute(
+                select(
+                    TgResource.id,
+                    TgResource.link,
+                    TgResource.kind,
+                    TgResource.tags,
+                    TgResource.manual_policies,
+                    TgResource.permission,
+                ).where(TgResource.tenant_id == ctx.tenant_id)
+            )
+        ).all()
+    )
+    tenant_link_keys = {
+        nk
+        for _rid, link, _kind, _tags, _policies, _permission in tenant_summary_rows
+        if (nk := normalize_tg_group_key(link))
+    }
+
+    catalog_policy = await _load_system_group_catalog_policy(db, ctx.tenant_id)
+    enabled = catalog_policy["enabled"]
+    available_for_plan = catalog_policy["available_for_plan"]
+    plan_code = catalog_policy["plan_code"]
+    allowed_plans = catalog_policy["allowed_plans"]
+    free_limit = catalog_policy["free_limit"]
+
+    total_in_catalog = 0
+    truncated_by_plan = False
+    system_visible_rows: list[Any] = []
+    if enabled:
+        system_all_rows = list(
+            (
+                await db.execute(
+                    select(
+                        TgResource.id,
+                        TgResource.link,
+                        TgResource.kind,
+                        TgResource.tags,
+                        TgResource.manual_policies,
+                        TgResource.permission,
+                    )
+                    .where(TgResource.tenant_id.is_(None))
+                    .order_by(TgResource.member_count.desc(), TgResource.created_at.desc())
+                )
+            ).all()
+        )
+        total_in_catalog = len(system_all_rows)
+        if available_for_plan:
+            if free_limit > 0 and plan_code == "free" and len(system_all_rows) > free_limit:
+                system_visible_rows = system_all_rows[:free_limit]
+                truncated_by_plan = True
+            else:
+                system_visible_rows = system_all_rows
+
+    system_ids = {rid for rid, _link, _kind, _tags, _policies, _permission in system_visible_rows}
+    deduped_system_rows = [
+        row
+        for row in system_visible_rows
+        if not ((nk := normalize_tg_group_key(row[1])) and nk in tenant_link_keys)
+    ]
+
+    # Global deduped counts across visible groups vs seed channels (independent of current kind/exclude_channels slice)
+    global_visible_rows = [*tenant_summary_rows, *deduped_system_rows]
+    groups_count = sum(1 for r in global_visible_rows if (r[2] or "group") != "channel")
+    channels_count = sum(1 for r in global_visible_rows if (r[2] or "group") == "channel")
+
+    def _match_kind(r_kind: str | None) -> bool:
+        rk = (r_kind or "group").strip().lower()
+        if exclude_channels or kind == "groups_only":
+            return rk != "channel"
+        if kind and kind in {"group", "channel", "other"}:
+            return rk == kind
+        return True
+
+    t_rows_k = [r for r in tenant_summary_rows if _match_kind(r[2])]
+    s_rows_k = [r for r in system_visible_rows if _match_kind(r[2])]
+    ds_rows_k = [r for r in deduped_system_rows if _match_kind(r[2])]
+
+    tenant_total = len(t_rows_k)
+    system_total = len(s_rows_k)
+    all_total = tenant_total + len(ds_rows_k)
+
+    if eff_source == "tenant":
+        active_summary_rows = t_rows_k
+    elif eff_source == "system":
+        active_summary_rows = s_rows_k
+    else:
+        active_summary_rows = [*t_rows_k, *ds_rows_k]
+
+    active_allowed_ids = [r[0] for r in active_summary_rows]
+
+    system_catalog_meta: dict[str, Any] = {
+        "enabled": enabled,
+        "available_for_plan": available_for_plan,
+        "plan_code": plan_code,
+        "allowed_plans": allowed_plans,
+        "free_limit": free_limit,
+        "truncated_by_plan": truncated_by_plan,
+        "total_in_catalog": total_in_catalog,
+    }
+
+    # 2. Compute live tag counts, untagged count & policy stats across active source + kind view
     tag_counter: dict[str, int] = {}
     untagged_count = 0
     with_policies_count = 0
@@ -5082,7 +5236,7 @@ async def list_groups(
     need_id_filter = bool(selected_tags or untagged or eff_policy_mode in {"has_policies", "no_policies", "exclude_readonly"})
     matched_ids: list[str] = []
 
-    for rid, r_tags, r_policies, r_perm in summary_rows:
+    for rid, _link, _kind, r_tags, r_policies, r_perm in active_summary_rows:
         t_list = [str(x).strip() for x in (r_tags or []) if str(x).strip()]
         p_list = [p for p in (r_policies or []) if isinstance(p, dict)]
         active_pols = [p for p in p_list if _is_policy_active(p)]
@@ -5118,18 +5272,28 @@ async def list_groups(
                     continue
             matched_ids.append(rid)
 
+    if eff_source == "tenant":
+        tag_clause = TgResourceTag.tenant_id == ctx.tenant_id
+    elif eff_source == "system":
+        tag_clause = TgResourceTag.tenant_id.is_(None)
+    else:
+        tag_clause = or_(TgResourceTag.tenant_id == ctx.tenant_id, TgResourceTag.tenant_id.is_(None))
+
     catalog = (
         await db.scalars(
             select(TgResourceTag)
-            .where(or_(TgResourceTag.tenant_id == ctx.tenant_id, TgResourceTag.tenant_id.is_(None)))
+            .where(tag_clause)
             .order_by(TgResourceTag.is_system.desc(), TgResourceTag.sort_order.asc(), TgResourceTag.name.asc())
         )
     ).all()
-    catalog_by_name = {c.name: c for c in catalog}
+    # Deduplicate catalog by name, preferring tenant tag metadata when names collide
+    catalog_ordered = sorted(catalog, key=lambda c: (0 if c.tenant_id == ctx.tenant_id else 1))
 
     tag_counts: list[dict[str, Any]] = []
     seen_names: set[str] = set()
-    for c in catalog:
+    for c in catalog_ordered:
+        if c.name in seen_names:
+            continue
         seen_names.add(c.name)
         tag_counts.append(
             {
@@ -5157,24 +5321,28 @@ async def list_groups(
                 }
             )
 
-    if need_id_filter and not matched_ids:
+    if (not active_allowed_ids) or (need_id_filter and not matched_ids):
         if links_only:
             return {"total": 0, "links": []}
         return {
             "total": 0,
             "all_total": all_total,
+            "groups_count": groups_count,
+            "channels_count": channels_count,
+            "system_total": system_total,
+            "tenant_total": tenant_total,
             "untagged_count": untagged_count,
             "with_policies_count": with_policies_count,
             "tag_counts": tag_counts,
+            "system_catalog": system_catalog_meta,
             "items": [],
         }
 
-    base = select(TgResource).where(
-        or_(TgResource.tenant_id == ctx.tenant_id, TgResource.id.in_(system_ids) if system_ids else False)
-    )
-    if need_id_filter:
-        base = base.where(TgResource.id.in_(matched_ids))
-    if kind and kind not in {"all", ""}:
+    target_ids = matched_ids if need_id_filter else active_allowed_ids
+    base = select(TgResource).where(TgResource.id.in_(target_ids))
+    if exclude_channels or kind == "groups_only":
+        base = base.where(TgResource.kind != "channel")
+    elif kind and kind not in {"all", ""}:
         base = base.where(TgResource.kind == kind)
     if permission and permission not in {"all", ""}:
         base = base.where(TgResource.permission == permission)
@@ -5204,15 +5372,33 @@ async def list_groups(
             base.order_by(TgResource.member_count.desc(), TgResource.created_at.desc()).offset(offset).limit(limit)
         )
     ).all()
+
+    def _is_in_my_lib(g: TgResource) -> bool:
+        if g.id not in system_ids:
+            return True
+        nk = normalize_tg_group_key(g.link)
+        return bool(nk and nk in tenant_link_keys)
+
     return {
         "total": total,
         "all_total": all_total,
-        "system_total": len(system_summary_rows),
-        "tenant_total": len(tenant_summary_rows),
+        "groups_count": groups_count,
+        "channels_count": channels_count,
+        "system_total": system_total,
+        "tenant_total": tenant_total,
         "untagged_count": untagged_count,
         "with_policies_count": with_policies_count,
         "tag_counts": tag_counts,
-        "items": [{**_fmt_group(g), "source": "system" if g.id in system_ids else "tenant", "is_system": g.id in system_ids} for g in rows],
+        "system_catalog": system_catalog_meta,
+        "items": [
+            {
+                **_fmt_group(g),
+                "source": "system" if g.id in system_ids else "tenant",
+                "is_system": g.id in system_ids,
+                "in_my_library": _is_in_my_lib(g),
+            }
+            for g in rows
+        ],
     }
 
 
@@ -5283,7 +5469,96 @@ async def create_group(
     )
     db.add(rec)
     await db.commit()
-    return {**_fmt_group(rec), "source": "tenant", "is_system": False}
+    return {**_fmt_group(rec), "source": "tenant", "is_system": False, "in_my_library": True}
+
+
+class GroupCopyFromSystemRequest(BaseModel):
+    group_ids: list[str] = Field(min_length=1, max_length=500)
+
+
+@router.post("/groups/copy-from-system")
+async def copy_groups_from_system(
+    body: GroupCopyFromSystemRequest,
+    ctx: Annotated[AuthContext, Depends(require_operator)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict:
+    import copy as _copy
+
+    catalog_policy = await _load_system_group_catalog_policy(db, ctx.tenant_id)
+    if not catalog_policy["available_for_plan"]:
+        raise HTTPException(status_code=403, detail="系统群库暂未对当前套餐开放")
+
+    plan_code = catalog_policy["plan_code"]
+    free_limit = catalog_policy["free_limit"]
+
+    allowed_sys_ids: set[str] | None = None
+    if free_limit > 0 and plan_code == "free":
+        vis_ids = (
+            await db.scalars(
+                select(TgResource.id)
+                .where(TgResource.tenant_id.is_(None))
+                .order_by(TgResource.member_count.desc(), TgResource.created_at.desc())
+                .limit(free_limit)
+            )
+        ).all()
+        allowed_sys_ids = set(vis_ids)
+
+    sys_rows = (
+        await db.scalars(
+            select(TgResource).where(
+                TgResource.tenant_id.is_(None),
+                TgResource.id.in_(body.group_ids),
+            )
+        )
+    ).all()
+    if allowed_sys_ids is not None:
+        sys_rows = [r for r in sys_rows if r.id in allowed_sys_ids]
+
+    existing_links = (
+        await db.scalars(select(TgResource.link).where(TgResource.tenant_id == ctx.tenant_id))
+    ).all()
+    existing_keys = {nk for l in existing_links if (nk := normalize_tg_group_key(l))}
+
+    created_items: list[dict[str, Any]] = []
+    copied_tags: list[str] = []
+    skipped = 0
+
+    for sg in sys_rows:
+        nk = normalize_tg_group_key(sg.link)
+        if nk and nk in existing_keys:
+            skipped += 1
+            continue
+        if nk:
+            existing_keys.add(nk)
+        tags_copy = _clean_tag_list(list(sg.tags or []))
+        copied_tags.extend(tags_copy)
+        new_rec = TgResource(
+            tenant_id=ctx.tenant_id,
+            title=sg.title,
+            link=sg.link,
+            kind=sg.kind or "group",
+            language=sg.language or "",
+            member_count=int(sg.member_count or 0),
+            permission=sg.permission or "待核验",
+            list_type="系统群库复制",
+            note=sg.note or "",
+            tags=tags_copy,
+            manual_policies=_copy.deepcopy(sg.manual_policies or []),
+            ai_profile=_copy.deepcopy(sg.ai_profile if isinstance(sg.ai_profile, dict) else {}),
+        )
+        db.add(new_rec)
+        await db.flush()
+        created_items.append({**_fmt_group(new_rec), "source": "tenant", "is_system": False, "in_my_library": True})
+
+    if copied_tags:
+        await _ensure_tag_catalog_entries(db, ctx.tenant_id, copied_tags)
+    await db.commit()
+    return {
+        "ok": True,
+        "copied": len(created_items),
+        "skipped": skipped,
+        "items": created_items,
+    }
 
 
 @router.post("/groups/deduplicate")
@@ -5302,11 +5577,7 @@ async def update_group(
     ctx: Annotated[AuthContext, Depends(require_operator)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
-    grp = await db.scalar(select(TgResource).where(TgResource.id == group_id, TgResource.tenant_id == ctx.tenant_id))
-    if grp is None:
-        raise HTTPException(status_code=404, detail="群资源不存在")
-    if grp.tenant_id is None:
-        raise HTTPException(status_code=403, detail="系统群库由平台统一维护，不能直接修改；可复制到我的群库后再编辑")
+    grp = await _get_tenant_group_or_403_if_system(db, ctx.tenant_id, group_id)
     if body.title is not None:
         grp.title = body.title.strip()[:190] or grp.title
     if body.link is not None and body.link.strip():
@@ -5326,7 +5597,7 @@ async def update_group(
         await _ensure_tag_catalog_entries(db, ctx.tenant_id, clean_tags)
         grp.tags = clean_tags
     await db.commit()
-    return _fmt_group(grp)
+    return {**_fmt_group(grp), "source": "tenant", "is_system": False, "in_my_library": True}
 
 
 @router.delete("/groups/{group_id}")
@@ -5335,11 +5606,7 @@ async def delete_group(
     ctx: Annotated[AuthContext, Depends(require_operator)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
-    grp = await db.scalar(select(TgResource).where(TgResource.id == group_id, TgResource.tenant_id == ctx.tenant_id))
-    if grp is None:
-        raise HTTPException(status_code=404, detail="群资源不存在")
-    if grp.tenant_id is None:
-        raise HTTPException(status_code=403, detail="系统群库由平台统一维护，租户不能删除")
+    grp = await _get_tenant_group_or_403_if_system(db, ctx.tenant_id, group_id)
     await db.delete(grp)
     await db.commit()
     return {"ok": True}
@@ -5351,9 +5618,7 @@ async def refresh_group(
     ctx: Annotated[AuthContext, Depends(require_operator)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
-    grp = await db.scalar(select(TgResource).where(TgResource.id == group_id, TgResource.tenant_id == ctx.tenant_id))
-    if grp is None:
-        raise HTTPException(status_code=404, detail="群资源不存在")
+    grp = await _get_tenant_group_or_403_if_system(db, ctx.tenant_id, group_id)
     try:
         return await telegram_pool.refresh_group_real(db, ctx.tenant_id, grp)
     except Exception as exc:
@@ -5382,12 +5647,10 @@ async def replace_group_policies(
     ctx: Annotated[AuthContext, Depends(require_operator)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
-    grp = await db.scalar(select(TgResource).where(TgResource.id == group_id, TgResource.tenant_id == ctx.tenant_id))
-    if grp is None:
-        raise HTTPException(status_code=404, detail="群资源不存在")
+    grp = await _get_tenant_group_or_403_if_system(db, ctx.tenant_id, group_id)
     grp.manual_policies = [_normalize_policy_item(p) for p in body.policies if isinstance(p, dict)]
     await db.commit()
-    return _fmt_group(grp)
+    return {**_fmt_group(grp), "source": "tenant", "is_system": False, "in_my_library": True}
 
 
 @router.post("/groups/{group_id}/policies")
@@ -5397,9 +5660,7 @@ async def upsert_group_policy(
     ctx: Annotated[AuthContext, Depends(require_operator)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
-    grp = await db.scalar(select(TgResource).where(TgResource.id == group_id, TgResource.tenant_id == ctx.tenant_id))
-    if grp is None:
-        raise HTTPException(status_code=404, detail="群资源不存在")
+    grp = await _get_tenant_group_or_403_if_system(db, ctx.tenant_id, group_id)
     item = _normalize_policy_item(body.model_dump())
     existing = [dict(p) for p in (grp.manual_policies or []) if isinstance(p, dict)]
     replaced = False
@@ -5412,7 +5673,7 @@ async def upsert_group_policy(
         existing.append(item)
     grp.manual_policies = existing
     await db.commit()
-    return _fmt_group(grp)
+    return {**_fmt_group(grp), "source": "tenant", "is_system": False, "in_my_library": True}
 
 
 @router.delete("/groups/{group_id}/policies/{policy_id}")
@@ -5422,13 +5683,11 @@ async def delete_group_policy(
     ctx: Annotated[AuthContext, Depends(require_operator)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
-    grp = await db.scalar(select(TgResource).where(TgResource.id == group_id, TgResource.tenant_id == ctx.tenant_id))
-    if grp is None:
-        raise HTTPException(status_code=404, detail="群资源不存在")
+    grp = await _get_tenant_group_or_403_if_system(db, ctx.tenant_id, group_id)
     existing = [p for p in (grp.manual_policies or []) if isinstance(p, dict) and str(p.get("id") or "") != policy_id]
     grp.manual_policies = existing
     await db.commit()
-    return _fmt_group(grp)
+    return {**_fmt_group(grp), "source": "tenant", "is_system": False, "in_my_library": True}
 
 
 # --- Group Tag Catalog CRUD ---
@@ -5806,9 +6065,14 @@ async def bulk_collect_channel_links(
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
     await _ensure_tag_catalog_entries(db, ctx.tenant_id, ["From Channels"], is_system=True)
+    catalog_policy = await _load_system_group_catalog_policy(db, ctx.tenant_id)
+    if catalog_policy["available_for_plan"]:
+        where_clause = or_(TgResource.tenant_id == ctx.tenant_id, TgResource.tenant_id.is_(None))
+    else:
+        where_clause = TgResource.tenant_id == ctx.tenant_id
     rows = (
         await db.scalars(
-            select(TgResource).where(TgResource.tenant_id == ctx.tenant_id, TgResource.id.in_(body.group_ids))
+            select(TgResource).where(where_clause, TgResource.id.in_(body.group_ids))
         )
     ).all()
     ok_count = 0

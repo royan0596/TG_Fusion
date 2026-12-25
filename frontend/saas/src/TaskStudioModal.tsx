@@ -196,10 +196,12 @@ export const TaskStudioModal: React.FC<TaskStudioModalProps> = ({
   const [libGroups, setLibGroups] = useState<GroupResourceItem[]>([]);
   const [libGroupsTotal, setLibGroupsTotal] = useState(0);
   const [libGroupsAllTotal, setLibGroupsAllTotal] = useState(0);
+  const [libSystemTotal, setLibSystemTotal] = useState(0);
+  const [libTenantTotal, setLibTenantTotal] = useState(0);
+  const [libGroupSource, setLibGroupSource] = useState<"all" | "system" | "tenant">("all");
   const [libGroupsUntaggedCount, setLibGroupsUntaggedCount] = useState(0);
   const [libGroupTagCounts, setLibGroupTagCounts] = useState<Array<{ id: string; name: string; color: string; count: number }>>([]);
   const [libGroupSearch, setLibGroupSearch] = useState("");
-  const [libGroupKind, setLibGroupKind] = useState<"all" | "group" | "channel">("all");
   const [libGroupPerm, setLibGroupPerm] = useState<string>("all");
   const [libGroupPolicyMode, setLibGroupPolicyMode] = useState<"all" | "exclude_readonly" | "no_policies" | "has_policies">("all");
   const [libGroupMinMembers, setLibGroupMinMembers] = useState("");
@@ -575,8 +577,9 @@ export const TaskStudioModal: React.FC<TaskStudioModalProps> = ({
   const buildLibGroupQuery = useCallback(
     (extra?: Record<string, string>) => {
       const qs = new URLSearchParams();
+      if (libGroupSource !== "all") qs.set("source", libGroupSource);
       if (libGroupSearch.trim()) qs.set("q", libGroupSearch.trim());
-      if (libGroupKind !== "all") qs.set("kind", libGroupKind);
+      qs.set("exclude_channels", "true");
       if (libGroupPerm !== "all") qs.set("permission", libGroupPerm);
       if (libGroupPolicyMode !== "all") qs.set("policy_mode", libGroupPolicyMode);
       if (libGroupTags.length) qs.set("tags", libGroupTags.join(","));
@@ -588,7 +591,7 @@ export const TaskStudioModal: React.FC<TaskStudioModalProps> = ({
       }
       return qs;
     },
-    [libGroupSearch, libGroupKind, libGroupPerm, libGroupPolicyMode, libGroupTags, libGroupUntagged, libGroupMinMembers],
+    [libGroupSource, libGroupSearch, libGroupPerm, libGroupPolicyMode, libGroupTags, libGroupUntagged, libGroupMinMembers],
   );
 
   // Fetch TG resource library when user is in the inline "library" view (paginated, 30/page)
@@ -607,6 +610,8 @@ export const TaskStudioModal: React.FC<TaskStudioModalProps> = ({
       void apiRequest<{
         total: number;
         all_total: number;
+        system_total?: number;
+        tenant_total?: number;
         untagged_count: number;
         tag_counts: Array<{ id: string; name: string; color: string; count: number }>;
         items: GroupResourceItem[];
@@ -616,6 +621,8 @@ export const TaskStudioModal: React.FC<TaskStudioModalProps> = ({
           setLibGroups(r.items || []);
           setLibGroupsTotal(Number(r.total || 0));
           setLibGroupsAllTotal(Number(r.all_total || r.total || 0));
+          setLibSystemTotal(Number(r.system_total || 0));
+          setLibTenantTotal(Number(r.tenant_total || 0));
           setLibGroupsUntaggedCount(Number(r.untagged_count || 0));
           if (Array.isArray(r.tag_counts)) setLibGroupTagCounts(r.tag_counts);
         })
@@ -629,7 +636,7 @@ export const TaskStudioModal: React.FC<TaskStudioModalProps> = ({
       window.clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [libGroupActive, libGroupSearch, libGroupKind, libGroupPerm, libGroupPolicyMode, libGroupTagsKey, libGroupUntagged, libGroupMinMembers, libGroupPage]);
+  }, [libGroupActive, libGroupSource, libGroupSearch, libGroupPerm, libGroupPolicyMode, libGroupTagsKey, libGroupUntagged, libGroupMinMembers, libGroupPage]);
 
   // Fetch CRM library inline when bulk_invite Contacts -> CRM sub-view is active
   const libContactActive = kind === "bulk_invite" && tab === "contacts" && contactSubView === "crm";
@@ -2270,7 +2277,6 @@ export const TaskStudioModal: React.FC<TaskStudioModalProps> = ({
     const libTotalPages = Math.max(1, Math.ceil(libGroupsTotal / 30));
     const hasLibFilter = Boolean(
       libGroupSearch.trim() ||
-        libGroupKind !== "all" ||
         libGroupPerm !== "all" ||
         libGroupPolicyMode !== "all" ||
         libGroupTags.length ||
@@ -2559,8 +2565,32 @@ export const TaskStudioModal: React.FC<TaskStudioModalProps> = ({
         {/* VIEW 2: Inline Full-Width Cloud Group Library Filter (No nested modal, no dark overlay!) */}
         {targetSubView === "library" && (
           <div style={{ display: "grid", gap: 9 }}>
+            {/* Source Filter Segmented Bar */}
+            <div style={{ display: "flex", gap: 5, flexWrap: "wrap", alignItems: "center" }}>
+              {(
+                [
+                  ["all", `全部群库 (${libGroupsAllTotal.toLocaleString()})`],
+                  ["system", `系统群库 (${libSystemTotal.toLocaleString()})`],
+                  ["tenant", `我的群库 (${libTenantTotal.toLocaleString()})`],
+                ] as const
+              ).map(([srcId, label]) => (
+                <button
+                  key={srcId}
+                  type="button"
+                  className={`btn btn-sm ${libGroupSource === srcId ? "btn-primary" : ""}`}
+                  style={{ height: 25, padding: "0 10px", fontSize: 11.5 }}
+                  onClick={() => {
+                    setLibGroupSource(srcId);
+                    setLibGroupPage(0);
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
             {/* Filter Controls */}
-            <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr 1fr" : "2fr 0.95fr 1.05fr 1.35fr 0.85fr", gap: 6 }}>
+            <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr 1fr" : "2fr 1.05fr 1.35fr 0.9fr", gap: 6 }}>
               <input
                 className="input input-sm"
                 style={{ gridColumn: isMobile ? "1 / -1" : undefined }}
@@ -2569,20 +2599,8 @@ export const TaskStudioModal: React.FC<TaskStudioModalProps> = ({
                   setLibGroupSearch(e.target.value);
                   setLibGroupPage(0);
                 }}
-                placeholder={`搜索云端群库（共 ${libGroupsAllTotal.toLocaleString()} 群）...`}
+                placeholder={`搜索可用群组（已自动过滤频道，共 ${libGroupsAllTotal.toLocaleString()} 群）...`}
               />
-              <select
-                className="select select-sm"
-                value={libGroupKind}
-                onChange={(e) => {
-                  setLibGroupKind(e.target.value as "all" | "group" | "channel");
-                  setLibGroupPage(0);
-                }}
-              >
-                <option value="all">全部类型</option>
-                <option value="group">仅群组</option>
-                <option value="channel">仅频道</option>
-              </select>
               <select
                 className="select select-sm"
                 value={libGroupPerm}
@@ -2640,8 +2658,8 @@ export const TaskStudioModal: React.FC<TaskStudioModalProps> = ({
                     className="btn btn-sm btn-ghost"
                     style={{ height: 22, padding: "0 7px", fontSize: 11 }}
                     onClick={() => {
+                      setLibGroupSource("all");
                       setLibGroupSearch("");
-                      setLibGroupKind("all");
                       setLibGroupPerm("all");
                       setLibGroupPolicyMode("all");
                       setLibGroupMinMembers("");
@@ -2783,6 +2801,9 @@ export const TaskStudioModal: React.FC<TaskStudioModalProps> = ({
                         />
                         <div style={{ minWidth: 0, flex: 1 }}>
                           <div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
+                            {(Boolean(g.is_system) || g.source === "system") && (
+                              <span className="pill brand" style={{ height: 18, fontSize: 10 }}>系统</span>
+                            )}
                             <strong style={{ fontSize: 12.5 }}>{g.title}</strong>
                             <span className="pill" style={{ height: 18, fontSize: 10 }}>{g.kind === "channel" ? "频道" : "群组"}</span>
                             {g.member_count > 0 && (

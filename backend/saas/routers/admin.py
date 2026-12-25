@@ -6349,10 +6349,16 @@ def _fmt_admin_proxy(
                     "port": int(raw_n.get("port") or 0),
                     "ok": bool(raw_n.get("ok", True)),
                     "latency_ms": int(raw_n.get("latency_ms") or 0),
+                    "handshake_ms": int(raw_n.get("handshake_ms") or 0),
                     "bound_accounts": node_bound_map.get((p.id, nk), 0),
                     "last_error": str(raw_n.get("last_error") or ""),
                 }
             )
+    eff_handshake_ms = int(getattr(p, "handshake_ms", 0) or 0)
+    if eff_handshake_ms <= 0 and sub_nodes:
+        hs_vals = [int(n.get("handshake_ms") or 0) for n in sub_nodes if n.get("ok") and int(n.get("handshake_ms") or 0) > 0]
+        if hs_vals:
+            eff_handshake_ms = round(sum(hs_vals) / len(hs_vals))
     return {
         "id": p.id,
         "tenant_id": p.tenant_id,
@@ -6370,6 +6376,7 @@ def _fmt_admin_proxy(
         "nodes_total": max(1, int(p.nodes_total or 1)),
         "nodes_online": int(p.nodes_online or 0),
         "latency_ms": int(p.latency_ms or 0),
+        "handshake_ms": eff_handshake_ms,
         "last_test_result": p.last_test_result or "",
         "bound_accounts": bound_total,
         "sub_nodes": sub_nodes,
@@ -6656,6 +6663,7 @@ async def admin_test_system_proxy(
         "ok": bool(res.get("ok")),
         "proxy_id": rec.id,
         "latency_ms": int(rec.latency_ms or 0),
+        "handshake_ms": int(getattr(rec, "handshake_ms", 0) or 0),
         "nodes_online": int(rec.nodes_online or 0),
         "nodes_total": int(rec.nodes_total or 0),
         "message": str(res.get("message") or ""),
@@ -10013,7 +10021,161 @@ async def admin_update_system_ai_config(
 
 # PART E: PLATFORM SYSTEM GROUP CATALOG
 # =============================================================================
-class AdminSystemGroupRequest(BaseModel):
+_SYS_GROUP_VALID_POLICY_KEYS: set[str] = {
+    "content.photo",
+    "content.media",
+    "content.video",
+    "content.document",
+    "content.voice",
+    "content.audio",
+    "content.sticker",
+    "content.gif",
+    "content.poll",
+    "content.inline",
+    "content.text",
+    "content.forward",
+    "content.external_link",
+    "content.link_preview",
+    "content.advertisement",
+    "content.text_length",
+    "frequency.rate",
+    "account.new_member",
+    "group.read_only",
+    "group.paid",
+    "other",
+}
+_SYS_GROUP_VALID_POLICY_ACTIONS: set[str] = {"warn", "exclude", "cooldown", "fallback"}
+
+
+def _sys_clean_tags(tags: list[str] | None) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for raw in tags or []:
+        t = str(raw or "").strip()[:80]
+        if not t or t in seen:
+            continue
+        seen.add(t)
+        out.append(t)
+    return out[:50]
+
+
+def _sys_is_policy_active(p: dict[str, Any]) -> bool:
+    if not isinstance(p, dict):
+        return False
+    if p.get("enabled") is False:
+        return False
+    exp = str(p.get("expires_at") or "").strip()
+    if exp:
+        try:
+            dt = datetime.fromisoformat(exp.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            if dt < utcnow():
+                return False
+        except Exception:
+            pass
+    return True
+
+
+def _sys_normalize_policy(raw: dict[str, Any]) -> dict[str, Any]:
+    import uuid as _uuid
+
+    rk = str(raw.get("rule_key") or "other").strip()
+    if rk not in _SYS_GROUP_VALID_POLICY_KEYS:
+        rk = "other"
+    act = str(raw.get("action") or "warn").strip()
+    if act not in _SYS_GROUP_VALID_POLICY_ACTIONS:
+        act = "warn"
+    params = raw.get("params") if isinstance(raw.get("params"), dict) else {}
+    clean_params: dict[str, Any] = {}
+    for k in ("max_chars", "max_per_hour", "min_join_hours"):
+        if k in params and params[k] is not None and str(params[k]).strip() != "":
+            try:
+                clean_params[k] = max(1, int(params[k]))
+            except Exception:
+                pass
+    exp = str(raw.get("expires_at") or "").strip() or None
+    origin = str(raw.get("origin") or "manual").strip() or "manual"
+    return {
+        "id": str(raw.get("id") or _uuid.uuid4()),
+        "rule_key": rk,
+        "action": act,
+        "params": clean_params,
+        "note": str(raw.get("note") or "").strip()[:400],
+        "expires_at": exp,
+        "origin": origin[:24],
+        "enabled": raw.get("enabled") is not False,
+        "created_at": str(raw.get("created_at") or utcnow().isoformat()),
+    }
+
+
+def _fmt_sys_group(g: TgResource) -> dict[str, Any]:
+    policies = [p for p in (g.manual_policies or []) if isinstance(p, dict)]
+    active_count = sum(1 for p in policies if _sys_is_policy_active(p))
+    return {
+        "id": g.id,
+        "title": g.title,
+        "link": g.link,
+        "kind": g.kind or "group",
+        "language": g.language or "",
+        "member_count": int(g.member_count or 0),
+        "permission": g.permission or "待核验",
+        "list_type": g.list_type or "系统群库",
+        "note": g.note or "",
+        "tags": list(g.tags or []),
+        "manual_policies": policies,
+        "active_policy_count": active_count,
+        "ai_profile": g.ai_profile if isinstance(g.ai_profile, dict) else {},
+        "created_at": g.created_at.isoformat() if g.created_at else "",
+        "source": "system",
+        "is_system": True,
+    }
+
+
+async def _load_sys_group_catalog_config(db: AsyncSession) -> dict[str, Any]:
+    setting = await db.get(PlatformSetting, "system_group_catalog")
+    raw = dict(setting.value) if (setting and isinstance(setting.value, dict)) else {}
+    enabled = bool(raw.get("enabled", True)) if setting else False
+    allowed_plans = [str(p).strip().lower() for p in (raw.get("allowed_plans") or []) if str(p).strip()]
+    try:
+        free_limit = max(0, int(raw.get("free_limit") or 0))
+    except Exception:
+        free_limit = 0
+    return {
+        "enabled": enabled,
+        "allowed_plans": allowed_plans,
+        "free_limit": free_limit,
+    }
+
+
+def _split_import_tags(raw: str) -> list[str]:
+    if not raw:
+        return []
+    return _sys_clean_tags([p.strip() for p in re.split(r"[|,，;；]", raw) if p.strip()])
+
+
+def _parse_sys_group_kind(raw: str, fallback: str = "group") -> str:
+    s = (raw or "").strip().lower()
+    if s in {"channel", "频道", "ch"}:
+        return "channel"
+    if s in {"other", "其他"}:
+        return "other"
+    if s in {"group", "群组", "群", "supergroup"}:
+        return "group"
+    return fallback if fallback in {"group", "channel", "other"} else "group"
+
+
+class AdminSystemGroupCatalogSettingRequest(BaseModel):
+    enabled: bool
+
+
+class AdminSystemGroupCatalogConfigRequest(BaseModel):
+    enabled: bool = True
+    allowed_plans: list[str] = Field(default_factory=list)
+    free_limit: int = Field(default=0, ge=0, le=100000)
+
+
+class AdminSystemGroupCreateRequest(BaseModel):
     link: str = Field(min_length=2, max_length=255)
     title: str = Field(default="", max_length=190)
     kind: str = Field(default="group", max_length=24)
@@ -10025,8 +10187,58 @@ class AdminSystemGroupRequest(BaseModel):
     tags: list[str] = Field(default_factory=list)
 
 
-class AdminSystemGroupCatalogSettingRequest(BaseModel):
-    enabled: bool
+class AdminSystemGroupUpdateRequest(BaseModel):
+    link: str | None = Field(default=None, max_length=255)
+    title: str | None = Field(default=None, max_length=190)
+    kind: str | None = Field(default=None, max_length=24)
+    language: str | None = Field(default=None, max_length=32)
+    member_count: int | None = Field(default=None, ge=0)
+    permission: str | None = Field(default=None, max_length=32)
+    list_type: str | None = Field(default=None, max_length=64)
+    note: str | None = Field(default=None, max_length=1000)
+    tags: list[str] | None = None
+
+
+class AdminSystemGroupImportRequest(BaseModel):
+    raw_text: str = Field(default="", max_length=2_000_000)
+    is_csv: bool | None = None
+    default_tags: list[str] = Field(default_factory=list)
+    default_kind: str = Field(default="group", max_length=24)
+    default_language: str = Field(default="", max_length=32)
+    default_permission: str = Field(default="待核验", max_length=32)
+    default_list_type: str = Field(default="系统群库", max_length=64)
+    update_existing: bool = False
+
+
+class AdminSystemGroupPublishRequest(BaseModel):
+    group_ids: list[str] = Field(min_length=1, max_length=500)
+    extra_tags: list[str] = Field(default_factory=list)
+    update_existing: bool = False
+
+
+class AdminSystemGroupBulkIdsRequest(BaseModel):
+    group_ids: list[str] = Field(min_length=1, max_length=500)
+
+
+class AdminSystemGroupBulkTagsRequest(BaseModel):
+    group_ids: list[str] = Field(min_length=1, max_length=500)
+    tags: list[str] = Field(min_length=1, max_length=50)
+    mode: str = Field(default="add", pattern="^(add|remove)$")
+
+
+class AdminSystemGroupPolicyUpsertRequest(BaseModel):
+    id: str | None = None
+    rule_key: str = Field(default="other", max_length=64)
+    action: str = Field(default="warn", max_length=24)
+    params: dict[str, Any] = Field(default_factory=dict)
+    note: str = Field(default="", max_length=400)
+    expires_at: str | None = None
+    enabled: bool = True
+
+
+class AdminSystemGroupBulkCollectRequest(BaseModel):
+    group_ids: list[str] = Field(min_length=1, max_length=100)
+    max_messages: int = Field(default=60, ge=5, le=200)
 
 
 @router.get("/admin/system-groups")
@@ -10034,19 +10246,279 @@ async def admin_list_system_groups(
     ctx: Annotated[AuthContext, Depends(require_superadmin)],
     db: Annotated[AsyncSession, Depends(get_db)],
     q: str = "",
-    limit: int = Query(default=200, ge=1, le=500),
+    kind: str = "",
+    exclude_channels: bool = Query(default=False),
+    permission: str = "",
+    tags: str = "",
+    untagged: bool = Query(default=False),
+    has_policies: bool = Query(default=False),
+    limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
 ) -> dict:
     await clear_tenant_context(db)
-    setting = await db.get(PlatformSetting, "system_group_catalog")
-    enabled = bool((setting.value or {}).get("enabled", True)) if setting else False
+    await ensure_default_plans(db)
+    cfg = await _load_sys_group_catalog_config(db)
+    plans = (await db.scalars(select(Plan).order_by(Plan.price_cents.asc()))).all()
+
+    all_summary_rows = list(
+        (
+            await db.execute(
+                select(TgResource.id, TgResource.kind, TgResource.tags, TgResource.manual_policies).where(
+                    TgResource.tenant_id.is_(None)
+                )
+            )
+        ).all()
+    )
+    groups_count = sum(1 for r in all_summary_rows if (r[1] or "group") != "channel")
+    channels_count = sum(1 for r in all_summary_rows if (r[1] or "group") == "channel")
+
+    def _match_kind(r_kind: str | None) -> bool:
+        rk = (r_kind or "group").strip().lower()
+        if exclude_channels or kind == "groups_only":
+            return rk != "channel"
+        if kind and kind in {"group", "channel", "other"}:
+            return rk == kind
+        return True
+
+    summary_rows = [r for r in all_summary_rows if _match_kind(r[1])]
+    all_total = len(summary_rows)
+    tag_counter: dict[str, int] = {}
+    untagged_count = 0
+    with_policies_count = 0
+    selected_tags = {t.strip() for t in (tags or "").split(",") if t.strip()}
+    need_id_filter = bool(selected_tags or untagged or has_policies)
+    matched_ids: list[str] = []
+
+    for rid, _r_kind, r_tags, r_policies in summary_rows:
+        t_list = [str(x).strip() for x in (r_tags or []) if str(x).strip()]
+        p_list = [p for p in (r_policies or []) if isinstance(p, dict)]
+        active_pol = sum(1 for p in p_list if _sys_is_policy_active(p))
+        if not t_list:
+            untagged_count += 1
+        for tn in set(t_list):
+            tag_counter[tn] = tag_counter.get(tn, 0) + 1
+        if active_pol > 0:
+            with_policies_count += 1
+
+        if need_id_filter:
+            if has_policies and active_pol <= 0:
+                continue
+            if selected_tags and untagged:
+                if t_list and not (selected_tags & set(t_list)):
+                    continue
+            elif selected_tags:
+                if not (selected_tags & set(t_list)):
+                    continue
+            elif untagged:
+                if t_list:
+                    continue
+            matched_ids.append(rid)
+
+    tag_counts = [
+        {
+            "id": f"sys:{tn}",
+            "name": tn,
+            "color": "#0F6CBD",
+            "sort_order": idx,
+            "is_system": False,
+            "note": "",
+            "count": cnt,
+        }
+        for idx, (tn, cnt) in enumerate(sorted(tag_counter.items(), key=lambda kv: (-kv[1], kv[0])))
+    ]
+
+    plans_out = [{"code": p.code, "name": p.name} for p in plans]
+    if need_id_filter and not matched_ids:
+        return {
+            "enabled": cfg["enabled"],
+            "config": cfg,
+            "plans": plans_out,
+            "total": 0,
+            "all_total": all_total,
+            "groups_count": groups_count,
+            "channels_count": channels_count,
+            "untagged_count": untagged_count,
+            "with_policies_count": with_policies_count,
+            "tag_counts": tag_counts,
+            "items": [],
+        }
+
     base = select(TgResource).where(TgResource.tenant_id.is_(None))
+    if need_id_filter:
+        base = base.where(TgResource.id.in_(matched_ids))
+    if exclude_channels or kind == "groups_only":
+        base = base.where(TgResource.kind != "channel")
+    elif kind and kind not in {"all", ""}:
+        base = base.where(TgResource.kind == kind)
+    if permission and permission not in {"all", ""}:
+        base = base.where(TgResource.permission == permission)
     if q.strip():
         pat = f"%{q.strip()}%"
-        base = base.where(TgResource.title.ilike(pat) | TgResource.link.ilike(pat))
+        base = base.where(TgResource.title.ilike(pat) | TgResource.link.ilike(pat) | TgResource.note.ilike(pat))
+
     total = int((await db.scalar(select(func.count()).select_from(base.subquery()))) or 0)
-    rows = (await db.scalars(base.order_by(TgResource.created_at.desc()).offset(offset).limit(limit))).all()
-    return {"enabled": enabled, "total": total, "items": [{"id": r.id, "title": r.title, "link": r.link, "kind": r.kind, "language": r.language, "member_count": r.member_count, "permission": r.permission, "list_type": r.list_type, "note": r.note, "tags": list(r.tags or [])} for r in rows]}
+    rows = (
+        await db.scalars(
+            base.order_by(TgResource.member_count.desc(), TgResource.created_at.desc()).offset(offset).limit(limit)
+        )
+    ).all()
+    return {
+        "enabled": cfg["enabled"],
+        "config": cfg,
+        "plans": plans_out,
+        "total": total,
+        "all_total": all_total,
+        "groups_count": groups_count,
+        "channels_count": channels_count,
+        "untagged_count": untagged_count,
+        "with_policies_count": with_policies_count,
+        "tag_counts": tag_counts,
+        "items": [_fmt_sys_group(r) for r in rows],
+    }
+
+
+@router.post("/admin/system-groups/bulk-collect-links")
+async def admin_bulk_collect_system_channel_links(
+    body: AdminSystemGroupBulkCollectRequest,
+    ctx: Annotated[AuthContext, Depends(require_superadmin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict:
+    import asyncio as _asyncio
+    from saas.runtime.tg_links import canonicalize_tg_group_link, normalize_tg_group_key
+
+    await clear_tenant_context(db)
+    pair = telegram_pool.get_any_tenant_client(ctx.tenant_id)
+    if not pair:
+        raise HTTPException(
+            status_code=400,
+            detail="请先在超管工作空间的「账号库」将至少 1 个 Telegram 账号真实上线后再采集频道群链接",
+        )
+    _, client = pair
+    rows = (
+        await db.scalars(
+            select(TgResource).where(TgResource.tenant_id.is_(None), TgResource.id.in_(body.group_ids))
+        )
+    ).all()
+    if not rows:
+        return {"ok": True, "ok_count": 0, "failed_count": 0, "found_total": 0, "created_total": 0, "results": []}
+
+    tme_re = re.compile(r"(?:https?://)?(?:t\.me|telegram\.me)/([A-Za-z0-9_+/\-]{4,64})", re.IGNORECASE)
+    at_re = re.compile(r"(?<![A-Za-z0-9_])@([A-Za-z][A-Za-z0-9_]{4,31})")
+
+    existing_links = (await db.scalars(select(TgResource.link).where(TgResource.tenant_id.is_(None)))).all()
+    existing_keys = {nk for x in existing_links if (nk := normalize_tg_group_key(x))}
+
+    ok_count = 0
+    failed_count = 0
+    found_total = 0
+    created_total = 0
+    results: list[dict[str, Any]] = []
+    limit_msgs = max(5, min(int(body.max_messages or 60), 200))
+
+    for grp in rows:
+        try:
+            entity = await _asyncio.wait_for(client.get_entity(grp.link), timeout=15)
+            msgs = await _asyncio.wait_for(client.get_messages(entity, limit=limit_msgs), timeout=20)
+            candidates: set[str] = set()
+            for m in msgs or []:
+                text_val = getattr(m, "raw_text", None) or getattr(m, "message", None) or ""
+                for match in tme_re.findall(text_val):
+                    slug = match.strip().rstrip(".,);:!?")
+                    if not slug or slug.lower().startswith(("c/", "s/", "addstickers/", "proxy", "socks", "setlanguage")):
+                        continue
+                    if slug.lower().endswith("bot"):
+                        continue
+                    candidates.add(f"https://t.me/{slug}")
+                for uname in at_re.findall(text_val):
+                    if uname.lower().endswith("bot"):
+                        continue
+                    candidates.add(f"https://t.me/{uname}")
+            created_one = 0
+            for raw_link in sorted(candidates):
+                canon = canonicalize_tg_group_link(raw_link)
+                nk = normalize_tg_group_key(canon)
+                if not nk or nk in existing_keys:
+                    continue
+                existing_keys.add(nk)
+                slug = canon.rsplit("/", 1)[-1]
+                db.add(
+                    TgResource(
+                        tenant_id=None,
+                        title=slug[:190],
+                        link=canon[:250],
+                        kind="group",
+                        member_count=0,
+                        permission="待核验",
+                        list_type="系统群库",
+                        note=f"采集自系统种子频道：{grp.title[:60]}",
+                        tags=["From Channels"],
+                        manual_policies=[],
+                        ai_profile={},
+                    )
+                )
+                created_one += 1
+            ok_count += 1
+            found_total += len(candidates)
+            created_total += created_one
+            results.append({"id": grp.id, "title": grp.title, "ok": True, "found": len(candidates), "created": created_one})
+        except Exception as exc:
+            failed_count += 1
+            results.append({"id": grp.id, "title": grp.title, "ok": False, "error": str(exc)})
+
+    _record_audit(
+        db,
+        actor_user_id=ctx.user_id,
+        actor_email=ctx.email,
+        action="SYSTEM_GROUP_COLLECTED_FROM_CHANNELS",
+        target_type="tg_resource",
+        target_label="系统种子频道批量采群",
+        details={"ok_count": ok_count, "failed_count": failed_count, "found_total": found_total, "created_total": created_total},
+    )
+    await db.commit()
+    return {
+        "ok": True,
+        "ok_count": ok_count,
+        "failed_count": failed_count,
+        "found_total": found_total,
+        "created_total": created_total,
+        "results": results,
+    }
+
+
+@router.put("/admin/system-groups/config")
+async def admin_update_system_groups_config(
+    body: AdminSystemGroupCatalogConfigRequest,
+    ctx: Annotated[AuthContext, Depends(require_superadmin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict:
+    await clear_tenant_context(db)
+    clean_plans: list[str] = []
+    for p in body.allowed_plans or []:
+        code = str(p or "").strip().lower()
+        if code and code not in clean_plans:
+            clean_plans.append(code)
+    next_val = {
+        "enabled": bool(body.enabled),
+        "allowed_plans": clean_plans,
+        "free_limit": max(0, int(body.free_limit or 0)),
+    }
+    setting = await db.get(PlatformSetting, "system_group_catalog")
+    if setting is None:
+        db.add(PlatformSetting(key="system_group_catalog", value=next_val))
+    else:
+        setting.value = next_val
+    _record_audit(
+        db,
+        actor_user_id=ctx.user_id,
+        actor_email=ctx.email,
+        action="SYSTEM_GROUP_CATALOG_CONFIG_UPDATED",
+        target_type="platform_setting",
+        target_id="system_group_catalog",
+        target_label="系统群库开放策略",
+        details=next_val,
+    )
+    await db.commit()
+    return {"ok": True, "enabled": next_val["enabled"], "config": next_val}
 
 
 @router.put("/admin/system-groups/enabled")
@@ -10057,40 +10529,72 @@ async def admin_set_system_groups_enabled(
 ) -> dict:
     await clear_tenant_context(db)
     setting = await db.get(PlatformSetting, "system_group_catalog")
+    existing = dict(setting.value) if (setting and isinstance(setting.value, dict)) else {}
+    existing["enabled"] = bool(body.enabled)
     if setting is None:
-        setting = PlatformSetting(key="system_group_catalog", value={"enabled": body.enabled})
-        db.add(setting)
+        db.add(PlatformSetting(key="system_group_catalog", value=existing))
     else:
-        setting.value = {**(setting.value or {}), "enabled": body.enabled}
-    _record_audit(db, actor_user_id=ctx.user_id, actor_email=ctx.email, action="SYSTEM_GROUP_CATALOG_TOGGLED", target_type="platform_setting", target_id="system_group_catalog", target_label="系统群库", details={"enabled": body.enabled})
+        setting.value = existing
+    _record_audit(
+        db,
+        actor_user_id=ctx.user_id,
+        actor_email=ctx.email,
+        action="SYSTEM_GROUP_CATALOG_TOGGLED",
+        target_type="platform_setting",
+        target_id="system_group_catalog",
+        target_label="系统群库",
+        details={"enabled": body.enabled},
+    )
     await db.commit()
     return {"ok": True, "enabled": body.enabled}
 
 
 @router.post("/admin/system-groups", status_code=status.HTTP_201_CREATED)
 async def admin_create_system_group(
-    body: AdminSystemGroupRequest,
+    body: AdminSystemGroupCreateRequest,
     ctx: Annotated[AuthContext, Depends(require_superadmin)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
     await clear_tenant_context(db)
     from saas.runtime.tg_links import canonicalize_tg_group_link, normalize_tg_group_key
+
     link = canonicalize_tg_group_link(body.link.strip()) or body.link.strip()
     key = normalize_tg_group_key(link)
     rows = (await db.scalars(select(TgResource).where(TgResource.tenant_id.is_(None)))).all()
     if key and any(normalize_tg_group_key(r.link) == key for r in rows):
         raise HTTPException(status_code=409, detail="系统群库已存在此链接")
-    rec = TgResource(tenant_id=None, title=(body.title.strip() or link)[:190], link=link[:255], kind=body.kind, language=body.language, member_count=body.member_count, permission=body.permission, list_type=body.list_type, note=body.note, tags=[str(t).strip()[:80] for t in body.tags if str(t).strip()][:50])
+    rec = TgResource(
+        tenant_id=None,
+        title=(body.title.strip() or link)[:190],
+        link=link[:255],
+        kind=_parse_sys_group_kind(body.kind),
+        language=(body.language or "").strip()[:32],
+        member_count=int(body.member_count or 0),
+        permission=(body.permission or "待核验").strip()[:32],
+        list_type=(body.list_type or "系统群库").strip()[:64],
+        note=(body.note or "").strip()[:1000],
+        tags=_sys_clean_tags(body.tags),
+        manual_policies=[],
+        ai_profile={},
+    )
     db.add(rec)
-    _record_audit(db, actor_user_id=ctx.user_id, actor_email=ctx.email, action="SYSTEM_GROUP_CREATED", target_type="tg_resource", target_label=rec.title, details={"link": rec.link})
+    _record_audit(
+        db,
+        actor_user_id=ctx.user_id,
+        actor_email=ctx.email,
+        action="SYSTEM_GROUP_CREATED",
+        target_type="tg_resource",
+        target_label=rec.title,
+        details={"link": rec.link},
+    )
     await db.commit()
-    return {"ok": True, "id": rec.id}
+    return {"ok": True, "id": rec.id, "item": _fmt_sys_group(rec)}
 
 
 @router.patch("/admin/system-groups/{group_id}")
 async def admin_update_system_group(
     group_id: str,
-    body: AdminSystemGroupRequest,
+    body: AdminSystemGroupUpdateRequest,
     ctx: Annotated[AuthContext, Depends(require_superadmin)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
@@ -10098,15 +10602,47 @@ async def admin_update_system_group(
     rec = await db.scalar(select(TgResource).where(TgResource.id == group_id, TgResource.tenant_id.is_(None)))
     if rec is None:
         raise HTTPException(status_code=404, detail="系统群库条目不存在")
-    from saas.runtime.tg_links import canonicalize_tg_group_link
-    rec.link = (canonicalize_tg_group_link(body.link.strip()) or body.link.strip())[:255]
-    rec.title = (body.title.strip() or rec.link)[:190]
-    rec.kind, rec.language, rec.member_count = body.kind, body.language, body.member_count
-    rec.permission, rec.list_type, rec.note = body.permission, body.list_type, body.note
-    rec.tags = [str(t).strip()[:80] for t in body.tags if str(t).strip()][:50]
-    _record_audit(db, actor_user_id=ctx.user_id, actor_email=ctx.email, action="SYSTEM_GROUP_UPDATED", target_type="tg_resource", target_id=rec.id, target_label=rec.title)
+    from saas.runtime.tg_links import canonicalize_tg_group_link, normalize_tg_group_key
+
+    if body.link is not None and body.link.strip():
+        new_link = (canonicalize_tg_group_link(body.link.strip()) or body.link.strip())[:255]
+        new_key = normalize_tg_group_key(new_link)
+        if new_key:
+            others = (
+                await db.scalars(
+                    select(TgResource).where(TgResource.tenant_id.is_(None), TgResource.id != rec.id)
+                )
+            ).all()
+            if any(normalize_tg_group_key(r.link) == new_key for r in others):
+                raise HTTPException(status_code=409, detail="系统群库已存在相同链接")
+        rec.link = new_link
+    if body.title is not None and body.title.strip():
+        rec.title = body.title.strip()[:190]
+    if body.kind is not None:
+        rec.kind = _parse_sys_group_kind(body.kind, rec.kind or "group")
+    if body.language is not None:
+        rec.language = body.language.strip()[:32]
+    if body.member_count is not None:
+        rec.member_count = max(0, int(body.member_count))
+    if body.permission is not None and body.permission.strip():
+        rec.permission = body.permission.strip()[:32]
+    if body.list_type is not None and body.list_type.strip():
+        rec.list_type = body.list_type.strip()[:64]
+    if body.note is not None:
+        rec.note = body.note.strip()[:1000]
+    if body.tags is not None:
+        rec.tags = _sys_clean_tags(body.tags)
+    _record_audit(
+        db,
+        actor_user_id=ctx.user_id,
+        actor_email=ctx.email,
+        action="SYSTEM_GROUP_UPDATED",
+        target_type="tg_resource",
+        target_id=rec.id,
+        target_label=rec.title,
+    )
     await db.commit()
-    return {"ok": True}
+    return {"ok": True, "item": _fmt_sys_group(rec)}
 
 
 @router.delete("/admin/system-groups/{group_id}")
@@ -10119,10 +10655,584 @@ async def admin_delete_system_group(
     rec = await db.scalar(select(TgResource).where(TgResource.id == group_id, TgResource.tenant_id.is_(None)))
     if rec is None:
         raise HTTPException(status_code=404, detail="系统群库条目不存在")
-    _record_audit(db, actor_user_id=ctx.user_id, actor_email=ctx.email, action="SYSTEM_GROUP_DELETED", target_type="tg_resource", target_id=rec.id, target_label=rec.title)
+    _record_audit(
+        db,
+        actor_user_id=ctx.user_id,
+        actor_email=ctx.email,
+        action="SYSTEM_GROUP_DELETED",
+        target_type="tg_resource",
+        target_id=rec.id,
+        target_label=rec.title,
+    )
     await db.delete(rec)
     await db.commit()
     return {"ok": True}
+
+
+@router.post("/admin/system-groups/import")
+async def admin_import_system_groups(
+    body: AdminSystemGroupImportRequest,
+    ctx: Annotated[AuthContext, Depends(require_superadmin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict:
+    import csv as _csv
+    import io as _io
+    from saas.runtime.tg_links import canonicalize_tg_group_link, normalize_tg_group_key
+
+    await clear_tenant_context(db)
+    raw_text = (body.raw_text or "").lstrip("\ufeff").strip()
+    if not raw_text:
+        raise HTTPException(status_code=400, detail="请先粘贴链接或上传 CSV/TXT 内容")
+
+    default_tags = _sys_clean_tags(body.default_tags)
+    default_kind = _parse_sys_group_kind(body.default_kind)
+    default_lang = (body.default_language or "").strip()[:32]
+    default_perm = (body.default_permission or "待核验").strip()[:32]
+    default_list = (body.default_list_type or "系统群库").strip()[:64]
+
+    header_aliases: dict[str, str] = {
+        "link": "link",
+        "url": "link",
+        "group": "link",
+        "链接": "link",
+        "群链接": "link",
+        "title": "title",
+        "name": "title",
+        "名称": "title",
+        "群名": "title",
+        "群名称": "title",
+        "kind": "kind",
+        "type": "kind",
+        "类型": "kind",
+        "language": "language",
+        "lang": "language",
+        "语言": "language",
+        "member_count": "member_count",
+        "members": "member_count",
+        "成员数": "member_count",
+        "人数": "member_count",
+        "permission": "permission",
+        "发言权限": "permission",
+        "权限": "permission",
+        "list_type": "list_type",
+        "source": "list_type",
+        "来源": "list_type",
+        "note": "note",
+        "remark": "note",
+        "备注": "note",
+        "tags": "tags",
+        "tag": "tags",
+        "标签": "tags",
+    }
+
+    lines = [ln for ln in raw_text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    if not lines:
+        return {"ok": True, "created": 0, "updated": 0, "skipped": 0, "invalid": 0}
+
+    first_row_cols = next(_csv.reader(_io.StringIO(lines[0])), [])
+    first_row_matched = any(c.strip().lower() in header_aliases or c.strip() in header_aliases for c in first_row_cols)
+    use_csv = body.is_csv if body.is_csv is not None else (first_row_matched or ("," in lines[0] and len(first_row_cols) >= 2))
+
+    parsed_entries: list[dict[str, Any]] = []
+    invalid = 0
+
+    if use_csv:
+        reader = _csv.reader(_io.StringIO("\n".join(lines)))
+        rows = list(reader)
+        if not rows:
+            return {"ok": True, "created": 0, "updated": 0, "skipped": 0, "invalid": 0}
+        head = rows[0]
+        col_map: dict[int, str] = {}
+        for idx, col in enumerate(head):
+            key_l = col.strip().lower()
+            mapped = header_aliases.get(key_l) or header_aliases.get(col.strip())
+            if mapped:
+                col_map[idx] = mapped
+        has_header = "link" in col_map.values()
+        data_rows = rows[1:] if has_header else rows
+        if not has_header:
+            col_map = {0: "link", 1: "title", 2: "tags", 3: "note"}
+        for r in data_rows:
+            if not any(c.strip() for c in r):
+                continue
+            item: dict[str, Any] = {}
+            for idx, field_name in col_map.items():
+                if idx < len(r):
+                    item[field_name] = r[idx].strip()
+            raw_link = str(item.get("link") or "").strip()
+            if not raw_link:
+                invalid += 1
+                continue
+            parsed_entries.append(item)
+    else:
+        for ln in lines:
+            if "#" in ln:
+                ln = ln.split("#", 1)[0].strip()
+            if not ln:
+                continue
+            parts = [p.strip() for p in re.split(r"[,，]+", ln) if p.strip()]
+            for p in parts:
+                parsed_entries.append({"link": p})
+
+    _valid_link_re = re.compile(
+        r"^(?:(?:https?://)?(?:www\.)?(?:t\.me|telegram\.me|telegram\.dog)/\S+|@[A-Za-z0-9_]{4,64}|\+[A-Za-z0-9_-]{4,64}|tg://chat/-?\d+|[A-Za-z0-9_]{4,64})$",
+        re.IGNORECASE,
+    )
+
+    existing_rows = (await db.scalars(select(TgResource).where(TgResource.tenant_id.is_(None)))).all()
+    by_key: dict[str, TgResource] = {}
+    for r in existing_rows:
+        nk = normalize_tg_group_key(r.link)
+        if nk and nk not in by_key:
+            by_key[nk] = r
+
+    created = 0
+    updated = 0
+    skipped = 0
+    seen_batch: set[str] = set()
+
+    for entry in parsed_entries:
+        raw_link = str(entry.get("link") or "").strip()
+        if not _valid_link_re.fullmatch(raw_link):
+            invalid += 1
+            continue
+        canon = canonicalize_tg_group_link(raw_link)
+        nk = normalize_tg_group_key(canon or raw_link)
+        if not canon or not nk:
+            invalid += 1
+            continue
+        if nk in seen_batch:
+            skipped += 1
+            continue
+        seen_batch.add(nk)
+
+        title = str(entry.get("title") or "").strip()[:190]
+        kind = _parse_sys_group_kind(str(entry.get("kind") or ""), default_kind)
+        lang = str(entry.get("language") or default_lang).strip()[:32]
+        perm = str(entry.get("permission") or default_perm).strip()[:32]
+        ltype = str(entry.get("list_type") or default_list).strip()[:64]
+        note = str(entry.get("note") or "").strip()[:1000]
+        mem_raw = str(entry.get("member_count") or "").strip()
+        mem_cnt = 0
+        if mem_raw:
+            try:
+                mem_cnt = max(0, int(float(mem_raw.replace(",", ""))))
+            except Exception:
+                mem_cnt = 0
+        tags = _sys_clean_tags(default_tags + _split_import_tags(str(entry.get("tags") or "")))
+
+        existing = by_key.get(nk)
+        if existing is not None:
+            if not body.update_existing:
+                skipped += 1
+                continue
+            changed = False
+            if title and (not existing.title or existing.title == existing.link):
+                existing.title = title
+                changed = True
+            if tags:
+                merged_tags = _sys_clean_tags(list(existing.tags or []) + tags)
+                if merged_tags != list(existing.tags or []):
+                    existing.tags = merged_tags
+                    changed = True
+            if lang and not existing.language:
+                existing.language = lang
+                changed = True
+            if mem_cnt > 0 and mem_cnt != int(existing.member_count or 0):
+                existing.member_count = mem_cnt
+                changed = True
+            if note and not existing.note:
+                existing.note = note
+                changed = True
+            if perm and perm != "待核验" and (not existing.permission or existing.permission == "待核验"):
+                existing.permission = perm
+                changed = True
+            if changed:
+                updated += 1
+            else:
+                skipped += 1
+            continue
+
+        rec = TgResource(
+            tenant_id=None,
+            title=(title or canon)[:190],
+            link=canon[:255],
+            kind=kind,
+            language=lang,
+            member_count=mem_cnt,
+            permission=perm or "待核验",
+            list_type=ltype or "系统群库",
+            note=note,
+            tags=tags,
+            manual_policies=[],
+            ai_profile={},
+        )
+        db.add(rec)
+        by_key[nk] = rec
+        created += 1
+
+    _record_audit(
+        db,
+        actor_user_id=ctx.user_id,
+        actor_email=ctx.email,
+        action="SYSTEM_GROUP_IMPORTED",
+        target_type="tg_resource",
+        target_label="系统群库批量导入",
+        details={"created": created, "updated": updated, "skipped": skipped, "invalid": invalid},
+    )
+    await db.commit()
+    return {"ok": True, "created": created, "updated": updated, "skipped": skipped, "invalid": invalid}
+
+
+@router.post("/admin/system-groups/publish-from-workspace")
+async def admin_publish_workspace_groups_to_system(
+    body: AdminSystemGroupPublishRequest,
+    ctx: Annotated[AuthContext, Depends(require_superadmin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict:
+    import copy as _copy
+    from saas.runtime.tg_links import canonicalize_tg_group_link, normalize_tg_group_key
+
+    await clear_tenant_context(db)
+    src_rows = (
+        await db.scalars(
+            select(TgResource).where(
+                TgResource.tenant_id == ctx.tenant_id,
+                TgResource.id.in_(body.group_ids),
+            )
+        )
+    ).all()
+    if not src_rows:
+        return {"ok": True, "created": 0, "updated": 0, "skipped": 0}
+
+    existing_rows = (await db.scalars(select(TgResource).where(TgResource.tenant_id.is_(None)))).all()
+    by_key: dict[str, TgResource] = {}
+    for r in existing_rows:
+        nk = normalize_tg_group_key(r.link)
+        if nk and nk not in by_key:
+            by_key[nk] = r
+
+    extra_tags = _sys_clean_tags(body.extra_tags)
+    created = 0
+    updated = 0
+    skipped = 0
+
+    for sg in src_rows:
+        canon = canonicalize_tg_group_link(sg.link) or sg.link
+        nk = normalize_tg_group_key(canon)
+        if not nk:
+            skipped += 1
+            continue
+        merged_tags = _sys_clean_tags(list(sg.tags or []) + extra_tags)
+        existing = by_key.get(nk)
+        if existing is not None:
+            if not body.update_existing:
+                skipped += 1
+                continue
+            existing.title = (sg.title or existing.title)[:190]
+            existing.kind = sg.kind or existing.kind
+            existing.language = sg.language or existing.language
+            if int(sg.member_count or 0) > int(existing.member_count or 0):
+                existing.member_count = int(sg.member_count or 0)
+            if sg.permission and sg.permission != "待核验":
+                existing.permission = sg.permission
+            if sg.note:
+                existing.note = sg.note
+            existing.tags = _sys_clean_tags(list(existing.tags or []) + merged_tags)
+            if sg.manual_policies:
+                existing.manual_policies = _copy.deepcopy(sg.manual_policies)
+            if isinstance(sg.ai_profile, dict) and sg.ai_profile:
+                existing.ai_profile = _copy.deepcopy(sg.ai_profile)
+            updated += 1
+            continue
+
+        rec = TgResource(
+            tenant_id=None,
+            title=(sg.title or canon)[:190],
+            link=canon[:255],
+            kind=sg.kind or "group",
+            language=sg.language or "",
+            member_count=int(sg.member_count or 0),
+            permission=sg.permission or "待核验",
+            list_type="系统群库",
+            note=sg.note or "",
+            tags=merged_tags,
+            manual_policies=_copy.deepcopy(sg.manual_policies or []),
+            ai_profile=_copy.deepcopy(sg.ai_profile if isinstance(sg.ai_profile, dict) else {}),
+        )
+        db.add(rec)
+        by_key[nk] = rec
+        created += 1
+
+    _record_audit(
+        db,
+        actor_user_id=ctx.user_id,
+        actor_email=ctx.email,
+        action="SYSTEM_GROUP_PUBLISHED",
+        target_type="tg_resource",
+        target_label="发布工作空间群到系统群库",
+        details={"created": created, "updated": updated, "skipped": skipped},
+    )
+    await db.commit()
+    return {"ok": True, "created": created, "updated": updated, "skipped": skipped}
+
+
+@router.post("/admin/system-groups/{group_id}/policies")
+async def admin_upsert_system_group_policy(
+    group_id: str,
+    body: AdminSystemGroupPolicyUpsertRequest,
+    ctx: Annotated[AuthContext, Depends(require_superadmin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict:
+    await clear_tenant_context(db)
+    grp = await db.scalar(select(TgResource).where(TgResource.id == group_id, TgResource.tenant_id.is_(None)))
+    if grp is None:
+        raise HTTPException(status_code=404, detail="系统群库条目不存在")
+    item = _sys_normalize_policy(body.model_dump())
+    existing = [dict(p) for p in (grp.manual_policies or []) if isinstance(p, dict)]
+    replaced = False
+    for idx, p in enumerate(existing):
+        if str(p.get("id") or "") == item["id"]:
+            existing[idx] = item
+            replaced = True
+            break
+    if not replaced:
+        existing.append(item)
+    grp.manual_policies = existing
+    _record_audit(
+        db,
+        actor_user_id=ctx.user_id,
+        actor_email=ctx.email,
+        action="SYSTEM_GROUP_POLICY_SAVED",
+        target_type="tg_resource",
+        target_id=grp.id,
+        target_label=grp.title,
+        details={"rule_key": item["rule_key"], "action": item["action"]},
+    )
+    await db.commit()
+    return _fmt_sys_group(grp)
+
+
+@router.delete("/admin/system-groups/{group_id}/policies/{policy_id}")
+async def admin_delete_system_group_policy(
+    group_id: str,
+    policy_id: str,
+    ctx: Annotated[AuthContext, Depends(require_superadmin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict:
+    await clear_tenant_context(db)
+    grp = await db.scalar(select(TgResource).where(TgResource.id == group_id, TgResource.tenant_id.is_(None)))
+    if grp is None:
+        raise HTTPException(status_code=404, detail="系统群库条目不存在")
+    grp.manual_policies = [
+        p for p in (grp.manual_policies or []) if isinstance(p, dict) and str(p.get("id") or "") != policy_id
+    ]
+    _record_audit(
+        db,
+        actor_user_id=ctx.user_id,
+        actor_email=ctx.email,
+        action="SYSTEM_GROUP_POLICY_DELETED",
+        target_type="tg_resource",
+        target_id=grp.id,
+        target_label=grp.title,
+        details={"policy_id": policy_id},
+    )
+    await db.commit()
+    return _fmt_sys_group(grp)
+
+
+@router.post("/admin/system-groups/{group_id}/refresh")
+async def admin_refresh_system_group(
+    group_id: str,
+    ctx: Annotated[AuthContext, Depends(require_superadmin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict:
+    await clear_tenant_context(db)
+    grp = await db.scalar(select(TgResource).where(TgResource.id == group_id, TgResource.tenant_id.is_(None)))
+    if grp is None:
+        raise HTTPException(status_code=404, detail="系统群库条目不存在")
+    try:
+        return await telegram_pool.refresh_group_real(db, ctx.tenant_id, grp)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/admin/system-groups/bulk-refresh")
+async def admin_bulk_refresh_system_groups(
+    body: AdminSystemGroupBulkIdsRequest,
+    ctx: Annotated[AuthContext, Depends(require_superadmin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict:
+    await clear_tenant_context(db)
+    rows = (
+        await db.scalars(
+            select(TgResource).where(TgResource.tenant_id.is_(None), TgResource.id.in_(body.group_ids))
+        )
+    ).all()
+    ok_count = 0
+    failed_count = 0
+    results: list[dict[str, Any]] = []
+    for grp in rows:
+        try:
+            r = await telegram_pool.refresh_group_real(db, ctx.tenant_id, grp)
+            ok_count += 1
+            results.append({"id": grp.id, "title": grp.title, "ok": True, **r})
+        except Exception as exc:
+            failed_count += 1
+            results.append({"id": grp.id, "title": grp.title, "ok": False, "error": str(exc)})
+            if "账号库" in str(exc):
+                break
+    return {"ok": True, "ok_count": ok_count, "failed_count": failed_count, "results": results}
+
+
+@router.post("/admin/system-groups/bulk-tags")
+async def admin_bulk_update_system_group_tags(
+    body: AdminSystemGroupBulkTagsRequest,
+    ctx: Annotated[AuthContext, Depends(require_superadmin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict:
+    await clear_tenant_context(db)
+    clean_tags = _sys_clean_tags(body.tags)
+    if not clean_tags:
+        raise HTTPException(status_code=400, detail="请至少选择或输入 1 个标签")
+    rows = (
+        await db.scalars(
+            select(TgResource).where(TgResource.tenant_id.is_(None), TgResource.id.in_(body.group_ids))
+        )
+    ).all()
+    remove_set = set(clean_tags)
+    updated = 0
+    for r in rows:
+        cur = list(r.tags or [])
+        nxt = _sys_clean_tags(cur + clean_tags) if body.mode == "add" else [t for t in cur if t not in remove_set]
+        if nxt != cur:
+            r.tags = nxt
+            updated += 1
+    _record_audit(
+        db,
+        actor_user_id=ctx.user_id,
+        actor_email=ctx.email,
+        action="SYSTEM_GROUP_BULK_TAGS",
+        target_type="tg_resource",
+        target_label="系统群库批量标签",
+        details={"mode": body.mode, "tags": clean_tags, "updated": updated},
+    )
+    await db.commit()
+    return {"ok": True, "matched": len(rows), "updated": updated, "mode": body.mode, "tags": clean_tags}
+
+
+@router.post("/admin/system-groups/bulk-delete")
+async def admin_bulk_delete_system_groups(
+    body: AdminSystemGroupBulkIdsRequest,
+    ctx: Annotated[AuthContext, Depends(require_superadmin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict:
+    await clear_tenant_context(db)
+    res = await db.execute(
+        delete(TgResource).where(TgResource.tenant_id.is_(None), TgResource.id.in_(body.group_ids))
+    )
+    deleted = int(res.rowcount or 0)
+    _record_audit(
+        db,
+        actor_user_id=ctx.user_id,
+        actor_email=ctx.email,
+        action="SYSTEM_GROUP_BULK_DELETED",
+        target_type="tg_resource",
+        target_label="系统群库批量删除",
+        details={"deleted": deleted},
+    )
+    await db.commit()
+    return {"ok": True, "deleted": deleted}
+
+
+@router.post("/admin/system-groups/bulk-ai-tag")
+async def admin_bulk_ai_tag_system_groups(
+    body: AdminSystemGroupBulkIdsRequest,
+    ctx: Annotated[AuthContext, Depends(require_superadmin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict:
+    import json as _json
+    from saas.runtime.ai_engine import generate_tenant_reply
+
+    await clear_tenant_context(db)
+    rows = (
+        await db.scalars(
+            select(TgResource).where(TgResource.tenant_id.is_(None), TgResource.id.in_(body.group_ids[:40]))
+        )
+    ).all()
+    if not rows:
+        return {"ok": True, "tagged": 0, "tokens": 0, "results": []}
+
+    existing_tags: set[str] = set()
+    all_sys_tags = (await db.scalars(select(TgResource.tags).where(TgResource.tenant_id.is_(None)))).all()
+    for t_arr in all_sys_tags:
+        for tn in t_arr or []:
+            s = str(tn or "").strip()
+            if s:
+                existing_tags.add(s)
+
+    tag_choices = sorted(existing_tags)[:30] or [
+        "资源资料",
+        "引流推广",
+        "本地生活/同城",
+        "加密货币/Web3",
+        "跨境电商",
+        "正常群组",
+        "社群/讨论",
+        "新闻/资讯",
+        "灰产风险",
+    ]
+    items_payload = [
+        {"id": r.id, "title": r.title, "link": r.link, "kind": r.kind, "members": r.member_count, "note": r.note}
+        for r in rows
+    ]
+    prompt = (
+        "你是 Telegram 群组/频道分类助手。请根据给定的候选标签列表，为每条群/频道选出最匹配的 1-2 个标签，"
+        "并给出简短中文理由。必须严格返回 JSON 数组，格式为："
+        '[{"id":"...","tags":["标签1"],"reason":"简短理由"}]，不要包含多余说明。\n'
+        f"候选标签：{', '.join(tag_choices)}\n"
+        f"待分类数据：{_json.dumps(items_payload, ensure_ascii=False)}"
+    )
+    try:
+        reply_text, tokens = await generate_tenant_reply(
+            db, ctx.tenant_id, history=[{"role": "user", "content": prompt}]
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"AI 智能标签调用失败：{exc}")
+
+    raw_txt = reply_text.strip()
+    start_idx = raw_txt.find("[")
+    end_idx = raw_txt.rfind("]")
+    if start_idx == -1 or end_idx == -1 or end_idx <= start_idx:
+        raise HTTPException(status_code=400, detail=f"AI 返回格式无法解析：{raw_txt[:160]}")
+    try:
+        parsed = _json.loads(raw_txt[start_idx : end_idx + 1])
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"AI JSON 解析失败：{exc}")
+
+    by_id = {r.id: r for r in rows}
+    tagged = 0
+    results: list[dict[str, Any]] = []
+    for entry in parsed if isinstance(parsed, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        grp = by_id.get(str(entry.get("id") or ""))
+        if grp is None:
+            continue
+        suggested = _sys_clean_tags(entry.get("tags") if isinstance(entry.get("tags"), list) else [])
+        if not suggested:
+            continue
+        grp.tags = _sys_clean_tags(list(grp.tags or []) + suggested)
+        prof = dict(grp.ai_profile or {}) if isinstance(grp.ai_profile, dict) else {}
+        prof["suggested_tag"] = suggested[0]
+        prof["reason"] = str(entry.get("reason") or "")[:200]
+        prof["tagged_at"] = utcnow().isoformat()
+        grp.ai_profile = prof
+        tagged += 1
+        results.append({"id": grp.id, "tags": suggested, "reason": prof["reason"]})
+
+    await db.commit()
+    return {"ok": True, "tagged": tagged, "tokens": int(tokens or 0), "results": results}
 
 
 @router.post("/admin/ai/test")

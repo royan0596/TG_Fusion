@@ -696,6 +696,8 @@ button { cursor: pointer; border: 0; background: transparent; padding: 0; }
   scrollbar-width: none;
 }
 .mb-grp-rail::-webkit-scrollbar { display: none; }
+.admin-tab-rail { scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.admin-tab-rail::-webkit-scrollbar { display: none; }
 .mb-grp-pill {
   flex-shrink: 0;
   height: 32px;

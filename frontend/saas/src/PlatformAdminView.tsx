@@ -13,6 +13,7 @@ import {
 } from "./api";
 import type { ConfirmDialogOptions } from "./GroupsManagerView";
 import { ApiAndRiskPanel } from "./ApiAndRiskPanel";
+import { AdminSystemGroupsPanel } from "./AdminSystemGroupsPanel";
 import {
   AdminAgentsTab,
   AdminCommerceTab,
@@ -63,9 +64,6 @@ export const PlatformAdminView: React.FC<PlatformAdminViewProps> = ({
   const [audits, setAudits] = useState<AdminAuditItem[]>([]);
   const [sysProxies, setSysProxies] = useState<AdminSystemProxyItem[]>([]);
   const [tenantProxies, setTenantProxies] = useState<AdminSystemProxyItem[]>([]);
-  const [systemGroups, setSystemGroups] = useState<any[]>([]);
-  const [systemGroupsEnabled, setSystemGroupsEnabled] = useState(false);
-  const [systemGroupDraft, setSystemGroupDraft] = useState({ title: "", link: "", kind: "group", language: "", member_count: 0, permission: "待核验", list_type: "系统群库", note: "", tags: "" });
   const [expandedSysProxyId, setExpandedSysProxyId] = useState<string | null>(null);
   const [sysProxyBusyId, setSysProxyBusyId] = useState<string | null>(null);
   const [sysNodeBusyKey, setSysNodeBusyKey] = useState<string | null>(null);
@@ -204,10 +202,6 @@ export const PlatformAdminView: React.FC<PlatformAdminViewProps> = ({
         if (res.probe_status) {
           setProbeStatus(res.probe_status);
         }
-      } else if (tab === "groups") {
-        const res = await apiRequest<{ enabled: boolean; items: any[] }>("/api/saas/admin/system-groups?limit=500");
-        setSystemGroups(res.items || []);
-        setSystemGroupsEnabled(Boolean(res.enabled));
       } else if (tab === "ai") {
         const res = await apiRequest<AdminSystemAiConfigResponse>("/api/saas/admin/ai/config");
         setSysAiData(res);
@@ -660,11 +654,12 @@ export const PlatformAdminView: React.FC<PlatformAdminViewProps> = ({
     const k = `${proxyId}::${nodeKey}`;
     setSysNodeBusyKey(k);
     try {
-      const res = await apiRequest<{ ok?: boolean; latency_ms?: number; message?: string }>(
+      const res = await apiRequest<{ ok?: boolean; latency_ms?: number; handshake_ms?: number; message?: string }>(
         `/api/saas/admin/system-proxies/${proxyId}/nodes/test`,
         { method: "POST", body: JSON.stringify({ node_key: nodeKey }) },
       );
-      notify(res.ok ? `节点测速成功：${res.latency_ms}ms` : `节点不可用：${res.message || "超时"}`, res.ok ? "ok" : "warn");
+      const hsTxt = (res.handshake_ms ?? 0) > 0 ? `（握手 ${res.handshake_ms}ms）` : "";
+      notify(res.ok ? `节点测速成功：通信 ${res.latency_ms}ms${hsTxt}` : `节点不可用：${res.message || "超时"}`, res.ok ? "ok" : "warn");
       await loadTab();
     } catch (e) {
       notify((e as Error).message || "节点测速失败", "danger");
@@ -798,8 +793,25 @@ export const PlatformAdminView: React.FC<PlatformAdminViewProps> = ({
   return (
     <div style={{ display: "grid", gap: 12 }}>
       {/* Top Admin Sub-Navigation */}
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          gap: 8,
+          flexWrap: isMobile ? "nowrap" : "wrap",
+          minWidth: 0,
+          maxWidth: "100%",
+        }}
+      >
+        <div
+          className={isMobile ? "admin-tab-rail" : undefined}
+          style={
+            isMobile
+              ? { display: "flex", gap: 6, flexWrap: "nowrap", overflowX: "auto", flex: 1, minWidth: 0, paddingBottom: 2 }
+              : { display: "flex", gap: 6, flexWrap: "wrap", minWidth: 0 }
+          }
+        >
           {([
             ["overview", "全局大盘"],
             ["commerce", "卡密与订单"],
@@ -814,13 +826,28 @@ export const PlatformAdminView: React.FC<PlatformAdminViewProps> = ({
             ["ops", "公告与运维"],
             ["audit", "审计日志"],
           ] as const).map(([id, label]) => (
-            <button key={id} className={`btn btn-sm ${tab === id ? "btn-primary" : ""}`} onClick={() => setTab(id)}>
+            <button
+              key={id}
+              className={`btn btn-sm ${tab === id ? "btn-primary" : ""}`}
+              style={isMobile ? { flexShrink: 0, whiteSpace: "nowrap" } : undefined}
+              onClick={(e) => {
+                setTab(id);
+                if (isMobile) {
+                  e.currentTarget.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+                }
+              }}
+            >
               {label}
             </button>
           ))}
         </div>
-        <button className="btn btn-sm" disabled={loading} onClick={() => void loadTab()}>
-          {loading ? "刷新中..." : "刷新数据"}
+        <button
+          className="btn btn-sm"
+          style={{ flexShrink: 0, whiteSpace: "nowrap" }}
+          disabled={loading}
+          onClick={() => void loadTab()}
+        >
+          {loading ? "刷新中..." : isMobile ? "刷新" : "刷新数据"}
         </button>
       </div>
 
@@ -1200,22 +1227,9 @@ export const PlatformAdminView: React.FC<PlatformAdminViewProps> = ({
         </div>
       )}
 
-      {/* TAB: SYSTEM BUILT-IN AI CONFIG */}
+      {/* TAB: SYSTEM GROUP CATALOG */}
       {tab === "groups" && (
-        <div className="card" style={{ display: "grid", gap: 12 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <div><strong>平台系统群库</strong><div className="muted">平台维护的公共群资源，租户只读使用；当前 {systemGroups.length} 条</div></div>
-            <button className={`btn btn-sm ${systemGroupsEnabled ? "btn-primary" : ""}`} onClick={async () => { try { const r = await apiRequest<{enabled:boolean}>("/api/saas/admin/system-groups/enabled", { method:"PUT", body: JSON.stringify({enabled: !systemGroupsEnabled}) }); setSystemGroupsEnabled(r.enabled); notify(r.enabled ? "系统群库已启用" : "系统群库已停用", "ok"); } catch(e) { notify((e as Error).message,"danger"); } }}>{systemGroupsEnabled ? "已启用 · 点击停用" : "已停用 · 点击启用"}</button>
-          </div>
-          <div style={{ display:"grid", gap:8, gridTemplateColumns: isMobile ? "1fr" : "repeat(3,1fr)" }}>
-            <input className="input" placeholder="群名称" value={systemGroupDraft.title} onChange={e=>setSystemGroupDraft({...systemGroupDraft,title:e.target.value})}/>
-            <input className="input" placeholder="Telegram 群链接" value={systemGroupDraft.link} onChange={e=>setSystemGroupDraft({...systemGroupDraft,link:e.target.value})}/>
-            <input className="input" placeholder="标签，逗号分隔" value={systemGroupDraft.tags} onChange={e=>setSystemGroupDraft({...systemGroupDraft,tags:e.target.value})}/>
-          </div>
-          <textarea className="input" placeholder="备注（可选）" value={systemGroupDraft.note} onChange={e=>setSystemGroupDraft({...systemGroupDraft,note:e.target.value})}/>
-          <div><button className="btn btn-primary" onClick={async()=>{ if(!systemGroupDraft.link.trim()){notify("请填写 Telegram 群链接","warn");return;} try { await apiRequest("/api/saas/admin/system-groups", {method:"POST",body:JSON.stringify({...systemGroupDraft,tags:systemGroupDraft.tags.split(",").map(x=>x.trim()).filter(Boolean)})}); setSystemGroupDraft({...systemGroupDraft,title:"",link:"",tags:"",note:""}); await loadTab(); notify("已添加系统群","ok"); } catch(e){notify((e as Error).message,"danger");} }}>添加到系统群库</button></div>
-          <div className="table-box">{systemGroups.length ? systemGroups.map(g=><div key={g.id} style={{padding:"10px 12px",borderBottom:"1px solid var(--border)",display:"flex",justifyContent:"space-between",gap:10,alignItems:"center"}}><div style={{minWidth:0}}><strong>{g.title}</strong><div className="mono" style={{fontSize:11,overflowWrap:"anywhere"}}>{g.link}</div><div className="muted">{g.tags?.join(" · ") || "无标签"} · {Number(g.member_count||0).toLocaleString()} 成员</div></div><button className="btn btn-sm" onClick={async()=>{askConfirm({title:"删除系统群",message:`确定删除「${g.title}」？`,confirmLabel:"删除",tone:"danger",onConfirm:async()=>{try{await apiRequest(`/api/saas/admin/system-groups/${g.id}`,{method:"DELETE"});await loadTab();notify("已删除","ok");}catch(e){notify((e as Error).message,"danger");}}});}}>删除</button></div>) : <div style={{padding:20,textAlign:"center"}}>暂无系统群数据</div>}</div>
-        </div>
+        <AdminSystemGroupsPanel isMobile={isMobile} notify={notify} askConfirm={askConfirm} />
       )}
 
       {tab === "ai" && (
@@ -1551,12 +1565,172 @@ export const PlatformAdminView: React.FC<PlatformAdminViewProps> = ({
             </div>
           </div>
 
+          {isMobile ? (
+            <div className="mb-card-list">
+              {sysProxies.length === 0 ? (
+                <div className="card" style={{ padding: "24px 14px", textAlign: "center", fontSize: 12.5, color: "var(--ink-3)" }}>
+                  暂无系统自带代理/订阅，可点击上方「+ 添加系统代理 / 订阅」或从下方现有订阅一键转换
+                </div>
+              ) : (
+                sysProxies.map((p) => {
+                  const isExp = expandedSysProxyId === p.id;
+                  const refreshing = sysProxyBusyId === `refresh:${p.id}`;
+                  const testing = sysProxyBusyId === `test:${p.id}`;
+                  const busy = sysProxyBusyId === p.id || refreshing || testing;
+                  const hs = p.handshake_ms ?? 0;
+                  const latColor = p.latency_ms < 1000 ? "var(--ok)" : "var(--warn)";
+                  return (
+                    <div key={p.id} className="mb-item-card" style={{ gap: 8 }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", minWidth: 0 }}>
+                          <span className="pill brand" style={{ height: 18, fontSize: 10.5, flexShrink: 0 }}>系统</span>
+                          <strong style={{ fontSize: 13.5, wordBreak: "break-word" }}>{p.name}</strong>
+                          <span className="pill" style={{ height: 18, fontSize: 10.5 }}>{p.proxy_type}</span>
+                          {Array.isArray(p.allowed_plans) && p.allowed_plans.length > 0 ? (
+                            <span className="pill ai mono" style={{ height: 18, fontSize: 10 }}>
+                              仅 {p.allowed_plans.map((x) => x.toUpperCase()).join("/")}
+                            </span>
+                          ) : (
+                            <span className="pill" style={{ height: 18, fontSize: 10 }}>全套餐开放</span>
+                          )}
+                        </div>
+                        <span className={`pill ${p.enabled ? "ok" : "warn"}`} style={{ flexShrink: 0 }}>
+                          {p.enabled ? "已启用" : "已停用"}
+                        </span>
+                      </div>
+
+                      <div className="mono" style={{ fontSize: 11, color: "var(--ink-2)", wordBreak: "break-all" }}>
+                        {p.endpoint}
+                      </div>
+
+                      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 6, padding: "7px 9px", borderRadius: 8, background: "var(--surface-2)" }}>
+                        <div style={{ display: "grid", gap: 1 }}>
+                          <span style={{ fontSize: 10.5, color: "var(--ink-3)" }}>在线节点</span>
+                          <span className="mono" style={{ fontSize: 12.5, fontWeight: 600 }}>{p.nodes_online}/{p.nodes_total}</span>
+                        </div>
+                        <div style={{ display: "grid", gap: 1 }}>
+                          <span style={{ fontSize: 10.5, color: "var(--ink-3)" }}>通信 / 握手</span>
+                          {p.latency_ms > 0 ? (
+                            <div style={{ display: "grid", gap: 1 }}>
+                              <span className="mono" style={{ fontSize: 12.5, fontWeight: 600, color: latColor }}>{p.latency_ms}ms</span>
+                              <span className="mono" style={{ fontSize: 10, color: "var(--ink-3)" }}>
+                                {hs > 0 ? `握手 ${hs}ms` : "旧数据·点测速"}
+                              </span>
+                            </div>
+                          ) : (
+                            <span className="mono" style={{ fontSize: 12, color: "var(--ink-3)" }}>未测</span>
+                          )}
+                        </div>
+                        <div style={{ display: "grid", gap: 1 }}>
+                          <span style={{ fontSize: 10.5, color: "var(--ink-3)" }}>全站绑定</span>
+                          <span className="mono" style={{ fontSize: 12.5, fontWeight: 600 }}>{p.bound_accounts} 号</span>
+                        </div>
+                      </div>
+
+                      {p.last_test_result && (
+                        <div style={{ fontSize: 11, color: "var(--ink-3)" }}>{p.last_test_result}</div>
+                      )}
+
+                      <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
+                        {p.sub_nodes.length > 0 && (
+                          <button className="btn btn-sm" onClick={() => setExpandedSysProxyId(isExp ? null : p.id)}>
+                            {isExp ? "收起节点" : `节点(${p.sub_nodes.length})`}
+                          </button>
+                        )}
+                        <button className="btn btn-sm btn-primary" disabled={busy} onClick={() => void handleTestSysProxy(p)}>
+                          {testing ? "测速中" : "测速"}
+                        </button>
+                        {p.proxy_type === "订阅" && (
+                          <button className="btn btn-sm" disabled={busy} onClick={() => void handleRefreshSysProxy(p)}>
+                            {refreshing ? "刷新中" : "刷新"}
+                          </button>
+                        )}
+                        <button className="btn btn-sm" disabled={busy} onClick={() => openEditSysProxy(p)}>编辑</button>
+                        <button
+                          className="btn btn-sm"
+                          disabled={busy}
+                          onClick={() => void handleToggleSysProxyFlag(p, { enabled: !p.enabled }, p.enabled ? "已停用该系统代理" : "已启用该系统代理")}
+                        >
+                          {p.enabled ? "停用" : "启用"}
+                        </button>
+                        <button className="btn btn-sm btn-danger" disabled={busy} onClick={() => handleDeleteSysProxy(p)}>删</button>
+                      </div>
+
+                      {isExp && p.sub_nodes.length > 0 && (
+                        <div style={{ display: "grid", gap: 6, paddingTop: 6, borderTop: "1px solid var(--border)" }}>
+                          <div style={{ fontSize: 11, color: "var(--ink-3)" }}>
+                            节点明细（真实地址仅超管可见）
+                          </div>
+                          <div style={{ maxHeight: 320, overflowY: "auto", display: "grid", gap: 6 }}>
+                            {p.sub_nodes.map((sn, idx) => {
+                              const nk = `${p.id}::${sn.node_key}`;
+                              const nBusy = sysNodeBusyKey === nk;
+                              const snHs = sn.handshake_ms ?? 0;
+                              const snTone = sn.latency_ms < 1000 ? "ok" : "warn";
+                              return (
+                                <div
+                                  key={sn.node_key || idx}
+                                  style={{
+                                    display: "grid",
+                                    gap: 5,
+                                    padding: "8px 9px",
+                                    borderRadius: 8,
+                                    background: "var(--surface-2)",
+                                    border: "1px solid var(--border)",
+                                    fontSize: 12,
+                                  }}
+                                >
+                                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                                    <strong style={{ fontSize: 12, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{sn.name}</strong>
+                                    <span className="pill mono" style={{ height: 18, fontSize: 10, flexShrink: 0 }}>{sn.protocol}</span>
+                                  </div>
+                                  <div className="mono" style={{ fontSize: 11, color: "var(--ink-3)", wordBreak: "break-all" }}>
+                                    {sn.server}:{sn.port} · 绑定 {sn.bound_accounts} 号
+                                  </div>
+                                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                                    {sn.ok ? (
+                                      sn.latency_ms > 0 ? (
+                                        <span style={{ display: "inline-flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
+                                          <span className={`pill ${snTone} mono`} style={{ height: 21, fontSize: 11 }}>
+                                            <i className="dot" />{sn.latency_ms}ms
+                                          </span>
+                                          <span className="mono" style={{ fontSize: 10.5, color: "var(--ink-3)" }}>
+                                            {snHs > 0 ? `握手 ${snHs}ms` : "旧数据"}
+                                          </span>
+                                        </span>
+                                      ) : (
+                                        <span className="pill ok" style={{ height: 21, fontSize: 11 }}>
+                                          <i className="dot" />可用 · 未测
+                                        </span>
+                                      )
+                                    ) : (
+                                      <span className="pill danger" style={{ height: 21, fontSize: 11 }}>
+                                        <i className="dot" />异常
+                                      </span>
+                                    )}
+                                    <button className="btn btn-sm" style={{ height: 24, padding: "0 9px", fontSize: 11 }} disabled={nBusy} onClick={() => void handleTestSysProxyNode(p.id, sn.node_key)}>
+                                      {nBusy ? "测中" : "测速"}
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          ) : (
           <div className="table-box">
-            <div className="table-row head" style={{ gridTemplateColumns: "1.05fr 1.3fr 64px 76px 76px 72px 260px" }}>
+            <div className="table-row head" style={{ gridTemplateColumns: "1fr 1.15fr 58px 66px 118px 66px 66px 248px" }}>
               <span>系统代理 / 订阅</span>
               <span>真实地址 / 订阅链接（仅超管可见）</span>
               <span>协议</span>
               <span>节点在线</span>
+              <span>通信 / 握手</span>
               <span>全站绑定</span>
               <span>状态</span>
               <span style={{ textAlign: "right" }}>管理操作</span>
@@ -1571,9 +1745,11 @@ export const PlatformAdminView: React.FC<PlatformAdminViewProps> = ({
                 const refreshing = sysProxyBusyId === `refresh:${p.id}`;
                 const testing = sysProxyBusyId === `test:${p.id}`;
                 const busy = sysProxyBusyId === p.id || refreshing || testing;
+                const hs = p.handshake_ms ?? 0;
+                const latColor = p.latency_ms < 1000 ? "var(--ok)" : "var(--warn)";
                 return (
                   <React.Fragment key={p.id}>
-                    <div className="table-row" style={{ gridTemplateColumns: "1.05fr 1.3fr 64px 76px 76px 72px 260px" }}>
+                    <div className="table-row" style={{ gridTemplateColumns: "1fr 1.15fr 58px 66px 118px 66px 66px 248px" }}>
                       <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0, flexWrap: "wrap" }}>
                         <span className="pill brand" style={{ height: 18, fontSize: 10.5, flexShrink: 0 }}>系统</span>
                         <strong style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.name}</strong>
@@ -1596,7 +1772,21 @@ export const PlatformAdminView: React.FC<PlatformAdminViewProps> = ({
                         )}
                       </div>
                       <span className="pill">{p.proxy_type}</span>
-                      <span className="mono">{p.nodes_online}/{p.nodes_total}</span>
+                      <div className="mono">{p.nodes_online}/{p.nodes_total}</div>
+                      <div style={{ display: "grid", gap: 1, minWidth: 0 }}>
+                        {p.latency_ms > 0 ? (
+                          <>
+                            <span className="mono" style={{ fontSize: 12, fontWeight: 600, color: latColor, whiteSpace: "nowrap" }}>
+                              {p.latency_ms}ms
+                            </span>
+                            <span className="mono" style={{ fontSize: 10.5, color: "var(--ink-3)", whiteSpace: "nowrap" }}>
+                              {hs > 0 ? `握手 ${hs}ms` : "旧数据·点测速"}
+                            </span>
+                          </>
+                        ) : (
+                          <span className="mono" style={{ fontSize: 11.5, color: "var(--ink-3)" }}>未测</span>
+                        )}
+                      </div>
                       <span className="mono">{p.bound_accounts} 号</span>
                       <div>
                         <span className={`pill ${p.enabled ? "ok" : "warn"}`}>
@@ -1634,21 +1824,49 @@ export const PlatformAdminView: React.FC<PlatformAdminViewProps> = ({
                           <strong>{p.name}</strong> 节点明细（真实地址仅超管可见；租户端已自动隐去域名/IP/端口）
                         </div>
                         <div style={{ maxHeight: 300, overflowY: "auto", border: "1px solid var(--border)", borderRadius: 8, background: "var(--surface-1)" }}>
-                          <div className="table-row head" style={{ gridTemplateColumns: "1.1fr 66px 1.1fr 70px 96px 68px", fontSize: 11 }}>
-                            <span>节点名称</span><span>协议</span><span>真实服务器 : 端口</span><span>全站绑定</span><span>状态 / 延时</span><span style={{ textAlign: "right" }}>单测</span>
+                          <div className="table-row head" style={{ gridTemplateColumns: "1.1fr 60px 1.05fr 66px 155px 62px", fontSize: 11 }}>
+                            <span>节点名称</span><span>协议</span><span>真实服务器 : 端口</span><span>全站绑定</span><span>通信 / 握手</span><span style={{ textAlign: "right" }}>单测</span>
                           </div>
                           {p.sub_nodes.map((sn, idx) => {
                             const nk = `${p.id}::${sn.node_key}`;
                             const nBusy = sysNodeBusyKey === nk;
+                            const snHs = sn.handshake_ms ?? 0;
+                            const snTone = sn.latency_ms < 1000 ? "ok" : "warn";
+                            const snTip = sn.ok && snHs > 0
+                              ? `Telegram 通信 ${sn.latency_ms}ms · 首次握手 ${snHs}ms`
+                              : sn.ok && sn.latency_ms > 0
+                                ? `Telegram 通信延时 ${sn.latency_ms}ms`
+                                : undefined;
                             return (
-                              <div key={sn.node_key || idx} className="table-row" style={{ gridTemplateColumns: "1.1fr 66px 1.1fr 70px 96px 68px", padding: "6px 12px", fontSize: 12 }}>
+                              <div key={sn.node_key || idx} className="table-row" style={{ gridTemplateColumns: "1.1fr 60px 1.05fr 66px 155px 62px", padding: "6px 12px", fontSize: 12 }}>
                                 <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={sn.name}>{sn.name}</span>
                                 <span className="pill mono">{sn.protocol}</span>
                                 <span className="mono" style={{ color: "var(--ink-2)" }}>{sn.server}:{sn.port}</span>
                                 <span className="mono">{sn.bound_accounts} 号</span>
-                                <span className={`pill ${sn.ok ? "ok" : "danger"}`} style={{ height: 20, fontSize: 11 }}>
-                                  {sn.ok ? (sn.latency_ms > 0 ? `${sn.latency_ms}ms` : "可用") : "异常"}
-                                </span>
+                                <div style={{ display: "inline-flex", alignItems: "center", gap: 5, flexWrap: "wrap", minWidth: 0 }}>
+                                  {sn.ok ? (
+                                    sn.latency_ms > 0 ? (
+                                      <>
+                                        <span className={`pill ${snTone} mono`} style={{ height: 22 }} title={snTip}>
+                                          <i className="dot" />{sn.latency_ms}ms
+                                        </span>
+                                        {snHs > 0 && (
+                                          <span className="mono" style={{ fontSize: 10.5, color: "var(--ink-3)", whiteSpace: "nowrap" }} title={snTip}>
+                                            握手 {snHs}ms
+                                          </span>
+                                        )}
+                                      </>
+                                    ) : (
+                                      <span className="pill ok" style={{ height: 22 }}>
+                                        <i className="dot" />可用 · 未测
+                                      </span>
+                                    )
+                                  ) : (
+                                    <span className="pill danger" style={{ height: 22 }}>
+                                      <i className="dot" />异常
+                                    </span>
+                                  )}
+                                </div>
                                 <div style={{ display: "flex", justifyContent: "flex-end" }}>
                                   <button className="btn btn-sm" style={{ height: 22, padding: "0 7px", fontSize: 11 }} disabled={nBusy} onClick={() => void handleTestSysProxyNode(p.id, sn.node_key)}>
                                     {nBusy ? "测中" : "测速"}
@@ -1665,6 +1883,7 @@ export const PlatformAdminView: React.FC<PlatformAdminViewProps> = ({
               })
             )}
           </div>
+          )}
 
           {tenantProxies.length > 0 && (
             <div className="card" style={{ display: "grid", gap: 8 }}>
@@ -1694,6 +1913,11 @@ export const PlatformAdminView: React.FC<PlatformAdminViewProps> = ({
                         <strong>{tp.name}</strong>
                         <span className="pill">{tp.proxy_type}</span>
                         <span className="mono" style={{ fontSize: 11, color: "var(--ink-3)" }}>{tp.nodes_online}/{tp.nodes_total} 节点</span>
+                        {tp.latency_ms > 0 && (
+                          <span className="mono" style={{ fontSize: 11, color: tp.latency_ms < 1000 ? "var(--ok)" : "var(--warn)" }}>
+                            通信 {tp.latency_ms}ms{(tp.handshake_ms ?? 0) > 0 ? ` · 握手 ${tp.handshake_ms}ms` : ""}
+                          </span>
+                        )}
                         {tp.tenant_name && <span style={{ fontSize: 11, color: "var(--ink-3)" }}>归属：{tp.tenant_name}</span>}
                       </div>
                       <span className="mono" style={{ fontSize: 11, color: "var(--ink-3)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>

@@ -243,6 +243,7 @@ export interface ProxySubNode {
   assigned_port: number;
   ok: boolean;
   latency_ms: number;
+  handshake_ms?: number;
   bound_accounts: number;
   last_error?: string;
 }
@@ -261,6 +262,7 @@ export interface ProxyTestProgress {
   last_node_key?: string;
   last_ok?: boolean;
   last_latency_ms?: number;
+  last_handshake_ms?: number;
   last_error?: string;
   finished?: boolean;
 }
@@ -275,6 +277,7 @@ export interface ProxyNodeItem {
   nodes_total: number;
   nodes_online: number;
   latency_ms: number;
+  handshake_ms?: number;
   status_cls: "ok" | "warn" | "err" | "off";
   status_label: string;
   last_test_result?: string;
@@ -299,6 +302,7 @@ export interface AdminSystemProxyItem {
   nodes_total: number;
   nodes_online: number;
   latency_ms: number;
+  handshake_ms?: number;
   last_test_result: string;
   bound_accounts: number;
   sub_nodes: ProxySubNode[];
@@ -644,11 +648,47 @@ export interface GroupResourceItem {
   active_policy_count?: number;
   ai_profile?: Record<string, unknown>;
   created_at?: string;
+  source?: "system" | "tenant";
+  is_system?: boolean;
+  in_my_library?: boolean;
+}
+
+export interface SystemGroupCatalogMeta {
+  enabled: boolean;
+  available_for_plan: boolean;
+  plan_code: string;
+  allowed_plans: string[];
+  free_limit: number;
+  truncated_by_plan: boolean;
+  total_in_catalog: number;
 }
 
 export interface GroupsListResponse {
   total: number;
   all_total: number;
+  groups_count?: number;
+  channels_count?: number;
+  system_total?: number;
+  tenant_total?: number;
+  untagged_count: number;
+  with_policies_count: number;
+  tag_counts: GroupTagItem[];
+  system_catalog?: SystemGroupCatalogMeta;
+  items: GroupResourceItem[];
+}
+
+export interface AdminSystemGroupsResponse {
+  enabled: boolean;
+  config: {
+    enabled: boolean;
+    allowed_plans: string[];
+    free_limit: number;
+  };
+  plans: Array<{ code: string; name: string }>;
+  total: number;
+  all_total: number;
+  groups_count?: number;
+  channels_count?: number;
   untagged_count: number;
   with_policies_count: number;
   tag_counts: GroupTagItem[];

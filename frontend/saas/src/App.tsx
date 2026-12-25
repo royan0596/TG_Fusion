@@ -393,7 +393,7 @@ export function App() {
       if (accGroupFilter !== "all") accParams.set("group", accGroupFilter);
       if (accStatusFilter !== "all") accParams.set("status", accStatusFilter);
       if (accSearch.trim()) accParams.set("q", accSearch.trim());
-      const grpParams = new URLSearchParams({ limit: "100" });
+      const grpParams = new URLSearchParams({ limit: "100", exclude_channels: "true" });
       if (groupSearch.trim()) grpParams.set("q", groupSearch.trim());
       const crmParams = new URLSearchParams({ limit: "100" });
       if (crmKindFilter !== "all") crmParams.set("kind", crmKindFilter);
@@ -407,7 +407,7 @@ export function App() {
         apiRequest<{ items: CrmItem[]; total?: number; customers_total?: number; contacts_total?: number }>(`/api/saas/crm?${crmParams}`),
         apiRequest<{ items: AccountItem[]; total?: number; groups?: Array<{ name: string; count: number }> }>(`/api/saas/accounts?${accParams}`),
         apiRequest<{ items: AccountGroupItem[]; unassigned_count?: number }>("/api/saas/account-groups"),
-        apiRequest<{ items: GroupResourceItem[]; total?: number }>(`/api/saas/groups?${grpParams}`),
+        apiRequest<{ items: GroupResourceItem[]; total?: number; groups_count?: number }>(`/api/saas/groups?${grpParams}`),
         apiRequest<{ items: KnowledgeBaseItem[] }>("/api/saas/knowledge"),
         apiRequest<{ items: EventLogItem[] }>("/api/saas/logs"),
         apiRequest<AiConfigResponse>("/api/saas/ai/config"),
@@ -433,7 +433,7 @@ export function App() {
       setAccountGroupList(accGrpRes.items);
       setUnassignedAccCount(accGrpRes.unassigned_count ?? 0);
       setGroups(grpRes.items);
-      setGroupsTotal(grpRes.total ?? grpRes.items.length);
+      setGroupsTotal(grpRes.groups_count ?? grpRes.total ?? grpRes.items.length);
       setKbs(kbRes.items);
       setLogs(logRes.items);
       setAiCfg(aiRes);
@@ -472,6 +472,7 @@ export function App() {
                     ...sn,
                     ok: prog.last_ok ?? sn.ok,
                     latency_ms: prog.last_latency_ms ?? sn.latency_ms,
+                    handshake_ms: prog.last_handshake_ms ?? sn.handshake_ms,
                     last_error: prog.last_error ?? sn.last_error,
                   }
                 : sn,
@@ -1637,9 +1638,11 @@ export function App() {
       const res = await apiRequest<{
         ok: boolean;
         latency_ms: number;
+        handshake_ms?: number;
         last_error: string;
         message: string;
         proxy_latency_ms: number;
+        proxy_handshake_ms?: number;
         nodes_online: number;
         nodes_total: number;
       }>(`/api/saas/proxies/${proxyId}/nodes/test`, {
@@ -1655,10 +1658,17 @@ export function App() {
             return {
               ...item,
               latency_ms: res.proxy_latency_ms || item.latency_ms,
+              handshake_ms: res.proxy_handshake_ms || item.handshake_ms,
               nodes_online: res.nodes_online,
               sub_nodes: (item.sub_nodes || []).map((n) =>
                 n.node_key === sn.node_key
-                  ? { ...n, ok: res.ok, latency_ms: res.latency_ms, last_error: res.last_error }
+                  ? {
+                      ...n,
+                      ok: res.ok,
+                      latency_ms: res.latency_ms,
+                      handshake_ms: res.handshake_ms ?? n.handshake_ms,
+                      last_error: res.last_error,
+                    }
                   : n,
               ),
             };
@@ -2679,9 +2689,9 @@ export function App() {
   // =========================================================================
   const ps = proxySummary;
   const psOff = ps ? ps.status === "stopped" || ps.status === "error" : false;
-  const psLedColor = !ps ? "var(--ink-3)" : ps.status === "error" ? "var(--danger)" : ps.status === "stopped" ? "var(--warn)" : "var(--ok)";
-  const psShortLabel = !ps ? "读取中" : ps.status === "error" ? "代理异常" : ps.status === "stopped" ? "代理已停" : ps.status === "degraded" ? "代理运行" : "代理正常";
-  const psFullLabel = !ps ? "代理服务" : ps.status === "error" ? "代理服务异常" : ps.status === "stopped" ? "代理服务维护中" : ps.status === "degraded" ? "运行中 · 部分节点有波动" : "云端代理服务运行中";
+  const psLedColor = !ps ? "var(--ink-3)" : ps.status === "error" ? "var(--danger)" : ps.status === "stopped" || ps.status === "degraded" ? "var(--warn)" : "var(--ok)";
+  const psShortLabel = !ps ? "读取中" : ps.status === "error" ? "代理异常" : ps.status === "stopped" ? "代理已停" : ps.status === "degraded" ? (ps.nodes_online === 0 ? "无可用节点" : "节点偏慢") : "代理运行中";
+  const psFullLabel = !ps ? "代理服务" : ps.status === "error" ? "代理服务异常" : ps.status === "stopped" ? "代理服务维护中" : ps.status === "degraded" ? (ps.nodes_online === 0 ? "运行中 · 暂无可用节点" : "运行中 · 通信偏慢") : "云端代理运行中";
   const psCardCls = !ps ? "" : ps.status === "error" ? "is-error" : ps.status === "stopped" ? "is-warn" : "";
 
   const unreadCount = overview?.kpis.unread_messages ?? 0;
@@ -2912,12 +2922,14 @@ export function App() {
           isMobile ? (
             <button className={`proxy-mini-strip ${psCardCls}`} onClick={() => jumpTo("proxies")}>
               <div style={{ minWidth: 0, flex: 1 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, flexWrap: "wrap" }}>
                   <span className="p-led" style={{ background: psLedColor }} />
                   <strong>{psShortLabel}</strong>
-                  <span className="mono" style={{ fontSize: 11.5, color: "var(--ink-2)" }}>
-                    {ps.proxy_count}代理 · {ps.nodes_online}/{ps.nodes_total}节点
-                  </span>
+                  {!psOff && ps.avg_latency_ms > 0 && (
+                    <span className={`pill ${ps.avg_latency_ms < 1000 ? "ok" : "warn"} mono`} style={{ height: 20, fontSize: 11 }}>
+                      <i className="dot" />通信 {ps.avg_latency_ms}ms
+                    </span>
+                  )}
                 </div>
                 <div className="mono" style={{ fontSize: 11, color: "var(--ink-3)", marginTop: 3, display: "flex", gap: 5, flexWrap: "wrap" }}>
                   {psOff ? (
@@ -2925,12 +2937,7 @@ export function App() {
                       {ps.nodes_total} 节点未就绪 · 点击管理
                     </span>
                   ) : (
-                    <>
-                      <span style={{ color: "var(--ok)" }}>{ps.nodes_healthy}正常</span>
-                      {ps.nodes_slow > 0 && <><span>·</span><span style={{ color: "var(--warn)" }}>{ps.nodes_slow}慢</span></>}
-                      {ps.nodes_offline > 0 && <><span>·</span><span style={{ color: "var(--danger)" }}>{ps.nodes_offline}离线</span></>}
-                      <span>· {ps.avg_latency_ms}ms</span>
-                    </>
+                    <span>{ps.nodes_online}/{ps.nodes_total} 可用节点 · {ps.proxy_count} 条线路</span>
                   )}
                 </div>
               </div>
@@ -2943,25 +2950,30 @@ export function App() {
                   <span className="p-led" style={{ background: psLedColor }} />
                   {psFullLabel}
                 </span>
+                {!psOff && ps.avg_latency_ms > 0 && (
+                  <span
+                    className={`pill ${ps.avg_latency_ms < 1000 ? "ok" : "warn"} mono`}
+                    style={{ height: 22 }}
+                    title="与 Telegram 服务器的真实通信均延"
+                  >
+                    <i className="dot" />通信延时 {ps.avg_latency_ms}ms
+                  </span>
+                )}
                 <span style={{ color: "var(--ink-3)" }}>|</span>
-                <span className="mono" style={{ color: "var(--ink-2)" }}>
-                  代理 <strong>{ps.proxy_count}</strong>（手动{ps.manual_count}·订阅{ps.sub_count}）
-                </span>
-                <span className="mono" style={{ color: "var(--ink-2)" }}>
-                  节点 <strong>{ps.nodes_online}/{ps.nodes_total}</strong>
-                </span>
-                <span className="mono" style={{ fontSize: 12 }}>
-                  {psOff ? (
-                    <span style={{ color: "var(--danger)" }}>已停止/异常</span>
-                  ) : (
-                    <>
-                      <span style={{ color: "var(--ok)" }}>{ps.nodes_healthy}正常</span>
-                      {ps.nodes_slow > 0 && <> · <span style={{ color: "var(--warn)" }}>{ps.nodes_slow}偏慢</span></>}
-                      {ps.nodes_offline > 0 && <> · <span style={{ color: "var(--danger)" }}>{ps.nodes_offline}离线</span></>}
-                    </>
-                  )}
-                </span>
-                {!psOff && <span className="mono" style={{ fontSize: 11.5, color: "var(--ink-3)" }}>均延 {ps.avg_latency_ms}ms</span>}
+                {psOff ? (
+                  <span className="mono" style={{ fontSize: 12, color: "var(--danger)" }}>已停止/异常</span>
+                ) : ps.nodes_online === 0 ? (
+                  <span className="mono" style={{ fontSize: 12, color: "var(--warn)" }}>暂无可用节点</span>
+                ) : (
+                  <>
+                    <span className="mono" style={{ color: "var(--ink-2)" }}>
+                      可用节点 <strong>{ps.nodes_online}</strong>/{ps.nodes_total}
+                    </span>
+                    <span className="mono" style={{ color: "var(--ink-2)" }}>
+                      线路 <strong>{ps.proxy_count}</strong>（手动{ps.manual_count}·订阅{ps.sub_count}）
+                    </span>
+                  </>
+                )}
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
                 {!psOff && (
@@ -2971,29 +2983,6 @@ export function App() {
                 )}
                 <button className="btn btn-sm btn-ghost" onClick={() => jumpTo("proxies")}>管理 <Icon name="chevronRight" size={13} /></button>
               </div>
-            </div>
-          )
-        )}
-
-        {/* Compact Risk Alert */}
-        {overview?.risk_alert && (
-          isMobile ? (
-            <button className="proxy-mini-strip is-error" style={{ padding: "8px 11px", marginBottom: 12 }} onClick={() => jumpTo("accounts")}>
-              <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0, fontSize: 12 }}>
-                <span style={{ color: "var(--danger)", display: "inline-flex" }}><Icon name="alert" size={14} /></span>
-                <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                  <strong>{overview.risk_alert.handle}</strong> · {overview.risk_alert.reason}
-                </span>
-              </div>
-              <Icon name="chevronRight" size={14} />
-            </button>
-          ) : (
-            <div className="card" style={{ marginBottom: 14, borderColor: "rgba(244,63,94,0.35)", background: "var(--danger-tint)", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, padding: "10px 14px" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 9, fontSize: 12.5 }}>
-                <span style={{ color: "var(--danger)" }}><Icon name="alert" /></span>
-                <span><strong>{overview.risk_alert.handle}</strong> · {overview.risk_alert.reason}，云端租约已自动保护冷却。</span>
-              </div>
-              <button className="btn btn-sm" onClick={() => jumpTo("accounts")}>去账号库处理</button>
             </div>
           )
         )}
@@ -3081,16 +3070,24 @@ export function App() {
               {renderTaskProgress(t)}
               <div style={{ display: "flex", gap: 6 }}>
                 {t.status !== "completed" && (
-                  <button className="btn" style={{ flex: 1, minHeight: 36 }} onClick={() => void toggleTask(t.id)}>
+                  <button className="btn" style={{ flex: 1, minHeight: 36, padding: "0 8px", whiteSpace: "nowrap" }} onClick={() => void toggleTask(t.id)}>
                     <Icon name={t.status === "running" ? "pause" : "play"} size={14} />
                     {t.status === "running" ? "暂停" : "启动"}
                   </button>
                 )}
-                <button className="btn" style={{ flex: 1, minHeight: 36 }} onClick={() => openTaskEditor(t, "basic")}>
+                <button className="btn" style={{ flex: 1, minHeight: 36, padding: "0 8px", whiteSpace: "nowrap" }} onClick={() => openTaskEditor(t, "basic")}>
                   编辑参数
                 </button>
-                <button className="btn" style={{ flex: 1, minHeight: 36 }} onClick={() => openTaskEditor(t, defaultMonitorTab(t.kind))}>
+                <button className="btn" style={{ flex: 1, minHeight: 36, padding: "0 8px", whiteSpace: "nowrap" }} onClick={() => openTaskEditor(t, defaultMonitorTab(t.kind))}>
                   运行数据
+                </button>
+                <button
+                  className="btn btn-danger"
+                  style={{ minHeight: 36, padding: "0 11px", flexShrink: 0, whiteSpace: "nowrap" }}
+                  onClick={() => handleDeleteTask(t)}
+                  title="删除任务"
+                >
+                  删
                 </button>
               </div>
             </div>
@@ -3148,10 +3145,19 @@ export function App() {
         );
       }
       if (sn.latency_ms > 0) {
-        const tone = sn.latency_ms < 160 ? "ok" : "warn";
+        const tone = sn.latency_ms < 1000 ? "ok" : "warn";
+        const hs = sn.handshake_ms ?? 0;
+        const tip = hs > 0 ? `Telegram 通信 ${sn.latency_ms}ms · 首次握手 ${hs}ms` : `Telegram 通信延时 ${sn.latency_ms}ms`;
         return (
-          <span className={`pill ${tone} mono`} style={{ height: 22 }} title={`Telegram 实测延时 ${sn.latency_ms}ms`}>
-            <i className="dot" />{sn.latency_ms}ms
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 5, flexWrap: "wrap", justifyContent: "flex-end" }}>
+            <span className={`pill ${tone} mono`} style={{ height: 22 }} title={tip}>
+              <i className="dot" />{sn.latency_ms}ms
+            </span>
+            {hs > 0 && (
+              <span className="mono" style={{ fontSize: 10.5, color: "var(--ink-3)", whiteSpace: "nowrap" }} title={tip}>
+                握手 {hs}ms
+              </span>
+            )}
           </span>
         );
       }
@@ -3426,7 +3432,7 @@ export function App() {
                     </div>
                   </div>
                   <div style={{ minWidth: 0 }}>
-                    <div style={{ fontSize: 10.5, color: "var(--ink-3)" }}>平均延时</div>
+                    <div style={{ fontSize: 10.5, color: "var(--ink-3)" }}>通信延时</div>
                     <div
                       className="mono"
                       style={{
@@ -3434,11 +3440,16 @@ export function App() {
                         fontWeight: 700,
                         marginTop: 1,
                         whiteSpace: "nowrap",
-                        color: psOff || p.latency_ms <= 0 ? "var(--ink-3)" : p.latency_ms < 160 ? "var(--ok)" : "var(--warn)",
+                        color: psOff || p.latency_ms <= 0 ? "var(--ink-3)" : p.latency_ms < 1000 ? "var(--ok)" : "var(--warn)",
                       }}
                     >
                       {psOff || p.latency_ms <= 0 ? "--" : `${p.latency_ms}ms`}
                     </div>
+                    {!psOff && (p.handshake_ms ?? 0) > 0 && (
+                      <div className="mono" style={{ fontSize: 10.5, color: "var(--ink-3)", whiteSpace: "nowrap" }}>
+                        握手 {p.handshake_ms}ms
+                      </div>
+                    )}
                   </div>
                   <div style={{ minWidth: 0 }}>
                     <div style={{ fontSize: 10.5, color: "var(--ink-3)" }}>已绑账号</div>
@@ -4448,6 +4459,7 @@ export function App() {
   const renderGroupsView = () => (
     <GroupsManagerView
       isMobile={isMobile}
+      isSuperadmin={Boolean(me?.user.is_superadmin) && !me?.support_session}
       notify={notify}
       askConfirm={askConfirm}
       onTotalChange={(n) => setGroupsTotal(n)}

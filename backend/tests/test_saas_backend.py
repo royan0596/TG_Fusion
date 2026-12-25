@@ -147,7 +147,11 @@ def test_saas_multi_tenant_isolation_uploads_ai_and_real_engines(monkeypatch, tm
     async def _fake_tcp_probe(host: str, port: int, timeout: float = 5.0):
         return True, 72, "TCP 握手成功"
 
+    async def _fake_http_probe(host: str, port: int, username: str = "", password: str = ""):
+        return True, 72, 210, "Telegram 通信 72ms（握手 210ms）"
+
     monkeypatch.setattr(proxy_eng, "_probe_socks5_telegram", _fake_socks5_probe)
+    monkeypatch.setattr(proxy_eng, "_probe_http_telegram", _fake_http_probe)
     monkeypatch.setattr(proxy_eng, "_probe_tcp", _fake_tcp_probe)
 
     from saas.app import create_saas_app
@@ -1548,3 +1552,386 @@ def test_system_vs_custom_ai_config_and_token_quota_billing(monkeypatch, tmp_pat
         admin_ai = client.get("/api/saas/admin/ai/config", headers=sup_hdr).json()
         assert admin_ai["stats"]["total_month_tokens"] == 600
         assert admin_ai["stats"]["active_billed_tenants"] == 1
+
+
+def test_system_group_catalog_management_filtering_copy_and_plan_gating(tmp_path):
+    """
+    Verify platform system group catalog end-to-end:
+    1. Non-superadmin receives 403 on admin system-groups endpoints.
+    2. Superadmin can batch import (CSV + plain lines, dedup + merge), edit, attach 21-type policies, bulk-tag, and configure allowed_plans/free_limit.
+    3. Tenants can filter by source=all|system|tenant, see is_system/system_total/tenant_total, and are blocked (403) from mutating system groups.
+    4. Tenants can copy system groups into their own library (deduped in source=all, marked in_my_library=True in source=system, skipped on re-copy).
+    5. Free plan truncation and allowed_plans gating work cleanly (including preventing copy of locked items).
+    6. Superadmin can publish workspace groups into the platform system catalog.
+    """
+    db_url = f"sqlite+aiosqlite:///{(tmp_path / 'saas_sys_groups.db').as_posix()}"
+    configure_database(db_url)
+
+    import asyncio
+    from sqlalchemy import update
+    import saas.database as saas_db
+    from saas.app import create_saas_app
+    from saas.models import User
+
+    app = create_saas_app()
+    with TestClient(app) as client:
+        # Register superadmin
+        sup_reg = client.post(
+            "/api/saas/auth/register",
+            json={
+                "email": "boss-groups@starcore.test",
+                "password": "StrongPassword123!",
+                "workspace_name": "Admin WS",
+                "seed_sample": False,
+            },
+        )
+        assert sup_reg.status_code == 201, sup_reg.text
+        sup_uid = sup_reg.json()["user"]["id"]
+        sup_hdr = {"Authorization": f"Bearer {sup_reg.json()['access_token']}"}
+
+        async def _promote():
+            async with saas_db.SessionLocal() as db:
+                await db.execute(update(User).where(User.id == sup_uid).values(is_superadmin=True))
+                await db.commit()
+
+        asyncio.run(_promote())
+
+        # Register normal tenant
+        u_reg = client.post(
+            "/api/saas/auth/register",
+            json={
+                "email": "tenant-groups@starcore.test",
+                "password": "StrongPassword123!",
+                "workspace_name": "Tenant WS",
+                "seed_sample": False,
+            },
+        )
+        assert u_reg.status_code == 201, u_reg.text
+        u_tid = u_reg.json()["tenant"]["id"]
+        u_hdr = {"Authorization": f"Bearer {u_reg.json()['access_token']}"}
+
+        # 1. Non-superadmin denied
+        assert client.get("/api/saas/admin/system-groups", headers=u_hdr).status_code == 403
+
+        # 2. Superadmin CSV import + duplicate skip + merge update
+        csv_text = (
+            "link,title,kind,language,member_count,permission,tags,note\n"
+            "https://t.me/sys_web3_cn,Web3 中文大群,group,zh,12000,可发言,Web3|中文,优质交流群\n"
+            "@sys_ecom_en,CrossBorder Hub,group,en,8500,可发言,跨境电商,英语区\n"
+            "https://t.me/sys_news_ch,行业资讯频道,channel,zh,3000,禁言/仅浏览,资讯,仅发布\n"
+            "https://t.me/sys_web3_cn,重复链接应跳过,group,zh,12000,可发言,重复标签,\n"
+        )
+        imp1 = client.post(
+            "/api/saas/admin/system-groups/import",
+            headers=sup_hdr,
+            json={"raw_text": csv_text, "update_existing": False},
+        )
+        assert imp1.status_code == 200, imp1.text
+        assert imp1.json()["created"] == 3
+        assert imp1.json()["skipped"] == 1
+
+        # Import plain lines with update_existing=True to merge tag on existing + add 1 new
+        imp2 = client.post(
+            "/api/saas/admin/system-groups/import",
+            headers=sup_hdr,
+            json={
+                "raw_text": "https://t.me/sys_web3_cn\n@sys_small_grp\nnot a valid link!!!",
+                "default_tags": ["精选"],
+                "update_existing": True,
+            },
+        )
+        assert imp2.status_code == 200, imp2.text
+        assert imp2.json()["created"] == 1
+        assert imp2.json()["updated"] == 1
+        assert imp2.json()["invalid"] == 1
+
+        # List, edit, attach policy, bulk-tag
+        adm_list = client.get("/api/saas/admin/system-groups?limit=50", headers=sup_hdr)
+        assert adm_list.status_code == 200, adm_list.text
+        assert adm_list.json()["all_total"] == 4
+        sys_items = adm_list.json()["items"]
+        web3_item = next(x for x in sys_items if "sys_web3_cn" in x["link"])
+        assert "精选" in web3_item["tags"] and "Web3" in web3_item["tags"]
+
+        upd = client.patch(
+            f"/api/saas/admin/system-groups/{web3_item['id']}",
+            headers=sup_hdr,
+            json={"member_count": 15000, "note": "已更新备注"},
+        )
+        assert upd.status_code == 200, upd.text
+        assert upd.json()["item"]["member_count"] == 15000
+
+        pol_add = client.post(
+            f"/api/saas/admin/system-groups/{web3_item['id']}/policies",
+            headers=sup_hdr,
+            json={"rule_key": "content.photo", "action": "warn", "note": "禁止图片广告"},
+        )
+        assert pol_add.status_code == 200, pol_add.text
+        assert pol_add.json()["active_policy_count"] == 1
+        pol_id = pol_add.json()["manual_policies"][0]["id"]
+
+        b_tag = client.post(
+            "/api/saas/admin/system-groups/bulk-tags",
+            headers=sup_hdr,
+            json={"group_ids": [web3_item["id"]], "tags": ["官方推荐"], "mode": "add"},
+        )
+        assert b_tag.status_code == 200 and b_tag.json()["updated"] == 1
+
+        # Enable catalog for all plans with free_limit=2
+        cfg_res = client.put(
+            "/api/saas/admin/system-groups/config",
+            headers=sup_hdr,
+            json={"enabled": True, "allowed_plans": [], "free_limit": 2},
+        )
+        assert cfg_res.status_code == 200, cfg_res.text
+
+        # Tenant adds 1 own group
+        own_add = client.post(
+            "/api/saas/groups",
+            headers=u_hdr,
+            json={"link": "https://t.me/tenant_private_grp", "title": "我的私有群", "tags": ["私域"]},
+        )
+        assert own_add.status_code == 201, own_add.text
+
+        # 3. Source filtering (default pro plan sees all 4 system + 1 own = 5)
+        g_all = client.get("/api/saas/groups?source=all", headers=u_hdr).json()
+        assert g_all["all_total"] == 5
+        assert g_all["system_total"] == 4
+        assert g_all["tenant_total"] == 1
+
+        g_sys = client.get("/api/saas/groups?source=system", headers=u_hdr).json()
+        assert len(g_sys["items"]) == 4
+        assert all(x["is_system"] is True and x["source"] == "system" for x in g_sys["items"])
+
+        g_ten = client.get("/api/saas/groups?source=tenant", headers=u_hdr).json()
+        assert len(g_ten["items"]) == 1
+        assert g_ten["items"][0]["is_system"] is False
+
+        # Tenant cannot mutate/delete system group or its policies
+        assert client.patch(f"/api/saas/groups/{web3_item['id']}", headers=u_hdr, json={"title": "hacked"}).status_code == 403
+        assert client.delete(f"/api/saas/groups/{web3_item['id']}", headers=u_hdr).status_code == 403
+        assert client.delete(f"/api/saas/groups/{web3_item['id']}/policies/{pol_id}", headers=u_hdr).status_code == 403
+
+        # 4. Copy system group to tenant library -> deduped in all, marked in_my_library in system, re-copy skipped
+        cp1 = client.post(
+            "/api/saas/groups/copy-from-system",
+            headers=u_hdr,
+            json={"group_ids": [web3_item["id"]]},
+        )
+        assert cp1.status_code == 200, cp1.text
+        assert cp1.json()["copied"] == 1 and cp1.json()["skipped"] == 0
+        assert cp1.json()["items"][0]["active_policy_count"] == 1
+
+        cp2 = client.post(
+            "/api/saas/groups/copy-from-system",
+            headers=u_hdr,
+            json={"group_ids": [web3_item["id"]]},
+        )
+        assert cp2.status_code == 200 and cp2.json()["copied"] == 0 and cp2.json()["skipped"] == 1
+
+        g_all_after = client.get("/api/saas/groups?source=all", headers=u_hdr).json()
+        assert g_all_after["tenant_total"] == 2
+        assert g_all_after["system_total"] == 4
+        assert g_all_after["all_total"] == 5  # collapsed duplicate!
+
+        g_sys_after = client.get("/api/saas/groups?source=system", headers=u_hdr).json()
+        web3_sys_view = next(x for x in g_sys_after["items"] if x["id"] == web3_item["id"])
+        assert web3_sys_view["in_my_library"] is True
+
+        # 5. Free plan truncation & allowed_plans gating
+        set_free = client.patch(
+            f"/api/saas/admin/tenants/{u_tid}",
+            headers=sup_hdr,
+            json={"plan_code": "free"},
+        )
+        assert set_free.status_code == 200, set_free.text
+
+        g_sys_free = client.get("/api/saas/groups?source=system", headers=u_hdr).json()
+        assert g_sys_free["system_total"] == 2
+        assert g_sys_free["system_catalog"]["truncated_by_plan"] is True
+        assert g_sys_free["system_catalog"]["total_in_catalog"] == 4
+
+        # Cannot copy locked system item (smallest group outside top 2)
+        small_item = next(x for x in sys_items if "sys_small_grp" in x["link"])
+        cp_locked = client.post(
+            "/api/saas/groups/copy-from-system",
+            headers=u_hdr,
+            json={"group_ids": [small_item["id"]]},
+        )
+        assert cp_locked.status_code == 200 and cp_locked.json()["copied"] == 0
+
+        # Gate to pro/team only -> free tenant sees 0 system items & gets 403 on copy
+        gate_res = client.put(
+            "/api/saas/admin/system-groups/config",
+            headers=sup_hdr,
+            json={"enabled": True, "allowed_plans": ["pro", "team"], "free_limit": 0},
+        )
+        assert gate_res.status_code == 200
+        g_sys_gated = client.get("/api/saas/groups?source=system", headers=u_hdr).json()
+        assert g_sys_gated["system_total"] == 0
+        assert g_sys_gated["system_catalog"]["available_for_plan"] is False
+        assert client.post("/api/saas/groups/copy-from-system", headers=u_hdr, json={"group_ids": [web3_item["id"]]}).status_code == 403
+
+        # 6. Superadmin publishes workspace group to system catalog
+        ws_grp = client.post(
+            "/api/saas/groups",
+            headers=sup_hdr,
+            json={"link": "https://t.me/admin_collected_grp", "title": "超管采集群", "tags": ["新采集"]},
+        )
+        assert ws_grp.status_code == 201, ws_grp.text
+        pub = client.post(
+            "/api/saas/admin/system-groups/publish-from-workspace",
+            headers=sup_hdr,
+            json={"group_ids": [ws_grp.json()["id"]], "extra_tags": ["已审核"]},
+        )
+        assert pub.status_code == 200, pub.text
+        assert pub.json()["created"] == 1
+        adm_after = client.get("/api/saas/admin/system-groups", headers=sup_hdr).json()
+        assert adm_after["all_total"] == 5
+        pub_item = next(x for x in adm_after["items"] if "admin_collected_grp" in x["link"])
+        assert "新采集" in pub_item["tags"] and "已审核" in pub_item["tags"]
+
+        # Delete policy & bulk delete
+        del_pol = client.delete(f"/api/saas/admin/system-groups/{web3_item['id']}/policies/{pol_id}", headers=sup_hdr)
+        assert del_pol.status_code == 200 and del_pol.json()["active_policy_count"] == 0
+        b_del = client.post("/api/saas/admin/system-groups/bulk-delete", headers=sup_hdr, json={"group_ids": [small_item["id"]]})
+        assert b_del.status_code == 200 and b_del.json()["deleted"] == 1
+
+        # 7. Group vs seed channel separation across tenant, admin, links_only, and asset-group-preview
+        gate_open = client.put(
+            "/api/saas/admin/system-groups/config",
+            headers=sup_hdr,
+            json={"enabled": True, "allowed_plans": [], "free_limit": 0},
+        )
+        assert gate_open.status_code == 200
+
+        t_groups_only = client.get("/api/saas/groups?source=all&exclude_channels=true", headers=u_hdr).json()
+        assert t_groups_only["channels_count"] == 1
+        assert t_groups_only["groups_count"] == t_groups_only["all_total"]
+        assert all(x["kind"] != "channel" for x in t_groups_only["items"])
+
+        t_links_only = client.get("/api/saas/groups?source=all&exclude_channels=true&links_only=true", headers=u_hdr).json()
+        assert all("sys_news_ch" not in lk for lk in t_links_only["links"])
+
+        t_channels_only = client.get("/api/saas/groups?source=all&kind=channel", headers=u_hdr).json()
+        assert len(t_channels_only["items"]) == 1
+        assert "sys_news_ch" in t_channels_only["items"][0]["link"]
+
+        adm_grp_only = client.get("/api/saas/admin/system-groups?exclude_channels=true", headers=sup_hdr).json()
+        assert adm_grp_only["channels_count"] == 1
+        assert all(x["kind"] != "channel" for x in adm_grp_only["items"])
+        adm_ch_only = client.get("/api/saas/admin/system-groups?kind=channel", headers=sup_hdr).json()
+        assert len(adm_ch_only["items"]) == 1 and "sys_news_ch" in adm_ch_only["items"][0]["link"]
+
+        # asset-group-preview excludes known broadcast channels automatically
+        from saas.models import Account, AccountJoinedGroup
+
+        async def _seed_joined():
+            async with saas_db.SessionLocal() as db:
+                acc = Account(
+                    tenant_id=u_tid,
+                    phone="+15550009999",
+                    display_name="Preview Acc",
+                    handle="@preview_acc",
+                    group_name="默认分组",
+                    status="offline",
+                )
+                db.add(acc)
+                await db.flush()
+                db.add(
+                    AccountJoinedGroup(
+                        tenant_id=u_tid,
+                        account_id=acc.id,
+                        tg_chat_id="-100111",
+                        title="Web3 中文大群",
+                        link="https://t.me/sys_web3_cn",
+                        member_count=15000,
+                        permission="可发言",
+                    )
+                )
+                db.add(
+                    AccountJoinedGroup(
+                        tenant_id=u_tid,
+                        account_id=acc.id,
+                        tg_chat_id="-100222",
+                        title="行业资讯频道",
+                        link="https://t.me/sys_news_ch",
+                        member_count=3000,
+                        permission="禁言/仅浏览",
+                    )
+                )
+                await db.commit()
+                return acc.id
+
+        acc_id = asyncio.run(_seed_joined())
+        prev_res = client.post(
+            "/api/saas/tasks/asset-group-preview",
+            headers=u_hdr,
+            json={"account_ids": [acc_id]},
+        )
+        assert prev_res.status_code == 200, prev_res.text
+        prev_links = [it["link"] for it in prev_res.json()["items"]]
+        assert "https://t.me/sys_web3_cn" in prev_links
+        assert "https://t.me/sys_news_ch" not in prev_links
+
+
+def test_proxy_probe_splits_communication_rtt_and_handshake_ms(monkeypatch, tmp_path):
+    """
+    Verify dual-metric Telegram proxy probing:
+    - Both SOCKS5 and HTTP manual proxies report communication RTT (`latency_ms`) and MTProto `handshake_ms`.
+    - Overview `avg_latency_ms` exposes only communication RTT, while proxy pool items expose both metrics.
+    """
+    db_url = f"sqlite+aiosqlite:///{(tmp_path / 'saas_probe_rtt.db').as_posix()}"
+    configure_database(db_url)
+
+    import saas.runtime.proxy_engine as proxy_eng
+    from saas.app import create_saas_app
+
+    async def _fake_socks5(host: str, port: int, username: str = "", password: str = ""):
+        return True, 85, 620, "Telegram 通信 85ms（握手 620ms）"
+
+    async def _fake_http(host: str, port: int, username: str = "", password: str = ""):
+        return True, 95, 740, "Telegram 通信 95ms（握手 740ms）"
+
+    monkeypatch.setattr(proxy_eng, "_probe_socks5_telegram", _fake_socks5)
+    monkeypatch.setattr(proxy_eng, "_probe_http_telegram", _fake_http)
+
+    app = create_saas_app()
+    with TestClient(app) as client:
+        reg = client.post(
+            "/api/saas/auth/register",
+            json={
+                "email": "rtt-probe@starcore.test",
+                "password": "StrongPassword123!",
+                "workspace_name": "RTT WS",
+                "seed_sample": False,
+            },
+        )
+        assert reg.status_code == 201, reg.text
+        hdr = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+
+        s5 = client.post(
+            "/api/saas/proxies",
+            headers=hdr,
+            json={"name": "S5-RTT", "proxy_type": "SOCKS5", "endpoint": "103.42.1.1:1080"},
+        )
+        assert s5.status_code == 201, s5.text
+        hp = client.post(
+            "/api/saas/proxies",
+            headers=hdr,
+            json={"name": "HTTP-RTT", "proxy_type": "HTTP", "endpoint": "103.42.1.2:8080"},
+        )
+        assert hp.status_code == 201, hp.text
+
+        r1 = client.post(f"/api/saas/proxies/{s5.json()['id']}/test", headers=hdr)
+        assert r1.status_code == 200 and r1.json()["latency_ms"] == 85 and r1.json()["handshake_ms"] == 620
+
+        r2 = client.post(f"/api/saas/proxies/{hp.json()['id']}/test", headers=hdr)
+        assert r2.status_code == 200 and r2.json()["latency_ms"] == 95 and r2.json()["handshake_ms"] == 740
+
+        ov = client.get("/api/saas/overview", headers=hdr).json()
+        ps = ov["proxy_summary"]
+        assert ps["avg_latency_ms"] == 90  # pure communication RTT average of 85 and 95
+        by_name = {p["name"]: p for p in ps["items"]}
+        assert by_name["S5-RTT"]["latency_ms"] == 85 and by_name["S5-RTT"]["handshake_ms"] == 620
+        assert by_name["HTTP-RTT"]["latency_ms"] == 95 and by_name["HTTP-RTT"]["handshake_ms"] == 740

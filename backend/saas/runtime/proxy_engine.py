@@ -744,16 +744,20 @@ class SinglePortProxyGateway:
                 if not rid:
                     nc["ok"] = False
                     nc["latency_ms"] = 0
+                    nc["handshake_ms"] = 0
                     nc["last_error"] = "不支持的节点协议"
                 else:
                     nc["node_key"] = nk
                     nc["route_id"] = rid
                     async with sem:
-                        ok, ms, msg = await _probe_socks5_telegram(
-                            GATEWAY_SOCKS_HOST, probe_port, f"tmp_{rid}", ephemeral_secret
+                        ok, rtt_ms, hs_ms, msg = _unpack_probe_result(
+                            await _probe_socks5_telegram(
+                                GATEWAY_SOCKS_HOST, probe_port, f"tmp_{rid}", ephemeral_secret
+                            )
                         )
                     nc["ok"] = ok
-                    nc["latency_ms"] = ms
+                    nc["latency_ms"] = rtt_ms
+                    nc["handshake_ms"] = hs_ms
                     if ok:
                         nc["last_error"] = ""
                     else:
@@ -1035,17 +1039,36 @@ async def _probe_tcp(host: str, port: int, timeout: float = 2.5) -> tuple[bool, 
         return False, 0, f"连接失败：{exc}"
 
 
-async def _probe_socks5_telegram(host: str, port: int, username: str = "", password: str = "") -> tuple[bool, int, str]:
-    """Fast, REAL Telegram MTProto handshake over SOCKS5 (capped at ~6s, 1 retry max)."""
+def _unpack_probe_result(res: tuple) -> tuple[bool, int, int, str]:
+    """Accept either 4-tuple (ok, rtt_ms, handshake_ms, msg) or legacy 3-tuple (ok, ms, msg)."""
+    if len(res) >= 4:
+        return bool(res[0]), int(res[1] or 0), int(res[2] or 0), str(res[3] or "")
+    return bool(res[0]), int(res[1] or 0), 0, str(res[2] or "")
+
+
+async def _probe_telegram_proxy(
+    proxy_proto: int,
+    host: str,
+    port: int,
+    username: str = "",
+    password: str = "",
+) -> tuple[bool, int, int, str]:
+    """
+    REAL Telegram probe over SOCKS5 / HTTP proxy returning:
+        (ok, communication_rtt_ms, handshake_ms, message)
+    1. `handshake_ms`: full MTProto connect + DH key exchange (`client.connect()`).
+    2. `communication_rtt_ms`: lightweight `PingRequest` round-trip AFTER connected (true communication latency).
+    """
     tcp_ok, _, tcp_msg = await _probe_tcp(host, port, timeout=2.5)
     if not tcp_ok:
-        return False, 0, f"代理端口不可达（{tcp_msg}）"
+        return False, 0, 0, f"代理端口不可达（{tcp_msg}）"
 
-    import socks
+    import random
     from telethon import TelegramClient
     from telethon.sessions import MemorySession
+    from telethon.tl.functions import PingRequest
 
-    proxy_tuple: tuple = (socks.SOCKS5, host, port, True, username, password) if username else (socks.SOCKS5, host, port)
+    proxy_tuple: tuple = (proxy_proto, host, port, True, username, password) if username else (proxy_proto, host, port)
     env = OFFICIAL_API_ENVIRONMENTS.get(TELEGRAM_TEST_API_ID, {})
     client = TelegramClient(
         MemorySession(),
@@ -1060,22 +1083,44 @@ async def _probe_socks5_telegram(host: str, port: int, username: str = "", passw
         request_retries=1,
         timeout=6,
     )
-    t0 = time.perf_counter()
+    hs_ms = 0
+    t_hs = time.perf_counter()
     try:
         await asyncio.wait_for(client.connect(), timeout=8.5)
-        ms = max(1, int((time.perf_counter() - t0) * 1000))
-        if client.is_connected():
-            return True, ms, f"Telegram DC 握手成功（{ms}ms）"
-        return False, 0, "Telegram DC 握手失败"
+        hs_ms = max(1, int((time.perf_counter() - t_hs) * 1000))
+        if not client.is_connected():
+            return False, 0, 0, "Telegram DC 握手失败"
+        t_rtt = time.perf_counter()
+        try:
+            await asyncio.wait_for(
+                client(PingRequest(ping_id=random.randint(1, (1 << 62) - 1))),
+                timeout=4.5,
+            )
+            rtt_ms = max(1, int((time.perf_counter() - t_rtt) * 1000))
+        except asyncio.TimeoutError:
+            return False, 0, hs_ms, f"Telegram 握手成功但通信超时（握手 {hs_ms}ms）"
+        return True, rtt_ms, hs_ms, f"Telegram 通信 {rtt_ms}ms（握手 {hs_ms}ms）"
     except asyncio.TimeoutError:
-        return False, 0, "Telegram MTProto 握手超时（8.5s）"
+        return False, 0, 0, "Telegram MTProto 握手超时（8.5s）"
     except Exception as exc:
-        return False, 0, f"握手失败：{str(exc)[:120]}"
+        return False, 0, hs_ms, f"握手失败：{str(exc)[:120]}"
     finally:
         try:
             await asyncio.wait_for(client.disconnect(), timeout=1.5)
         except Exception:
             pass
+
+
+async def _probe_socks5_telegram(host: str, port: int, username: str = "", password: str = "") -> tuple[bool, int, int, str]:
+    import socks
+
+    return await _probe_telegram_proxy(socks.SOCKS5, host, port, username, password)
+
+
+async def _probe_http_telegram(host: str, port: int, username: str = "", password: str = "") -> tuple[bool, int, int, str]:
+    import socks
+
+    return await _probe_telegram_proxy(socks.HTTP, host, port, username, password)
 
 
 async def test_single_proxy_real(
@@ -1134,6 +1179,7 @@ async def test_single_proxy_real(
                         "last_node_key": str(nc.get("node_key") or ""),
                         "last_ok": bool(nc.get("ok")),
                         "last_latency_ms": int(nc.get("latency_ms") or 0),
+                        "last_handshake_ms": int(nc.get("handshake_ms") or 0),
                         "last_error": str(nc.get("last_error") or ""),
                         "finished": False,
                     }
@@ -1165,6 +1211,7 @@ async def test_single_proxy_real(
             return {"ok": False, "message": proxy.last_test_result}
 
         latencies = [int(n.get("latency_ms") or 0) for n in updated_nodes if n.get("ok") and int(n.get("latency_ms") or 0) > 0]
+        handshakes = [int(n.get("handshake_ms") or 0) for n in updated_nodes if n.get("ok") and int(n.get("handshake_ms") or 0) > 0]
         ok_cnt = sum(1 for n in updated_nodes if n.get("ok"))
 
         proxy.subscription_nodes = updated_nodes
@@ -1172,10 +1219,12 @@ async def test_single_proxy_real(
         proxy.nodes_online = ok_cnt
         proxy.is_valid = ok_cnt > 0
         proxy.latency_ms = round(sum(latencies) / len(latencies)) if latencies else 0
-        proxy.last_test_result = (
-            f"实测通过 {ok_cnt}/{len(updated_nodes)} 节点"
-            + (f"（均延 {proxy.latency_ms}ms，测速路由已自动释放）" if latencies else "（均无法连 Telegram）")
-        )
+        proxy.handshake_ms = round(sum(handshakes) / len(handshakes)) if handshakes else 0
+        if latencies:
+            hs_txt = f" · 握手 {proxy.handshake_ms}ms" if proxy.handshake_ms > 0 else ""
+            proxy.last_test_result = f"实测通过 {ok_cnt}/{len(updated_nodes)} 节点（通信 {proxy.latency_ms}ms{hs_txt}，测速路由已自动释放）"
+        else:
+            proxy.last_test_result = f"实测通过 {ok_cnt}/{len(updated_nodes)} 节点（均无法连 Telegram）"
         proxy.last_tested_at = utcnow()
         if on_progress is not None:
             await on_progress(
@@ -1196,6 +1245,7 @@ async def test_single_proxy_real(
         return {
             "ok": proxy.is_valid,
             "latency_ms": proxy.latency_ms,
+            "handshake_ms": proxy.handshake_ms,
             "nodes_online": ok_cnt,
             "nodes_total": len(updated_nodes),
             "message": proxy.last_test_result,
@@ -1229,14 +1279,17 @@ async def test_single_proxy_real(
             }
         )
     if proxy.proxy_type.upper() == "SOCKS5":
-        ok, ms, msg = await _probe_socks5_telegram(host, port, proxy.username, pwd)
+        ok, ms, hs_ms, msg = _unpack_probe_result(await _probe_socks5_telegram(host, port, proxy.username, pwd))
+    elif proxy.proxy_type.upper() == "HTTP":
+        ok, ms, hs_ms, msg = _unpack_probe_result(await _probe_http_telegram(host, port, proxy.username, pwd))
     else:
-        ok, ms, msg = await _probe_tcp(host, port)
+        ok, ms, hs_ms, msg = _unpack_probe_result(await _probe_tcp(host, port))
 
     proxy.is_valid = ok
     proxy.nodes_total = 1
     proxy.nodes_online = 1 if ok else 0
     proxy.latency_ms = ms
+    proxy.handshake_ms = hs_ms
     proxy.last_test_result = msg
     proxy.last_tested_at = utcnow()
     if on_progress is not None:
@@ -1251,11 +1304,12 @@ async def test_single_proxy_real(
                 "ok_count": 1 if ok else 0,
                 "failed_count": 0 if ok else 1,
                 "avg_latency_ms": ms,
+                "last_handshake_ms": hs_ms,
                 "current_node": msg,
                 "finished": True,
             }
         )
-    return {"ok": ok, "latency_ms": ms, "message": msg}
+    return {"ok": ok, "latency_ms": ms, "handshake_ms": hs_ms, "message": msg}
 
 
 async def test_single_subscription_node_real(
@@ -1300,7 +1354,9 @@ async def test_single_subscription_node_real(
 
     ok_cnt = sum(1 for n in nodes if n.get("ok"))
     latencies = [int(n.get("latency_ms") or 0) for n in nodes if n.get("ok") and int(n.get("latency_ms") or 0) > 0]
+    handshakes = [int(n.get("handshake_ms") or 0) for n in nodes if n.get("ok") and int(n.get("handshake_ms") or 0) > 0]
     avg_lat = round(sum(latencies) / len(latencies)) if latencies else 0
+    avg_hs = round(sum(handshakes) / len(handshakes)) if handshakes else 0
 
     proxy.subscription_nodes = nodes
     proxy.nodes_total = len(nodes)
@@ -1308,12 +1364,18 @@ async def test_single_subscription_node_real(
     proxy.is_valid = ok_cnt > 0
     if avg_lat > 0:
         proxy.latency_ms = avg_lat
+    if avg_hs > 0:
+        proxy.handshake_ms = avg_hs
     proxy.last_tested_at = utcnow()
 
     node_ok = bool(updated_node.get("ok"))
     node_ms = int(updated_node.get("latency_ms") or 0)
+    node_hs = int(updated_node.get("handshake_ms") or 0)
     node_err = str(updated_node.get("last_error") or "")
-    msg = f"{node_name}：Telegram 握手成功（{node_ms}ms）" if node_ok else f"{node_name}：{node_err or '不可用'}"
+    if node_ok:
+        msg = f"{node_name}：通信 {node_ms}ms" + (f"（握手 {node_hs}ms）" if node_hs > 0 else "")
+    else:
+        msg = f"{node_name}：{node_err or '不可用'}"
 
     if on_progress is not None:
         await on_progress(
@@ -1331,6 +1393,7 @@ async def test_single_subscription_node_real(
                 "last_node_key": node_key,
                 "last_ok": node_ok,
                 "last_latency_ms": node_ms,
+                "last_handshake_ms": node_hs,
                 "last_error": node_err,
                 "finished": True,
             }
@@ -1342,9 +1405,11 @@ async def test_single_subscription_node_real(
         "node_key": node_key,
         "name": node_name,
         "latency_ms": node_ms,
+        "handshake_ms": node_hs,
         "last_error": node_err,
         "message": msg,
         "proxy_latency_ms": proxy.latency_ms,
+        "proxy_handshake_ms": proxy.handshake_ms,
         "nodes_online": ok_cnt,
         "nodes_total": len(nodes),
     }
@@ -1905,7 +1970,14 @@ class SystemProxyProbeScheduler:
                             tested += 1
                             total_online += int(p.nodes_online or 0)
                             total_nodes += max(1, int(p.nodes_total or 1))
-                            lat_txt = f"{int(p.latency_ms or 0)}ms" if int(p.latency_ms or 0) > 0 else "--"
+                            lat_val = int(p.latency_ms or 0)
+                            hs_val = int(getattr(p, "handshake_ms", 0) or 0)
+                            if lat_val > 0 and hs_val > 0:
+                                lat_txt = f"通信{lat_val}ms·握{hs_val}ms"
+                            elif lat_val > 0:
+                                lat_txt = f"通信{lat_val}ms"
+                            else:
+                                lat_txt = "--"
                             parts.append(f"{p.short_name or p.name}({p.nodes_online}/{p.nodes_total}·{lat_txt})")
                         except Exception as exc:
                             parts.append(f"{p.short_name or p.name}(失败:{str(exc)[:40]})")
@@ -1981,11 +2053,17 @@ class SystemProxyProbeScheduler:
                         )
                     ).all()
                     if sys_rows:
+                        needs_hs_backfill = any(
+                            bool(r.is_valid)
+                            and int(r.latency_ms or 0) > 0
+                            and int(getattr(r, "handshake_ms", 0) or 0) == 0
+                            for r in sys_rows
+                        )
                         oldest_ts = min(
                             (r.last_tested_at for r in sys_rows if r.last_tested_at is not None),
                             default=None,
                         )
-                        if oldest_ts is None:
+                        if oldest_ts is None or needs_hs_backfill:
                             wait_sec = 0.0
                         else:
                             now_dt = utcnow()

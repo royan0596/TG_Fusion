@@ -227,6 +227,7 @@ class ProxyServer(Base):
     nodes_total: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     nodes_online: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     latency_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    handshake_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     is_valid: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     is_system: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

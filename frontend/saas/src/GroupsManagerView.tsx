@@ -5,6 +5,7 @@ import {
   type GroupResourceItem,
   type GroupsListResponse,
   type GroupTagItem,
+  type SystemGroupCatalogMeta,
   uploadTargetListFile,
 } from "./api";
 
@@ -19,6 +20,7 @@ export interface ConfirmDialogOptions {
 
 interface GroupsManagerViewProps {
   isMobile: boolean;
+  isSuperadmin?: boolean;
   notify: (msg: string, tone?: "ok" | "warn" | "danger") => void;
   askConfirm: (opts: ConfirmDialogOptions) => void;
   onTotalChange?: (total: number) => void;
@@ -97,7 +99,7 @@ const TAG_SWATCHES = [
   "#6B7280",
 ];
 
-function formatPolicySummary(p: GroupPolicyItem): string {
+export function formatPolicySummary(p: GroupPolicyItem): string {
   const opt = POLICY_OPTION_MAP.get(p.rule_key);
   let label = opt?.label || p.rule_key;
   if (opt?.paramField && p.params?.[opt.paramField.key]) {
@@ -126,6 +128,7 @@ function csvCell(val: unknown): string {
 
 export const GroupsManagerView: React.FC<GroupsManagerViewProps> = ({
   isMobile,
+  isSuperadmin = false,
   notify,
   askConfirm,
   onTotalChange,
@@ -135,14 +138,21 @@ export const GroupsManagerView: React.FC<GroupsManagerViewProps> = ({
   const [items, setItems] = useState<GroupResourceItem[]>([]);
   const [total, setTotal] = useState(0);
   const [allTotal, setAllTotal] = useState(0);
+  const [groupsCount, setGroupsCount] = useState(0);
+  const [channelsCount, setChannelsCount] = useState(0);
+  const [systemTotal, setSystemTotal] = useState(0);
+  const [tenantTotal, setTenantTotal] = useState(0);
+  const [systemCatalog, setSystemCatalog] = useState<SystemGroupCatalogMeta | null>(null);
   const [untaggedCount, setUntaggedCount] = useState(0);
   const [withPoliciesCount, setWithPoliciesCount] = useState(0);
   const [tagCounts, setTagCounts] = useState<GroupTagItem[]>([]);
 
+  // Primary view tab: Groups library vs Seed Channels (for batch group-link collection only)
+  const [viewTab, setViewTab] = useState<"groups" | "channels">("groups");
   // Filters & pagination
+  const [sourceFilter, setSourceFilter] = useState<"all" | "system" | "tenant">("all");
   const [searchText, setSearchText] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
-  const [kindFilter, setKindFilter] = useState("all");
   const [permFilter, setPermFilter] = useState("all");
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [showUntagged, setShowUntagged] = useState(false);
@@ -157,6 +167,9 @@ export const GroupsManagerView: React.FC<GroupsManagerViewProps> = ({
 
   // Row multi-selection
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [selectedSourceMap, setSelectedSourceMap] = useState<Record<string, "system" | "tenant">>({});
+  const [copyingId, setCopyingId] = useState<string | null>(null);
+  const [collectingId, setCollectingId] = useState<string | null>(null);
   const [bulkBusy, setBulkBusy] = useState<string | null>(null);
   const [refreshingId, setRefreshingId] = useState<string | null>(null);
 
@@ -210,8 +223,13 @@ export const GroupsManagerView: React.FC<GroupsManagerViewProps> = ({
       const qs = new URLSearchParams();
       qs.set("limit", String(pageSize));
       qs.set("offset", String(pageIdx * pageSize));
+      if (sourceFilter !== "all") qs.set("source", sourceFilter);
       if (debouncedQuery) qs.set("q", debouncedQuery);
-      if (kindFilter !== "all") qs.set("kind", kindFilter);
+      if (viewTab === "channels") {
+        qs.set("kind", "channel");
+      } else {
+        qs.set("exclude_channels", "true");
+      }
       if (permFilter !== "all") qs.set("permission", permFilter);
       if (selectedTags.length > 0) qs.set("tags", selectedTags.join(","));
       if (showUntagged) qs.set("untagged", "true");
@@ -221,28 +239,49 @@ export const GroupsManagerView: React.FC<GroupsManagerViewProps> = ({
       setItems(data.items || []);
       setTotal(data.total ?? 0);
       setAllTotal(data.all_total ?? data.total ?? 0);
+      setGroupsCount(data.groups_count ?? (viewTab === "groups" ? (data.all_total ?? data.total ?? 0) : 0));
+      setChannelsCount(data.channels_count ?? (viewTab === "channels" ? (data.all_total ?? data.total ?? 0) : 0));
+      setSystemTotal(data.system_total ?? 0);
+      setTenantTotal(data.tenant_total ?? 0);
+      if (data.system_catalog) setSystemCatalog(data.system_catalog);
       setUntaggedCount(data.untagged_count ?? 0);
       setWithPoliciesCount(data.with_policies_count ?? 0);
       setTagCounts(data.tag_counts || []);
-      onTotalChange?.(data.all_total ?? data.total ?? 0);
+      setSelectedSourceMap((prev) => {
+        const next = { ...prev };
+        for (const it of data.items || []) {
+          next[it.id] = it.is_system || it.source === "system" ? "system" : "tenant";
+        }
+        return next;
+      });
+      onTotalChange?.(data.groups_count ?? data.all_total ?? data.total ?? 0);
     } catch (e) {
       notify((e as Error).message || "加载群/频道库失败", "danger");
     } finally {
       setLoading(false);
     }
-  }, [debouncedQuery, kindFilter, notify, onTotalChange, onlyWithPolicies, pageIdx, pageSize, permFilter, selectedTags, showUntagged]);
+  }, [debouncedQuery, notify, onTotalChange, onlyWithPolicies, pageIdx, pageSize, permFilter, selectedTags, showUntagged, sourceFilter, viewTab]);
 
   useEffect(() => {
     void fetchGroups();
   }, [fetchGroups]);
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const selectedSystemIds = useMemo(
+    () => selectedIds.filter((id) => selectedSourceMap[id] === "system"),
+    [selectedIds, selectedSourceMap],
+  );
+  const selectedTenantIds = useMemo(
+    () => selectedIds.filter((id) => selectedSourceMap[id] !== "system"),
+    [selectedIds, selectedSourceMap],
+  );
   const pageIds = useMemo(() => items.map((i) => i.id), [items]);
   const allPageSelected = pageIds.length > 0 && pageIds.every((id) => selectedSet.has(id));
   const selectedItemsOnPage = useMemo(() => items.filter((i) => selectedSet.has(i.id)), [items, selectedSet]);
   const tagColorMap = useMemo(() => new Map(tagCounts.map((t) => [t.name, t.color || "#0F6CBD"])), [tagCounts]);
 
-  const toggleSelectOne = (id: string) => {
+  const toggleSelectOne = (id: string, isSys = false) => {
+    setSelectedSourceMap((prev) => ({ ...prev, [id]: isSys ? "system" : "tenant" }));
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
@@ -251,8 +290,75 @@ export const GroupsManagerView: React.FC<GroupsManagerViewProps> = ({
       const pageSet = new Set(pageIds);
       setSelectedIds((prev) => prev.filter((id) => !pageSet.has(id)));
     } else {
+      setSelectedSourceMap((prev) => {
+        const next = { ...prev };
+        for (const it of items) next[it.id] = it.is_system || it.source === "system" ? "system" : "tenant";
+        return next;
+      });
       setSelectedIds((prev) => Array.from(new Set([...prev, ...pageIds])));
     }
+  };
+
+  const handleCopyOneFromSystem = async (g: GroupResourceItem) => {
+    setCopyingId(g.id);
+    try {
+      const res = await apiRequest<{ copied: number; skipped: number }>("/api/saas/groups/copy-from-system", {
+        method: "POST",
+        body: JSON.stringify({ group_ids: [g.id] }),
+      });
+      notify(res.copied > 0 ? `已将「${g.title}」复制到我的群库` : "该群已在你的群库中", res.copied > 0 ? "ok" : "warn");
+      await fetchGroups();
+    } catch (e) {
+      notify((e as Error).message, "danger");
+    } finally {
+      setCopyingId(null);
+    }
+  };
+
+  const handleBulkCopyFromSystem = async () => {
+    if (!selectedSystemIds.length) return;
+    setBulkBusy("copy");
+    try {
+      const res = await apiRequest<{ copied: number; skipped: number }>("/api/saas/groups/copy-from-system", {
+        method: "POST",
+        body: JSON.stringify({ group_ids: selectedSystemIds }),
+      });
+      notify(`复制完成：新增 ${res.copied} 条到我的群库，跳过已存在 ${res.skipped} 条`, "ok");
+      await fetchGroups();
+    } catch (e) {
+      notify((e as Error).message, "danger");
+    } finally {
+      setBulkBusy(null);
+    }
+  };
+
+  const handleBulkPublishToSystem = () => {
+    if (!selectedTenantIds.length) return;
+    askConfirm({
+      title: "发布到平台系统群库",
+      message: `确定将已选 ${selectedTenantIds.length} 条自有群发布到平台公共系统群库吗？`,
+      detail: "发布后会复制一份至系统群库供全体授权租户只读使用，不会影响你自己的原群记录。",
+      confirmLabel: "确认发布",
+      tone: "warn",
+      onConfirm: async () => {
+        setBulkBusy("publish");
+        try {
+          const res = await apiRequest<{ created: number; updated: number; skipped: number }>(
+            "/api/saas/admin/system-groups/publish-from-workspace",
+            {
+              method: "POST",
+              body: JSON.stringify({ group_ids: selectedTenantIds }),
+            },
+          );
+          notify(`已发布至系统群库：新增 ${res.created} 条，跳过重复 ${res.skipped} 条`, "ok");
+          await fetchGroups();
+        } catch (e) {
+          notify((e as Error).message, "danger");
+        } finally {
+          setBulkBusy(null);
+        }
+      },
+    });
   };
 
   const toggleFilterTag = (name: string) => {
@@ -266,10 +372,14 @@ export const GroupsManagerView: React.FC<GroupsManagerViewProps> = ({
     try {
       await apiRequest("/api/saas/groups", {
         method: "POST",
-        body: JSON.stringify({ link, list_type: "手动添加", tags: selectedTags }),
+        body: JSON.stringify(
+          viewTab === "channels"
+            ? { link, kind: "channel", permission: "禁言/仅浏览", list_type: "种子频道", tags: selectedTags }
+            : { link, kind: "group", list_type: "手动添加", tags: selectedTags },
+        ),
       });
       setNewGroupLink("");
-      notify("已添加到群/频道库", "ok");
+      notify(viewTab === "channels" ? "已添加到种子频道库" : "已添加到群组库", "ok");
       await fetchGroups();
     } catch (e) {
       notify((e as Error).message, "danger");
@@ -424,12 +534,12 @@ export const GroupsManagerView: React.FC<GroupsManagerViewProps> = ({
 
   // --- Batch Actions ---
   const handleBulkRefresh = async () => {
-    if (!selectedIds.length) return;
+    if (!selectedTenantIds.length) return;
     setBulkBusy("refresh");
     try {
       const res = await apiRequest<{ ok_count: number; failed_count: number }>("/api/saas/groups/bulk-refresh", {
         method: "POST",
-        body: JSON.stringify({ group_ids: selectedIds }),
+        body: JSON.stringify({ group_ids: selectedTenantIds }),
       });
       notify(`批量探测完成：成功 ${res.ok_count} 条，失败 ${res.failed_count} 条`, res.failed_count > 0 ? "warn" : "ok");
       await fetchGroups();
@@ -437,6 +547,29 @@ export const GroupsManagerView: React.FC<GroupsManagerViewProps> = ({
       notify((e as Error).message, "danger");
     } finally {
       setBulkBusy(null);
+    }
+  };
+
+  const handleCollectOneChannel = async (g: GroupResourceItem) => {
+    setCollectingId(g.id);
+    try {
+      const res = await apiRequest<{ ok_count: number; failed_count: number; found_total: number; created_total: number }>(
+        "/api/saas/groups/bulk-collect-links",
+        {
+          method: "POST",
+          body: JSON.stringify({ group_ids: [g.id], max_messages: 60 }),
+        },
+      );
+      if (res.failed_count > 0 && res.ok_count === 0) {
+        notify("采集失败，请确认账号库中至少有 1 个在线 Telegram 账号且可访问该频道", "warn");
+      } else {
+        notify(`已扫描「${g.title}」，发现 ${res.found_total} 条链接，新入库 ${res.created_total} 个群到群组库`, "ok");
+      }
+      await fetchGroups();
+    } catch (e) {
+      notify((e as Error).message, "danger");
+    } finally {
+      setCollectingId(null);
     }
   };
 
@@ -452,7 +585,7 @@ export const GroupsManagerView: React.FC<GroupsManagerViewProps> = ({
         },
       );
       notify(
-        `批量采集完成：扫描 ${res.ok_count} 个源，发现 ${res.found_total} 条链接，新入库 ${res.created_total} 条`,
+        `批量采集完成：扫描 ${res.ok_count} 个种子频道，发现 ${res.found_total} 条链接，新入库 ${res.created_total} 个群到群组库`,
         res.failed_count > 0 ? "warn" : "ok",
       );
       await fetchGroups();
@@ -499,7 +632,7 @@ export const GroupsManagerView: React.FC<GroupsManagerViewProps> = ({
   };
 
   const handleSubmitBulkTags = async () => {
-    if (!bulkTagMode || !selectedIds.length) return;
+    if (!bulkTagMode || !selectedTenantIds.length) return;
     const extra = bulkTagCustom
       .split(/[,，\n]/)
       .map((s) => s.trim())
@@ -513,7 +646,7 @@ export const GroupsManagerView: React.FC<GroupsManagerViewProps> = ({
     try {
       const res = await apiRequest<{ updated: number; matched: number }>("/api/saas/groups/bulk-tags", {
         method: "POST",
-        body: JSON.stringify({ group_ids: selectedIds, tags: finalTags, mode: bulkTagMode }),
+        body: JSON.stringify({ group_ids: selectedTenantIds, tags: finalTags, mode: bulkTagMode }),
       });
       notify(
         `${bulkTagMode === "add" ? "批量添加标签" : "批量移除标签"}完成：更新 ${res.updated}/${res.matched} 条`,
@@ -531,10 +664,10 @@ export const GroupsManagerView: React.FC<GroupsManagerViewProps> = ({
   };
 
   const handleBulkClearProfile = () => {
-    if (!selectedIds.length) return;
+    if (!selectedTenantIds.length) return;
     askConfirm({
       title: "确认清空群画像",
-      message: `确定清空已选 ${selectedIds.length} 条群/频道的 AI 画像与智能分类记录吗？`,
+      message: `确定清空已选 ${selectedTenantIds.length} 条自有群/频道的 AI 画像与智能分类记录吗？`,
       detail: "不会删除群资源或已有手动标签。",
       confirmLabel: "确认清空",
       tone: "warn",
@@ -543,7 +676,7 @@ export const GroupsManagerView: React.FC<GroupsManagerViewProps> = ({
         try {
           const res = await apiRequest<{ cleared: number }>("/api/saas/groups/bulk-clear-profile", {
             method: "POST",
-            body: JSON.stringify({ group_ids: selectedIds }),
+            body: JSON.stringify({ group_ids: selectedTenantIds }),
           });
           notify(`已清空 ${res.cleared} 条群画像`, "ok");
           await fetchGroups();
@@ -555,12 +688,12 @@ export const GroupsManagerView: React.FC<GroupsManagerViewProps> = ({
   };
 
   const handleBulkAiTag = async () => {
-    if (!selectedIds.length) return;
+    if (!selectedTenantIds.length) return;
     setBulkBusy("aiTag");
     try {
       const res = await apiRequest<{ tagged: number; tokens?: number }>("/api/saas/groups/bulk-ai-tag", {
         method: "POST",
-        body: JSON.stringify({ group_ids: selectedIds.slice(0, 40) }),
+        body: JSON.stringify({ group_ids: selectedTenantIds.slice(0, 40) }),
       });
       notify(`AI 智能标签完成：成功打标 ${res.tagged} 条${res.tokens ? `（消耗 ${res.tokens} tokens）` : ""}`, "ok");
       await fetchGroups();
@@ -572,20 +705,21 @@ export const GroupsManagerView: React.FC<GroupsManagerViewProps> = ({
   };
 
   const handleBulkDelete = () => {
-    if (!selectedIds.length) return;
+    if (!selectedTenantIds.length) return;
     askConfirm({
       title: "确认批量删除群/频道",
-      message: `确定要永久删除已选中的 ${selectedIds.length} 条群/频道资源吗？`,
-      detail: "删除后将无法恢复（不会退出 Telegram 账号已加入的实际群组）。",
-      confirmLabel: `删除 ${selectedIds.length} 条`,
+      message: `确定要永久删除已选中的 ${selectedTenantIds.length} 条自有群/频道资源吗？`,
+      detail: "删除后将无法恢复（不会退出 Telegram 账号已加入的实际群组，系统群不会被删除）。",
+      confirmLabel: `删除 ${selectedTenantIds.length} 条`,
       onConfirm: async () => {
         setBulkBusy("delete");
         try {
           const res = await apiRequest<{ deleted: number }>("/api/saas/groups/bulk-delete", {
             method: "POST",
-            body: JSON.stringify({ group_ids: selectedIds }),
+            body: JSON.stringify({ group_ids: selectedTenantIds }),
           });
-          setSelectedIds([]);
+          const rmSet = new Set(selectedTenantIds);
+          setSelectedIds((prev) => prev.filter((id) => !rmSet.has(id)));
           notify(`已批量删除 ${res.deleted} 条群/频道`, "ok");
           await fetchGroups();
         } finally {
@@ -645,11 +779,60 @@ export const GroupsManagerView: React.FC<GroupsManagerViewProps> = ({
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const activePolicyOpt = POLICY_OPTION_MAP.get(polRuleKey);
   const hasActiveFilters = Boolean(
-    debouncedQuery || kindFilter !== "all" || permFilter !== "all" || selectedTags.length || showUntagged || onlyWithPolicies,
+    debouncedQuery || permFilter !== "all" || selectedTags.length || showUntagged || onlyWithPolicies,
   );
 
   return (
     <div style={{ display: "grid", gap: 11 }}>
+      {/* Row 0: Primary Separation Tab (Groups Library vs Seed Channels) */}
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <div style={{ display: "inline-flex", gap: 6, flexWrap: "wrap" }}>
+          <button
+            type="button"
+            className={`btn btn-sm ${viewTab === "groups" ? "btn-primary" : ""}`}
+            onClick={() => {
+              setViewTab("groups");
+              setPageIdx(0);
+              setSelectedIds([]);
+              setSelectedTags([]);
+            }}
+          >
+            群组库 ({groupsCount.toLocaleString()})
+          </button>
+          <button
+            type="button"
+            className={`btn btn-sm ${viewTab === "channels" ? "btn-primary" : ""}`}
+            onClick={() => {
+              setViewTab("channels");
+              setPageIdx(0);
+              setSelectedIds([]);
+              setSelectedTags([]);
+            }}
+          >
+            种子频道 ({channelsCount.toLocaleString()})
+          </button>
+        </div>
+        <span style={{ fontSize: 12, color: "var(--ink-3)" }}>
+          {viewTab === "channels"
+            ? "频道仅作种子源批量采集群链接，选群发任务时已自动过滤"
+            : "群组库已彻底过滤广播频道，仅保留可运营群组"}
+        </span>
+      </div>
+
+      {viewTab === "channels" && (
+        <div
+          className="card"
+          style={{
+            padding: "9px 12px",
+            borderColor: "rgba(37,99,235,0.35)",
+            background: "var(--brand-tint)",
+            fontSize: 12.5,
+          }}
+        >
+          <strong>种子频道用途说明：</strong>频道无法直接发言，这里唯一作用是作为种子源，勾选后使用<strong>「批量采集频道群链接」</strong>（或单行「采群」）提取消息里的群组链接并入库到「群组库」。所有任务选群处已自动过滤频道。
+        </div>
+      )}
+
       {/* Row 1: Top Action & Search Bar */}
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
         <div style={{ display: "flex", gap: 6, flex: 1, minWidth: isMobile ? "100%" : 260 }}>
@@ -660,10 +843,14 @@ export const GroupsManagerView: React.FC<GroupsManagerViewProps> = ({
             onKeyDown={(e) => {
               if (e.key === "Enter") void handleAddGroupManual();
             }}
-            placeholder="添加 @群用户名 或 https://t.me/... 回车"
+            placeholder={
+              viewTab === "channels"
+                ? "添加种子频道 @频道用户名 或 https://t.me/... 回车"
+                : "添加 @群用户名 或 https://t.me/... 回车"
+            }
           />
           <button className="btn btn-sm btn-primary" onClick={() => void handleAddGroupManual()}>
-            添加群
+            {viewTab === "channels" ? "添加频道" : "添加群"}
           </button>
           <label className="btn btn-sm" style={{ cursor: "pointer", whiteSpace: "nowrap" }}>
             {uploading ? "上传中..." : "批量上传"}
@@ -685,22 +872,12 @@ export const GroupsManagerView: React.FC<GroupsManagerViewProps> = ({
             style={{ width: isMobile ? "100%" : 195 }}
             value={searchText}
             onChange={(e) => setSearchText(e.target.value)}
-            placeholder={`搜索 ${allTotal.toLocaleString()} 条群/频道...`}
+            placeholder={
+              viewTab === "channels"
+                ? `搜索 ${allTotal.toLocaleString()} 个种子频道...`
+                : `搜索 ${allTotal.toLocaleString()} 个群组...`
+            }
           />
-          <select
-            className="select"
-            style={{ width: isMobile ? "calc(50% - 3px)" : 98, height: 32, fontSize: 12 }}
-            value={kindFilter}
-            onChange={(e) => {
-              setKindFilter(e.target.value);
-              setPageIdx(0);
-            }}
-          >
-            <option value="all">全部类型</option>
-            <option value="group">群组</option>
-            <option value="channel">频道</option>
-            <option value="other">其他</option>
-          </select>
           <select
             className="select"
             style={{ width: isMobile ? "calc(50% - 3px)" : 108, height: 32, fontSize: 12 }}
@@ -721,6 +898,63 @@ export const GroupsManagerView: React.FC<GroupsManagerViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Row 1.5: Source Segmented Switch (All / System Catalog / My Library) */}
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <div style={{ display: "inline-flex", gap: 6, flexWrap: "wrap" }}>
+          {(
+            [
+              ["all", `全部群库 (${allTotal.toLocaleString()})`],
+              ["system", `系统群库 (${systemTotal.toLocaleString()})`],
+              ["tenant", `我的群库 (${tenantTotal.toLocaleString()})`],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              className={`btn btn-sm ${sourceFilter === id ? "btn-primary" : ""}`}
+              onClick={() => {
+                setSourceFilter(id);
+                setPageIdx(0);
+                setSelectedIds([]);
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        {sourceFilter === "system" && (
+          <span style={{ fontSize: 12, color: "var(--ink-3)" }}>
+            平台公共群库为只读，如需自定义标签或限制规则请点击「复制到我的群库」
+          </span>
+        )}
+      </div>
+
+      {sourceFilter === "system" && systemCatalog && (!systemCatalog.available_for_plan || systemCatalog.truncated_by_plan) && (
+        <div
+          className="card"
+          style={{
+            padding: "9px 12px",
+            borderColor: "rgba(245,158,11,0.45)",
+            background: "rgba(245,158,11,0.08)",
+            fontSize: 12.5,
+          }}
+        >
+          {!systemCatalog.enabled ? (
+            <span>平台系统群库当前暂未开放，你仍可添加和使用「我的群库」。</span>
+          ) : !systemCatalog.available_for_plan ? (
+            <span>
+              当前套餐（<strong>{systemCatalog.plan_code.toUpperCase()}</strong>）暂不包含系统群库访问权限；升级套餐即可解锁平台精选{" "}
+              <strong>{systemCatalog.total_in_catalog.toLocaleString()}</strong> 个群资源。
+            </span>
+          ) : (
+            <span>
+              当前免费版可浏览前 <strong>{systemCatalog.free_limit}</strong> 条系统群（平台共有{" "}
+              <strong>{systemCatalog.total_in_catalog.toLocaleString()}</strong> 条），升级套餐可解锁全部群资源。
+            </span>
+          )}
+        </div>
+      )}
 
       {/* Row 2: Tag Cloud & Filter Panel (matching desktop screenshot) */}
       <div className="card" style={{ padding: isMobile ? 10 : 12, display: "grid", gap: 9 }}>
@@ -762,7 +996,6 @@ export const GroupsManagerView: React.FC<GroupsManagerViewProps> = ({
                 onClick={() => {
                   setSearchText("");
                   setDebouncedQuery("");
-                  setKindFilter("all");
                   setPermFilter("all");
                   setSelectedTags([]);
                   setShowUntagged(false);
@@ -848,56 +1081,90 @@ export const GroupsManagerView: React.FC<GroupsManagerViewProps> = ({
         >
           <strong style={{ fontSize: 12.5, color: "var(--brand)", whiteSpace: "nowrap" }}>
             已选 {selectedIds.length} 条
+            {selectedSystemIds.length > 0 && selectedTenantIds.length > 0
+              ? `（系统 ${selectedSystemIds.length} / 我的 ${selectedTenantIds.length}）`
+              : selectedSystemIds.length > 0
+                ? "（系统群）"
+                : ""}
           </strong>
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
-            <button className="btn btn-sm" disabled={bulkBusy !== null} onClick={() => void handleBulkRefresh()}>
-              {bulkBusy === "refresh" ? "探测中..." : `批量探测选中 (${selectedIds.length})`}
-            </button>
-            <button className="btn btn-sm" disabled={bulkBusy !== null} onClick={() => void handleBulkCollectLinks()}>
-              {bulkBusy === "collect" ? "采集中..." : "批量采集频道群链接"}
-            </button>
+            {viewTab === "channels" && (
+              <button
+                className="btn btn-sm btn-primary"
+                disabled={bulkBusy !== null}
+                onClick={() => void handleBulkCollectLinks()}
+              >
+                {bulkBusy === "collect" ? "采集中..." : `批量采集频道群链接 (${selectedIds.length})`}
+              </button>
+            )}
+            {selectedSystemIds.length > 0 && (
+              <button
+                className={`btn btn-sm ${viewTab === "channels" ? "" : "btn-primary"}`}
+                disabled={bulkBusy !== null}
+                onClick={() => void handleBulkCopyFromSystem()}
+              >
+                {bulkBusy === "copy" ? "复制中..." : `批量复制到我的群库 (${selectedSystemIds.length})`}
+              </button>
+            )}
             <button className="btn btn-sm" onClick={handleExportSelectedLinks}>
               仅导出选中群链接
             </button>
             <button className="btn btn-sm" onClick={handleExportSelectedCsv}>
               导出选中
             </button>
-            <button
-              className="btn btn-sm"
-              disabled={bulkBusy !== null}
-              onClick={() => {
-                setBulkTagPicked([]);
-                setBulkTagCustom("");
-                setBulkTagMode("add");
-              }}
-            >
-              批量添加标签
-            </button>
-            <button
-              className="btn btn-sm"
-              disabled={bulkBusy !== null}
-              onClick={() => {
-                setBulkTagPicked([]);
-                setBulkTagCustom("");
-                setBulkTagMode("remove");
-              }}
-            >
-              批量移除标签
-            </button>
-            <button className="btn btn-sm" disabled={bulkBusy !== null} onClick={handleBulkClearProfile}>
-              清空画像
-            </button>
-            <button
-              className="btn btn-sm"
-              style={{ borderColor: "var(--ai-cyan)", color: "var(--ai-cyan)" }}
-              disabled={bulkBusy !== null}
-              onClick={() => void handleBulkAiTag()}
-            >
-              {bulkBusy === "aiTag" ? "AI 分析中..." : "AI 智能标签"}
-            </button>
-            <button className="btn btn-sm btn-danger" disabled={bulkBusy !== null} onClick={handleBulkDelete}>
-              批量删除
-            </button>
+            {selectedTenantIds.length > 0 && (
+              <>
+                <button className="btn btn-sm" disabled={bulkBusy !== null} onClick={() => void handleBulkRefresh()}>
+                  {bulkBusy === "refresh" ? "探测中..." : `批量探测 (${selectedTenantIds.length})`}
+                </button>
+                <button
+                  className="btn btn-sm"
+                  disabled={bulkBusy !== null}
+                  onClick={() => {
+                    setBulkTagPicked([]);
+                    setBulkTagCustom("");
+                    setBulkTagMode("add");
+                  }}
+                >
+                  批量添加标签
+                </button>
+                <button
+                  className="btn btn-sm"
+                  disabled={bulkBusy !== null}
+                  onClick={() => {
+                    setBulkTagPicked([]);
+                    setBulkTagCustom("");
+                    setBulkTagMode("remove");
+                  }}
+                >
+                  批量移除标签
+                </button>
+                <button className="btn btn-sm" disabled={bulkBusy !== null} onClick={handleBulkClearProfile}>
+                  清空画像
+                </button>
+                <button
+                  className="btn btn-sm"
+                  style={{ borderColor: "var(--ai-cyan)", color: "var(--ai-cyan)" }}
+                  disabled={bulkBusy !== null}
+                  onClick={() => void handleBulkAiTag()}
+                >
+                  {bulkBusy === "aiTag" ? "AI 分析中..." : "AI 智能标签"}
+                </button>
+                {isSuperadmin && (
+                  <button
+                    className="btn btn-sm"
+                    style={{ borderColor: "var(--brand)", color: "var(--brand)" }}
+                    disabled={bulkBusy !== null}
+                    onClick={handleBulkPublishToSystem}
+                  >
+                    {bulkBusy === "publish" ? "发布中..." : `发布到系统群库 (${selectedTenantIds.length})`}
+                  </button>
+                )}
+                <button className="btn btn-sm btn-danger" disabled={bulkBusy !== null} onClick={handleBulkDelete}>
+                  批量删除 ({selectedTenantIds.length})
+                </button>
+              </>
+            )}
             <button className="btn btn-sm btn-ghost" onClick={() => setSelectedIds([])}>
               取消选择
             </button>
@@ -926,6 +1193,7 @@ export const GroupsManagerView: React.FC<GroupsManagerViewProps> = ({
       ) : isMobile ? (
         <div className="mb-card-list">
           {items.map((g) => {
+            const isSys = Boolean(g.is_system) || g.source === "system";
             const checked = selectedSet.has(g.id);
             const polCount = g.active_policy_count ?? (g.manual_policies?.length || 0);
             const polTip = (g.manual_policies || []).map(formatPolicySummary).join("\n");
@@ -939,11 +1207,21 @@ export const GroupsManagerView: React.FC<GroupsManagerViewProps> = ({
                   <input
                     type="checkbox"
                     checked={checked}
-                    onChange={() => toggleSelectOne(g.id)}
+                    onChange={() => toggleSelectOne(g.id, isSys)}
                     style={{ marginTop: 3 }}
                   />
                   <div style={{ minWidth: 0, flex: 1 }}>
                     <div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
+                      {isSys && (
+                        <span className="pill brand" style={{ height: 18, fontSize: 10 }}>
+                          系统
+                        </span>
+                      )}
+                      {isSys && g.in_my_library && sourceFilter === "system" && (
+                        <span className="pill ok" style={{ height: 18, fontSize: 10 }}>
+                          已复制
+                        </span>
+                      )}
                       <strong style={{ fontSize: 13.5, wordBreak: "break-word" }}>{g.title}</strong>
                       <span className="pill" style={{ height: 18, fontSize: 10 }}>
                         {g.kind === "channel" ? "频道" : "群组"}
@@ -978,44 +1256,73 @@ export const GroupsManagerView: React.FC<GroupsManagerViewProps> = ({
                     </span>
                   ))}
                   {polCount > 0 && (
-                    <span className="pill warn" title={polTip} onClick={() => openPoliciesModal(g)} style={{ cursor: "pointer" }}>
+                    <span
+                      className="pill warn"
+                      title={polTip}
+                      onClick={() => {
+                        if (!isSys) openPoliciesModal(g);
+                      }}
+                      style={{ cursor: isSys ? "default" : "pointer" }}
+                    >
                       限制 {polCount}
                     </span>
                   )}
                 </div>
 
                 <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                  <button className="btn btn-sm" style={{ flex: 1 }} onClick={() => openPoliciesModal(g)}>
-                    群限制{polCount > 0 ? ` (${polCount})` : ""}
-                  </button>
-                  <button className="btn btn-sm" style={{ flex: 1 }} onClick={() => openEditModal(g)}>
-                    编辑
-                  </button>
-                  <button
-                    className="btn btn-sm"
-                    disabled={refreshingId === g.id}
-                    onClick={() => void handleRefreshOne(g)}
-                  >
-                    {refreshingId === g.id ? "..." : "探测"}
-                  </button>
-                  <button
-                    className="btn btn-sm btn-danger"
-                    onClick={() =>
-                      askConfirm({
-                        title: "确认删除群资源",
-                        message: `确定要从群库移除「${g.title}」吗？`,
-                        detail: `链接：${g.link}。移除后无法恢复，不会退出账号在 Telegram 中已加入的群。`,
-                        confirmLabel: "确认删除",
-                        onConfirm: async () => {
-                          await apiRequest(`/api/saas/groups/${g.id}`, { method: "DELETE" });
-                          notify("已删除群资源", "ok");
-                          await fetchGroups();
-                        },
-                      })
-                    }
-                  >
-                    删
-                  </button>
+                  {viewTab === "channels" && (
+                    <button
+                      className="btn btn-sm btn-primary"
+                      disabled={collectingId === g.id}
+                      onClick={() => void handleCollectOneChannel(g)}
+                    >
+                      {collectingId === g.id ? "采集中..." : "采群"}
+                    </button>
+                  )}
+                  {isSys ? (
+                    <button
+                      className={`btn btn-sm ${g.in_my_library || viewTab === "channels" ? "" : "btn-primary"}`}
+                      style={{ flex: 1 }}
+                      disabled={Boolean(g.in_my_library) || copyingId === g.id}
+                      onClick={() => void handleCopyOneFromSystem(g)}
+                    >
+                      {g.in_my_library ? "已在我的群库" : copyingId === g.id ? "复制中..." : "复制到我的群库"}
+                    </button>
+                  ) : (
+                    <>
+                      <button className="btn btn-sm" style={{ flex: 1 }} onClick={() => openPoliciesModal(g)}>
+                        群限制{polCount > 0 ? ` (${polCount})` : ""}
+                      </button>
+                      <button className="btn btn-sm" style={{ flex: 1 }} onClick={() => openEditModal(g)}>
+                        编辑
+                      </button>
+                      <button
+                        className="btn btn-sm"
+                        disabled={refreshingId === g.id}
+                        onClick={() => void handleRefreshOne(g)}
+                      >
+                        {refreshingId === g.id ? "..." : "探测"}
+                      </button>
+                      <button
+                        className="btn btn-sm btn-danger"
+                        onClick={() =>
+                          askConfirm({
+                            title: "确认删除群资源",
+                            message: `确定要从群库移除「${g.title}」吗？`,
+                            detail: `链接：${g.link}。移除后无法恢复，不会退出账号在 Telegram 中已加入的群。`,
+                            confirmLabel: "确认删除",
+                            onConfirm: async () => {
+                              await apiRequest(`/api/saas/groups/${g.id}`, { method: "DELETE" });
+                              notify("已删除群资源", "ok");
+                              await fetchGroups();
+                            },
+                          })
+                        }
+                      >
+                        删
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
             );
@@ -1038,12 +1345,15 @@ export const GroupsManagerView: React.FC<GroupsManagerViewProps> = ({
             <span style={{ textAlign: "right" }}>操作</span>
           </div>
           {items.map((g) => {
+            const isSys = Boolean(g.is_system) || g.source === "system";
             const checked = selectedSet.has(g.id);
             const polCount = g.active_policy_count ?? (g.manual_policies?.length || 0);
             const polTip =
               polCount > 0
                 ? (g.manual_policies || []).map(formatPolicySummary).join("\n")
-                : "点击为该群添加发言/内容/频率等限制标签";
+                : isSys
+                  ? "平台系统群（只读）"
+                  : "点击为该群添加发言/内容/频率等限制标签";
             const aiSug = (g.ai_profile as Record<string, string> | undefined)?.suggested_tag;
             return (
               <div
@@ -1055,10 +1365,19 @@ export const GroupsManagerView: React.FC<GroupsManagerViewProps> = ({
                 }}
               >
                 <div>
-                  <input type="checkbox" checked={checked} onChange={() => toggleSelectOne(g.id)} />
+                  <input type="checkbox" checked={checked} onChange={() => toggleSelectOne(g.id, isSys)} />
                 </div>
                 <div style={{ minWidth: 0 }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    {isSys && (
+                      <span
+                        className="pill brand"
+                        style={{ height: 18, fontSize: 10, padding: "0 6px", flexShrink: 0 }}
+                        title="平台公共系统群库"
+                      >
+                        系统
+                      </span>
+                    )}
                     <span
                       className={`pill ${g.kind === "channel" ? "brand" : ""}`}
                       style={{ height: 18, fontSize: 10, padding: "0 6px", flexShrink: 0 }}
@@ -1071,13 +1390,20 @@ export const GroupsManagerView: React.FC<GroupsManagerViewProps> = ({
                         whiteSpace: "nowrap",
                         overflow: "hidden",
                         textOverflow: "ellipsis",
-                        cursor: "pointer",
+                        cursor: isSys ? "default" : "pointer",
                       }}
                       title={g.title}
-                      onClick={() => openEditModal(g)}
+                      onClick={() => {
+                        if (!isSys) openEditModal(g);
+                      }}
                     >
                       {g.title}
                     </strong>
+                    {isSys && g.in_my_library && sourceFilter === "system" && (
+                      <span className="pill ok" style={{ height: 18, fontSize: 10, flexShrink: 0 }}>
+                        已复制
+                      </span>
+                    )}
                     {g.language && (
                       <span className="mono" style={{ fontSize: 10.5, color: "var(--ink-3)", flexShrink: 0 }}>
                         {g.language}
@@ -1139,53 +1465,86 @@ export const GroupsManagerView: React.FC<GroupsManagerViewProps> = ({
                   )}
                 </div>
                 <div>
-                  <button
-                    className={`btn btn-sm ${polCount > 0 ? "" : "btn-ghost"}`}
-                    style={
-                      polCount > 0
-                        ? {
-                            borderColor: "var(--warn)",
-                            color: "var(--warn)",
-                            background: "var(--warn-tint)",
-                            fontWeight: 600,
-                          }
-                        : undefined
-                    }
-                    title={polTip}
-                    onClick={() => openPoliciesModal(g)}
-                  >
-                    {polCount > 0 ? `限制 ${polCount}` : "+ 限制"}
-                  </button>
+                  {isSys ? (
+                    polCount > 0 ? (
+                      <span className="pill warn" style={{ fontSize: 11 }} title={polTip}>
+                        限制 {polCount}
+                      </span>
+                    ) : (
+                      <span style={{ fontSize: 11.5, color: "var(--ink-3)" }} title={polTip}>
+                        无
+                      </span>
+                    )
+                  ) : (
+                    <button
+                      className={`btn btn-sm ${polCount > 0 ? "" : "btn-ghost"}`}
+                      style={
+                        polCount > 0
+                          ? {
+                              borderColor: "var(--warn)",
+                              color: "var(--warn)",
+                              background: "var(--warn-tint)",
+                              fontWeight: 600,
+                            }
+                          : undefined
+                      }
+                      title={polTip}
+                      onClick={() => openPoliciesModal(g)}
+                    >
+                      {polCount > 0 ? `限制 ${polCount}` : "+ 限制"}
+                    </button>
+                  )}
                 </div>
                 <div style={{ display: "flex", justifyContent: "flex-end", gap: 4 }}>
-                  <button className="btn btn-sm" onClick={() => openEditModal(g)}>
-                    编辑
-                  </button>
-                  <button
-                    className="btn btn-sm btn-ghost"
-                    disabled={refreshingId === g.id}
-                    onClick={() => void handleRefreshOne(g)}
-                  >
-                    {refreshingId === g.id ? "..." : "探测"}
-                  </button>
-                  <button
-                    className="btn btn-sm btn-danger"
-                    onClick={() =>
-                      askConfirm({
-                        title: "确认删除群资源",
-                        message: `确定要从群库移除「${g.title}」吗？`,
-                        detail: `链接：${g.link}。移除后无法恢复，但不会退出账号在 Telegram 中已加入的群。`,
-                        confirmLabel: "确认删除",
-                        onConfirm: async () => {
-                          await apiRequest(`/api/saas/groups/${g.id}`, { method: "DELETE" });
-                          notify("已删除群资源", "ok");
-                          await fetchGroups();
-                        },
-                      })
-                    }
-                  >
-                    删
-                  </button>
+                  {viewTab === "channels" && (
+                    <button
+                      className="btn btn-sm btn-primary"
+                      disabled={collectingId === g.id}
+                      onClick={() => void handleCollectOneChannel(g)}
+                    >
+                      {collectingId === g.id ? "..." : "采群"}
+                    </button>
+                  )}
+                  {isSys ? (
+                    <button
+                      className={`btn btn-sm ${g.in_my_library ? "btn-ghost" : viewTab === "channels" ? "" : "btn-primary"}`}
+                      disabled={Boolean(g.in_my_library) || copyingId === g.id}
+                      onClick={() => void handleCopyOneFromSystem(g)}
+                    >
+                      {g.in_my_library ? "已复制" : copyingId === g.id ? "复制中..." : "复制到我的群库"}
+                    </button>
+                  ) : (
+                    <>
+                      <button className="btn btn-sm" onClick={() => openEditModal(g)}>
+                        编辑
+                      </button>
+                      <button
+                        className="btn btn-sm btn-ghost"
+                        disabled={refreshingId === g.id}
+                        onClick={() => void handleRefreshOne(g)}
+                      >
+                        {refreshingId === g.id ? "..." : "探测"}
+                      </button>
+                      <button
+                        className="btn btn-sm btn-danger"
+                        onClick={() =>
+                          askConfirm({
+                            title: "确认删除群资源",
+                            message: `确定要从群库移除「${g.title}」吗？`,
+                            detail: `链接：${g.link}。移除后无法恢复，但不会退出账号在 Telegram 中已加入的群。`,
+                            confirmLabel: "确认删除",
+                            onConfirm: async () => {
+                              await apiRequest(`/api/saas/groups/${g.id}`, { method: "DELETE" });
+                              notify("已删除群资源", "ok");
+                              await fetchGroups();
+                            },
+                          })
+                        }
+                      >
+                        删
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
             );

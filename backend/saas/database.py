@@ -113,6 +113,7 @@ async def _apply_incremental_columns(target_engine: AsyncEngine) -> None:
         "ALTER TABLE tg_resources ALTER COLUMN tenant_id DROP NOT NULL",
         "ALTER TABLE tg_resource_tags ALTER COLUMN tenant_id DROP NOT NULL",
         "ALTER TABLE proxy_servers ADD COLUMN IF NOT EXISTS last_test_result TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE proxy_servers ADD COLUMN IF NOT EXISTS handshake_ms INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE proxy_servers ADD COLUMN IF NOT EXISTS subscription_nodes JSONB NOT NULL DEFAULT '[]'::jsonb",
         "ALTER TABLE proxy_servers ADD COLUMN IF NOT EXISTS is_system BOOLEAN NOT NULL DEFAULT FALSE",
         "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS api_id INTEGER NOT NULL DEFAULT 2040",
